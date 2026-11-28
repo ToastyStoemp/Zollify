@@ -308,8 +308,8 @@ export const printDeskServerModule: ServerModule = {
   migrate,
   routes,
   accountData: [
-    erased('print_desk_config', 'Print desk settings', 'none'),
-    erased('print_desk_status', 'What each print desk last reported (printer, paper, queue)', 'none'),
-    erased('print_desk_requests', 'Print jobs sent to a desk, with who sent and who took them', 'staff'),
+    erased('print_desk_config', 'Print desk settings', 'none', 'rows'),
+    erased('print_desk_status', 'What each print desk last reported (printer, paper, queue)', 'none', 'rows'),
+    erased('print_desk_requests', 'Print jobs sent to a desk, with who sent and who took them', 'staff', 'rows'),
   ],
 };

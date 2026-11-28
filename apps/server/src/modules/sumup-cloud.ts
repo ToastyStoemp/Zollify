@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { erased, isSandbox, reportProblem, resolveProblem, type AccountTable, type ModuleContext, type PublicModuleContext, type SecretBox } from '@zollify/server-core';
+import { erased, isSandbox, reportProblem, resolveProblem, type AccountTable, type ModuleContext, type PublicModuleContext, type SecretBox, withoutCredentials } from '@zollify/server-core';
 
 /**
  * SumUp Solo over SumUp's Cloud API: the till sends the amount to the server,
@@ -90,9 +90,9 @@ export function migrateSumupCloud(db: Database.Database): void {
  * payment record.
  */
 export const SUMUP_ACCOUNT_TABLES: AccountTable[] = [
-  erased('sumup_links', 'The linked SumUp merchant and its encrypted tokens', 'merchant'),
-  erased('sumup_states', 'One-time codes of a SumUp link in progress (minutes-lived)', 'none'),
-  erased('sumup_payments', 'Card payments sent to a SumUp reader: reference, amount, outcome', 'none'),
+  erased('sumup_links', 'The linked SumUp merchant and its encrypted tokens', 'merchant', withoutCredentials('tokens')),
+  erased('sumup_states', 'One-time codes of a SumUp link in progress (minutes-lived)', 'none', { omit: 'One-time codes of a link in progress: they live for minutes' }),
+  erased('sumup_payments', 'Card payments sent to a SumUp reader: reference, amount, outcome', 'none', 'rows'),
 ];
 
 interface Tokens {

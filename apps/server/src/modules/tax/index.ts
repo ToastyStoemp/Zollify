@@ -4,20 +4,7 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
 import { RATES_KEY, addDuePerDiems, eventsFor as eventsOf, kvFor, opsFor as opsForAccount, readRates as readRatesOf } from './auto-perdiem';
-import {
-  checkQuota,
-  decodeUpload,
-  makeSecretBox,
-  reduceMerges,
-  reduceTransactions,
-  reasonOf,
-  reportProblem,
-  resolveProblem,
-  sendRefusal,
-  erased,
-  type ModuleContext,
-  type ServerModule,
-} from '@zollify/server-core';
+import { checkQuota, decodeUpload, makeSecretBox, reduceMerges, reduceTransactions, reasonOf, reportProblem, resolveProblem, sendRefusal, erased, type ModuleContext, type ServerModule, exportFileName, type BooksRecords, dayToMs } from '@zollify/server-core';
 import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, redactConfig, type TaxConfig } from './config';
 import { MyposClient, loadMyposConfig, summarize } from './mypos';
 import { SumupClient, loadSumupConfig } from './sumup';
@@ -80,6 +67,32 @@ const STAFF_ROUTES = new Set([
   'POST /card-payments/:id/add',
   'DELETE /card-payments/:id',
 ]);
+
+const categoryLabel = (id: unknown): string => EXPENSE_CATEGORIES.find((c) => c.id === id)?.label ?? String(id ?? '');
+const dayOf = (ms: unknown): string => (typeof ms === 'number' ? new Date(ms).toISOString().slice(0, 10) : '');
+
+/** An attached invoice in the export, named so it sorts by date and says who it is from. */
+const invoiceFileName = (r: Record<string, unknown>): string => exportFileName(String(r.invoiceName ?? 'invoice.pdf'), '', `${String(r.date)}_${String(r.vendor)}_${String(r.id).slice(0, 8)}`);
+
+const EXPENSE_BOOKS: BooksRecords = {
+  reason: 'The expense ledger, with the invoice or receipt behind each cost',
+  recordedAt: `COALESCE(${dayToMs('date')}, createdAt)`,
+  csv: {
+    file: 'expenses.csv',
+    header: ['Date', 'Category', 'Vendor', 'Note', 'Amount', 'Currency', 'Event id', 'Invoice file', 'Booked voucher', 'Paid with', 'Expense id'],
+    row: (r, files) => [r.date, categoryLabel(r.category), r.vendor, r.note, Number(r.amountMinor) / 100, r.currency, r.eventId, files.invoiceBytes ?? '', r.bookedVoucherId ?? '', r.paidFrom ?? '', r.id],
+  },
+};
+
+const CARD_PAYMENT_BOOKS: BooksRecords = {
+  reason: 'Card payments the business made, as seen on the phone: the proof of payment behind an expense',
+  recordedAt: 'at',
+  csv: {
+    file: 'card-payments.csv',
+    header: ['Date', 'Merchant paid', 'Amount', 'Currency', 'Card (last four)', 'Expense id', 'Payment id'],
+    row: (r) => [dayOf(r.at), r.merchant, Number(r.amountMinor) / 100, r.currency, r.last4, r.addedExpenseId ?? '', r.id],
+  },
+};
 
 function migrate(db: Database.Database): void {
   db.exec(`
@@ -241,13 +254,13 @@ export function taxServerModule(jwtSecret: string): ServerModule {
     minRole: 'member',
     migrate,
     accountData: [
-      erased('tax_config', 'Bookkeeping settings and the encrypted keys of connected services', 'merchant'),
-      erased('tax_cache', 'Cached answers from connected services', 'none'),
-      erased('tax_expenses', 'The expense ledger: vendor, amount, note and the invoice file itself', 'merchant, staff (who added it); vendors named on invoices'),
-      erased('tax_bookings', 'Which vouchers were booked to the accounting system', 'none'),
-      erased('tax_ai_usage', "The day's count of invoice-reading calls", 'none'),
-      erased('tax_cards', 'Payment cards seen on the phone: last four digits and a label', 'merchant, staff'),
-      erased('tax_card_payments', 'Card payments seen on the phone: merchant paid, amount, last four digits', 'merchant, staff'),
+      erased('tax_config', 'Bookkeeping settings and the encrypted keys of connected services', 'merchant', { omit: 'One encrypted blob that is mostly the keys of connected services (bank, card terminal, accounting, AI); the few settings in it cannot be told apart from them here' }),
+      { ...erased('tax_cache', 'Cached answers from connected services', 'none', 'rows'), exportWhere: { sql: "key LIKE 'ledger.%'", reason: 'The rest are cached answers and sessions of connected services: re-fetched, and a session is a credential' } },
+      erased('tax_expenses', 'The expense ledger: vendor, amount, note and the invoice file itself', 'merchant, staff (who added it); vendors named on invoices', 'rows', { files: [{ column: 'invoiceBytes', name: invoiceFileName }], books: EXPENSE_BOOKS }),
+      erased('tax_bookings', 'Which vouchers were booked to the accounting system', 'none', 'rows', { books: { reason: 'Which vouchers were booked to the accounting system, and under which number', recordedAt: 'bookedAt' } }),
+      erased('tax_ai_usage', "The day's count of invoice-reading calls", 'none', 'rows'),
+      erased('tax_cards', 'Payment cards seen on the phone: last four digits and a label', 'merchant, staff', 'rows'),
+      erased('tax_card_payments', 'Card payments seen on the phone: merchant paid, amount, last four digits', 'merchant, staff', 'rows', { books: CARD_PAYMENT_BOOKS }),
     ],
 
     // An event closing, with the automatic per diems on, gets its per diem.

@@ -594,8 +594,8 @@ export const publicEventsServerModule: ServerModule = {
   minRole: 'admin',
   migrate,
   accountData: [
-    erased('public_events_config', 'The public events page: its address (slug) and layout', 'merchant'),
-    erased('public_events_overlay', 'What the public page adds to each event (text, links)', 'merchant'),
+    erased('public_events_config', 'The public events page: its address (slug) and layout', 'merchant', 'rows'),
+    erased('public_events_overlay', 'What the public page adds to each event (text, links)', 'merchant', 'rows'),
     ...EVENT_POOL_ACCOUNT_TABLES,
   ],
   serverTables: EVENT_POOL_SERVER_TABLES,

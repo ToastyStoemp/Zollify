@@ -28,6 +28,58 @@ export type DataAction = 'erase' | Retain;
 /** `delete`: the account ends. `wipe`: its booth data starts over, the account stays. */
 export type ErasureMode = 'delete' | 'wipe';
 
+/**
+ * Whether a table's rows go into the account export (account-export.ts).
+ * There is no default: every table says `rows`, or why it is left out, or
+ * which columns are - so a new table forces the decision, and a credential
+ * never leaves the server because nobody thought about it.
+ *
+ * A `redact` entry is a column, or `column.key` for one key of the JSON
+ * document a column holds.
+ */
+export type ExportRule = 'rows' | { omit: string } | { redact: string[]; reason: string };
+
+/** A column whose value is a document of its own (an invoice's bytes, an e-invoice's XML): written to the export as a file. */
+export interface FileColumn {
+  column: string;
+  /** A file name for this row's document, extension included. The export keeps it unique. */
+  name(row: Record<string, unknown>): string;
+}
+
+/** A sheet under `books/` in the export: one row per record, for someone who reads the books without Zollify. */
+export interface BooksCsv {
+  file: string;
+  header: string[];
+  /**
+   * The cells for one exported row (JSON columns already parsed), or null to
+   * leave it out. `files` maps a FileColumn's column to its path in the zip.
+   */
+  row(row: Record<string, unknown>, files: Record<string, string>): unknown[] | null;
+}
+
+/**
+ * Marks a table as bookkeeping records: what the merchant has to keep for
+ * years under their national law. The retention guard (account-retention.ts)
+ * will not erase these without a current export, and the export's README
+ * lists them.
+ */
+export interface BooksRecords {
+  /** Why these are bookkeeping records. */
+  reason: string;
+  /**
+   * SQL for the moment (ms since 1970) a row belongs to, which decides whether
+   * it is still inside the retention period. A row where it is NULL counts as
+   * inside: unknown age is never a reason to erase.
+   */
+  recordedAt: string;
+  /** SQL condition for which rows are records, where a table holds other things too (the op log). */
+  only?: string;
+  csv?: BooksCsv;
+}
+
+/** SQL for the start (ms) of a `YYYY-MM-DD` day held in a column or expression - what `recordedAt` wants for a dated record. */
+export const dayToMs = (dayExpr: string): string => `CAST(strftime('%s', ${dayExpr}) AS INTEGER) * 1000`;
+
 export interface AccountTable {
   table: string;
   /**
@@ -41,7 +93,16 @@ export interface AccountTable {
   personal: string;
   onDelete: DataAction;
   onWipe: DataAction;
+  export: ExportRule;
+  /** Exports only the rows this SQL condition picks, where a table mixes records with what must stay (a cache holding sessions). */
+  exportWhere?: { sql: string; reason: string };
+  /** Columns written to the export as files instead of inside the row. */
+  files?: FileColumn[];
+  books?: BooksRecords;
 }
+
+/** What a declaration may say beyond the essentials. */
+export type TableExtras = Pick<AccountTable, 'files' | 'books' | 'exportWhere'>;
 
 /** A table that belongs to the server as a whole: no row of it is any one account's. */
 export interface ServerTable {
@@ -60,13 +121,23 @@ const STAYS_ON_WIPE: Retain = {
 };
 
 /** Declares a table that is erased both with the account and by a wipe - what most module tables are. */
-export function erased(table: string, holds: string, personal: string): AccountTable {
-  return { table, holds, personal, onDelete: 'erase', onWipe: 'erase' };
+export function erased(table: string, holds: string, personal: string, exportRule: ExportRule, extras: TableExtras = {}): AccountTable {
+  return { table, holds, personal, onDelete: 'erase', onWipe: 'erase', export: exportRule, ...extras };
+}
+
+/** Why a credential is never exported - the reason most `redact` and `omit` rules give. */
+export const CREDENTIAL = 'A credential: it opens the account or a connected service, and is of no use in an archive';
+/** Leaves out the named columns as credentials. */
+export const withoutCredentials = (...columns: string[]): ExportRule => ({ redact: columns, reason: CREDENTIAL });
+
+/** Bookkeeping records kept under national law: the retention reason most `retain` rules on a wipe give. */
+export function keptAsBooks(reason: string): Retain {
+  return { retain: { reason, period: 'the bookkeeping retention period of the merchant\'s country (packages/shared retention.ts), or until the account is deleted' } };
 }
 
 /** Declares a table that is erased with the account but is not booth data, so a wipe leaves it. */
-function accountOnly(table: string, holds: string, personal: string, where?: string): AccountTable {
-  return { table, holds, personal, onDelete: 'erase', onWipe: STAYS_ON_WIPE, ...(where ? { where } : {}) };
+function accountOnly(table: string, holds: string, personal: string, exportRule: ExportRule, where?: string): AccountTable {
+  return { table, holds, personal, onDelete: 'erase', onWipe: STAYS_ON_WIPE, export: exportRule, ...(where ? { where } : {}) };
 }
 
 /**
@@ -74,40 +145,49 @@ function accountOnly(table: string, holds: string, personal: string, where?: str
  * a user come before the users, and the account row goes last (below).
  */
 export const CORE_ACCOUNT_TABLES: AccountTable[] = [
-  erased('ops', 'The synced log: products, events, stock, sales, settings', 'merchant, staff; customers where a sale names one'),
-  erased('images', 'Index of full-size product images on disk (written by older versions)', 'none'),
-  erased('event_files', 'Index of files attached to events (tickets, floor plans)', 'merchant'),
-  erased('metrics', 'Daily usage counters (logins, pushes, sales count)', 'none'),
-  accountOnly('logs', 'Index of diagnostic logs a device uploaded', 'staff (device names)'),
-  accountOnly('feedback', 'Bug reports and ideas sent from the app', 'staff (free text, user id)'),
-  accountOnly('api_tokens', 'Hashed machine-access tokens', 'none'),
-  accountOnly('webhooks', 'Webhook targets and what they listen for', 'merchant (URLs)'),
-  accountOnly('notifications', 'In-app notes under the bell', 'merchant, staff'),
-  accountOnly('reminders', 'The last day each reminder went out', 'none'),
-  accountOnly('problems', 'Failures reported to the owners and admins', 'merchant'),
-  accountOnly('problem_settings', 'Whether problems are emailed as a digest', 'none'),
-  accountOnly('account_modules', 'Which modules the account switched on', 'none'),
-  accountOnly('device_users', 'People added to a shared till, with their unlock state', 'staff'),
-  accountOnly('device_revocations', 'When a removed device was signed out, so its old tokens are refused', 'none'),
-  accountOnly('devices', 'Devices signed in to the account, with push token and time zone', 'staff'),
-  accountOnly('refresh_tokens', 'Login sessions: device, IP address, rough location', 'staff', BY_USER),
-  accountOnly('trusted_devices', 'Devices that may skip the 2FA code', 'staff', BY_USER),
-  accountOnly('pin_misses', 'Wrong-PIN counter and lockout per user', 'staff', BY_USER),
-  accountOnly('device_links', 'Waiting sign-ins by QR code (minutes-lived)', 'staff', BY_USER),
-  accountOnly('google_links', 'Waiting Google sign-ins (minutes-lived), by email', 'staff', 'email IN (SELECT email FROM users WHERE accountId = @accountId)'),
+  erased('ops', 'The synced log: products, events, stock, sales, settings', 'merchant, staff; customers where a sale names one', 'rows', {
+    books: {
+      reason: 'Every sale and every sale taken back: the till\'s receipts, with their numbers, amounts and VAT',
+      only: "type IN ('tx.create', 'tx.revert')",
+      recordedAt: "COALESCE(json_extract(payload, '$.timestamp'), json_extract(payload, '$.revertedAt'), ts)",
+    },
+  }),
+  erased('images', 'Index of full-size product images on disk (written by older versions)', 'none', 'rows'),
+  erased('event_files', 'Index of files attached to events (tickets, floor plans)', 'merchant', 'rows'),
+  erased('metrics', 'Daily usage counters (logins, pushes, sales count)', 'none', 'rows'),
+  accountOnly('logs', 'Index of diagnostic logs a device uploaded', 'staff (device names)', 'rows'),
+  accountOnly('feedback', 'Bug reports and ideas sent from the app', 'staff (free text, user id)', 'rows'),
+  accountOnly('api_tokens', 'Hashed machine-access tokens', 'none', withoutCredentials('tokenHash')),
+  accountOnly('webhooks', 'Webhook targets and what they listen for', 'merchant (URLs)', withoutCredentials('doc.secret')),
+  accountOnly('notifications', 'In-app notes under the bell', 'merchant, staff', 'rows'),
+  accountOnly('reminders', 'The last day each reminder went out', 'none', 'rows'),
+  accountOnly('problems', 'Failures reported to the owners and admins', 'merchant', 'rows'),
+  accountOnly('problem_settings', 'Whether problems are emailed as a digest', 'none', 'rows'),
+  accountOnly('account_modules', 'Which modules the account switched on', 'none', 'rows'),
+  accountOnly('account_exports', 'When a complete export was made, by whom, and a fingerprint of the books it held', 'staff (user id)', 'rows'),
+  accountOnly('device_users', 'People added to a shared till, with their unlock state', 'staff', withoutCredentials('grantHash')),
+  accountOnly('device_revocations', 'When a removed device was signed out, so its old tokens are refused', 'none', 'rows'),
+  accountOnly('devices', 'Devices signed in to the account, with push token and time zone', 'staff', withoutCredentials('pushToken')),
+  accountOnly('refresh_tokens', 'Login sessions: device, IP address, rough location', 'staff', withoutCredentials('tokenHash'), BY_USER),
+  accountOnly('trusted_devices', 'Devices that may skip the 2FA code', 'staff', withoutCredentials('tokenHash'), BY_USER),
+  accountOnly('pin_misses', 'Wrong-PIN counter and lockout per user', 'staff', 'rows', BY_USER),
+  accountOnly('device_links', 'Waiting sign-ins by QR code (minutes-lived)', 'staff', { omit: 'Sign-ins in progress: one-time codes that live for minutes' }, BY_USER),
+  accountOnly('google_links', 'Waiting Google sign-ins (minutes-lived), by email', 'staff', { omit: 'Sign-ins in progress: one-time codes that live for minutes' }, 'email IN (SELECT email FROM users WHERE accountId = @accountId)'),
   // An invite for a brand-new account has no accountId but still names the user who made or used it.
   accountOnly(
     'invites',
     'Invite codes made for or by the account',
     'staff',
+    // An unused code lets its holder join the account.
+    withoutCredentials('code'),
     `${BY_ACCOUNT} OR createdBy IN (SELECT id FROM users WHERE accountId = @accountId) OR usedBy IN (SELECT id FROM users WHERE accountId = @accountId)`,
   ),
 ];
 
 /** The account itself: erased after everything that points at it, modules' tables included. */
 export const ACCOUNT_ROOT_TABLES: AccountTable[] = [
-  accountOnly('users', 'Logins: email, password hash, 2FA secret, PIN, badge', 'staff'),
-  accountOnly('accounts', 'The account: name, business profile, VAT details', 'merchant', 'id = @accountId'),
+  accountOnly('users', 'Logins: email, password hash, 2FA secret, PIN, badge', 'staff', withoutCredentials('passwordHash', 'totpSecret', 'recoveryCodes', 'pinHash', 'badgeHash', 'badgeBox')),
+  accountOnly('accounts', 'The account: name, business profile, VAT details', 'merchant', 'rows', 'id = @accountId'),
 ];
 
 export const CORE_SERVER_TABLES: ServerTable[] = [
@@ -135,6 +215,21 @@ export function collectAccountData(modules: { id: string; accountData?: AccountT
 const isRetain = (action: DataAction): action is Retain => action !== 'erase';
 const blank = (s: string | undefined): boolean => !s || !s.trim();
 
+const isOmitted = (rule: ExportRule): rule is { omit: string } => typeof rule === 'object' && 'omit' in rule;
+
+/** What is wrong with what a table says about the export, if anything. */
+function exportProblem(t: AccountTable): string | null {
+  const rule = t.export as ExportRule | undefined;
+  if (rule === undefined) return 'does not say whether its rows are exported';
+  if (rule !== 'rows' && blank(isOmitted(rule) ? rule.omit : rule.reason)) return 'is left out of the export, or redacted, without a written reason';
+  if (rule !== 'rows' && !isOmitted(rule) && !rule.redact.length) return 'redacts no column';
+  if (t.books && (blank(t.books.reason) || blank(t.books.recordedAt))) return 'is marked as bookkeeping records without a reason and a date';
+  // The merchant must be able to take along whatever the law makes them keep.
+  if (t.books && (isOmitted(rule) || t.exportWhere)) return 'holds bookkeeping records and so cannot be left out of the export, in whole or in part';
+  if (t.exportWhere && (blank(t.exportWhere.sql) || blank(t.exportWhere.reason))) return 'exports only some rows without a written reason';
+  return null;
+}
+
 /** What is wrong with one table's declaration, if anything. */
 function declarationProblem(t: AccountTable): string | null {
   if (!/^[a-z][a-z0-9_]*$/.test(t.table)) return 'is not a plain table name';
@@ -142,7 +237,7 @@ function declarationProblem(t: AccountTable): string | null {
   for (const action of [t.onDelete, t.onWipe]) {
     if (isRetain(action) && (blank(action.retain.reason) || blank(action.retain.period))) return 'is retained without a written reason and period';
   }
-  return null;
+  return exportProblem(t);
 }
 
 /**
@@ -163,9 +258,12 @@ export function checkAccountData(data: AccountData): void {
 }
 
 export const actionFor = (t: { onDelete: DataAction; onWipe: DataAction }, mode: ErasureMode): DataAction => (mode === 'delete' ? t.onDelete : t.onWipe);
-const whereOf = (t: AccountTable): string => t.where ?? BY_ACCOUNT;
+export const whereOf = (t: AccountTable): string => t.where ?? BY_ACCOUNT;
+export const isExported = (t: AccountTable): boolean => !isOmitted(t.export);
+/** The columns, and `column.key` paths, a table keeps out of the export. */
+export const redactedOf = (t: AccountTable): string[] => (typeof t.export === 'object' && 'redact' in t.export ? t.export.redact : []);
 
-function tableExists(db: Database.Database, table: string): boolean {
+export function tableExists(db: Database.Database, table: string): boolean {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
 }
 

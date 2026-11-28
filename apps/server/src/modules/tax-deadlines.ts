@@ -224,8 +224,8 @@ export const taxDeadlinesServerModule: ServerModule = {
   migrate,
   routes,
   accountData: [
-    erased('tax_deadline_settings', 'Which tax deadlines the account follows and how it is reminded', 'merchant'),
-    erased('tax_deadline_done', 'Deadlines ticked off, and by whom', 'staff'),
-    erased('tax_deadline_sent', 'Which reminders already went out', 'none'),
+    erased('tax_deadline_settings', 'Which tax deadlines the account follows and how it is reminded', 'merchant', 'rows'),
+    erased('tax_deadline_done', 'Deadlines ticked off, and by whom', 'staff', 'rows'),
+    erased('tax_deadline_sent', 'Which reminders already went out', 'none', 'rows'),
   ],
 };

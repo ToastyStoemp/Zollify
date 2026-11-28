@@ -53,7 +53,7 @@ export const priceCardsServerModule: ServerModule = {
   id: 'price-cards',
   minRole: 'admin',
   migrate,
-  accountData: [erased('price_cards_tokens', 'The hashed token of the price-card design plugin', 'none')],
+  accountData: [erased('price_cards_tokens', 'The hashed token of the price-card design plugin', 'none', { omit: 'Nothing but the hash of an access token' })],
 
   routes: (ctx: ModuleContext) => async (app) => {
     /** Mints a fresh plugin token for the account, replacing any earlier one. */

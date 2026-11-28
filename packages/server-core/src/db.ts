@@ -344,6 +344,23 @@ const MIGRATIONS: string[] = [
     queuedAt INTEGER NOT NULL
   );
   `,
+  // v24 - every complete export of an account's data: who made it and when, and a
+  // fingerprint of the bookkeeping records it held. Deleting an account or wiping
+  // its data checks this instead of believing the client (see account-retention.ts).
+  // completedAt stays NULL until the whole zip went out.
+  `
+  CREATE TABLE account_exports (
+    id             TEXT PRIMARY KEY,
+    accountId      TEXT NOT NULL REFERENCES accounts(id),
+    userId         TEXT NOT NULL,
+    createdAt      INTEGER NOT NULL,
+    completedAt    INTEGER,
+    manifestSha256 TEXT,
+    summary        TEXT,
+    books          TEXT
+  );
+  CREATE INDEX idx_account_exports ON account_exports(accountId, completedAt);
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {

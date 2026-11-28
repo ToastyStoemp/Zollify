@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { erased, makeSecretBox, type ModuleContext, type ServerModule } from '@zollify/server-core';
+import { erased, makeSecretBox, type ModuleContext, type ServerModule, withoutCredentials } from '@zollify/server-core';
 import { ShopifyClient } from './shopify';
 import { matchCatalogs } from './match';
 import type { SavedMatches, ShopProduct, ZtProduct } from './types';
@@ -76,8 +76,8 @@ export function shopifyServerModule(jwtSecret: string): ServerModule {
     minRole: 'owner',
     migrate,
     accountData: [
-      erased('shopify_connections', 'The connected Shopify shop and its encrypted access token', 'merchant'),
-      erased('shopify_matches', 'Which product matches which Shopify product', 'none'),
+      erased('shopify_connections', 'The connected Shopify shop and its encrypted access token', 'merchant', withoutCredentials('tokenBlob')),
+      erased('shopify_matches', 'Which product matches which Shopify product', 'none', 'rows'),
     ],
 
     routes: (ctx: ModuleContext) => async (app) => {

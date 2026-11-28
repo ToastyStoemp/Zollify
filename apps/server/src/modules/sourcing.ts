@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { base64BodyLimit, maxBytesFor } from '@zollify/shared';
-import { checkQuota, decodeUpload, erased, sendRefusal, type ModuleContext, type ServerModule } from '@zollify/server-core';
+import { checkQuota, decodeUpload, erased, sendRefusal, type ModuleContext, type ServerModule, exportFileName } from '@zollify/server-core';
 import { USAGE_ACCOUNT_TABLES, followProductCosts, forgetMaterialUse, migrateUsage, registerPrinterApi, registerUsage, usageSnapshot } from './sourcing-usage';
 
 /**
@@ -67,8 +67,8 @@ export const sourcingServerModule: ServerModule = {
     migrateUsage(db);
   },
   accountData: [
-    erased('sourcing_docs', 'Suppliers, materials, orders and dossiers', 'merchant; supplier contacts'),
-    erased('sourcing_files', 'Files in a dossier - proofs, quotes (the bytes are in the row)', 'merchant; supplier contacts'),
+    erased('sourcing_docs', 'Suppliers, materials, orders and dossiers', 'merchant; supplier contacts', 'rows'),
+    erased('sourcing_files', 'Files in a dossier - proofs, quotes (the bytes are in the row)', 'merchant; supplier contacts', 'rows', { files: [{ column: 'bytes', name: (r) => exportFileName(String(r.filename), String(r.mime), String(r.id)) }] }),
     ...USAGE_ACCOUNT_TABLES,
   ],
 

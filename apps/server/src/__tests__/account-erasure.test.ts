@@ -1,20 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  accountFootprint,
-  accountRows,
-  buildGateway,
-  dataFiles,
-  misfiledServerTables,
-  needlesOf,
-  seedEveryAccountTable,
-  undeclaredTables,
-  type AccountTable,
-} from '@zollify/server-core';
+import { accountFootprint, accountRows, dataFiles, misfiledServerTables, needlesOf, undeclaredTables, type AccountTable } from '@zollify/server-core';
 import { serverModules } from '../server-modules';
+import { OWNER_EMAIL, PASSWORD, SECRET, closeServers, downloadExport, openBooth, populate, server, signIn } from './account-fixture';
 
 /**
  * Nothing an account leaves behind by accident, and nothing kept without a
@@ -24,72 +12,10 @@ import { serverModules } from '../server-modules';
  * wiped), and the schema is then asked what still mentions it.
  */
 
-const OWNER_EMAIL = 'owner@example.test';
-const BOOTH_EMAIL = 'booth@example.test';
-const PASSWORD = 'correct horse battery staple';
-const SECRET = 'test-secret-value-long-enough-for-signing';
-const PDF = Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64');
-
-interface Session {
-  accountId: string;
-  userId: string;
-  email: string;
-  headers: { authorization: string };
-}
-
-const open: { app: FastifyInstance; dataDir: string }[] = [];
-
-/** The server as deployed: every module, and its owner account. */
-async function server(): Promise<{ app: FastifyInstance; dataDir: string }> {
-  const dataDir = mkdtempSync(join(tmpdir(), 'zollify-erasure-'));
-  process.env.OWNER_EMAIL = OWNER_EMAIL;
-  process.env.OWNER_PASSWORD = PASSWORD;
-  process.env.REQUIRE_CAPTCHA = '0';
-  process.env.REGISTRATION_OPEN = '1';
-  const app = await buildGateway({ dataDir, moduleStoreDir: join(dataDir, 'modules'), jwtSecret: SECRET, serverModules: serverModules(SECRET), defaultModules: ['pos'], allowedOrigins: [], requireHttps: false, trustProxy: false, logLevel: 'silent' });
-  await app.ready();
-  open.push({ app, dataDir });
-  return { app, dataDir };
-}
-
-async function signIn(app: FastifyInstance, email: string, deviceId: string): Promise<Session> {
-  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PASSWORD, deviceId, deviceName: deviceId } });
-  expect(res.statusCode).toBe(200);
-  const { accessToken, user } = res.json() as { accessToken: string; user: { id: string; accountId: string } };
-  return { accountId: user.accountId, userId: user.id, email, headers: { authorization: `Bearer ${accessToken}` } };
-}
-
-/** A second business on the server, with its admin signed in. */
-async function openBooth(app: FastifyInstance): Promise<Session> {
-  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: BOOTH_EMAIL, password: PASSWORD, accountName: 'Booth' } });
-  expect(res.statusCode).toBe(200);
-  return signIn(app, BOOTH_EMAIL, 'booth-till');
-}
-
-/** Uses the account the way a booth would - a removed device, an uploaded log, files - then fills every table the API did not reach. */
-async function populate(app: FastifyInstance, dataDir: string, s: Session): Promise<void> {
-  await signIn(app, s.email, `${s.email}-spare`);
-  const call = async (method: 'DELETE' | 'POST' | 'PUT', url: string, payload?: object): Promise<void> => {
-    expect((await app.inject({ method, url, headers: s.headers, payload })).statusCode).toBe(200);
-  };
-  await call('DELETE', `/api/devices/${encodeURIComponent(`${s.email}-spare`)}`);
-  await call('POST', '/api/logs', { deviceId: 'till', log: 'card declined' });
-  await call('PUT', '/api/events/ev-1/files/plan', { name: 'plan.pdf', mime: 'application/pdf', data: PDF });
-  mkdirSync(join(dataDir, 'images', s.accountId), { recursive: true });
-  writeFileSync(join(dataDir, 'images', s.accountId, 'product.jpg'), 'jpeg');
-  seedEveryAccountTable(app.zollify.db, s);
-}
-
 const rowsPerTable = (app: FastifyInstance, tables: AccountTable[], accountId: string): Record<string, number> =>
   Object.fromEntries(tables.map((t) => [t.table, accountRows(app.zollify.db, t, accountId)]));
 
-afterEach(async () => {
-  for (const { app, dataDir } of open.splice(0)) {
-    await app.close();
-    rmSync(dataDir, { recursive: true, force: true });
-  }
-  for (const name of ['OWNER_EMAIL', 'OWNER_PASSWORD', 'REQUIRE_CAPTCHA', 'REGISTRATION_OPEN']) delete process.env[name];
-});
+afterEach(closeServers);
 
 describe('what the server keeps per account', () => {
   it('is declared for every table in the database: per account with an action, or server-wide with a reason', async () => {
@@ -100,13 +26,14 @@ describe('what the server keeps per account', () => {
     expect(misfiledServerTables(db, accountData)).toEqual([]);
   });
 
-  it('retains nothing on deletion today; the one table a wipe retains says why and for how long', async () => {
+  it('retains nothing on deletion today; a wipe retains only the numbered documents, each saying why and for how long', async () => {
     const { app } = await server();
     const { tables } = app.zollify.accountData;
     expect(tables.filter((t) => t.onDelete !== 'erase').map((t) => t.table)).toEqual([]);
-    // A wipe keeps the account itself (core's tables) - of the modules' data, only issued invoices.
+    // A wipe keeps the account itself (core's tables) - of the modules' data, only what was issued under a
+    // number that must never be handed out twice, and the counters that number it.
     const ofModules = serverModules(SECRET).flatMap((m) => m.accountData ?? []);
-    expect(ofModules.filter((t) => t.onWipe !== 'erase').map((t) => t.table)).toEqual(['consignment_invoices']);
+    expect(ofModules.filter((t) => t.onWipe !== 'erase').map((t) => t.table).sort()).toEqual(['consignment_invoices', 'peppol_counters', 'peppol_documents', 'wholesale_customers', 'wholesale_orders']);
   });
 });
 
@@ -124,6 +51,8 @@ describe('deleting a fully populated account', () => {
     expect(Object.entries(rowsPerTable(app, accountData.tables, booth.accountId)).filter(([, n]) => n === 0)).toEqual([]);
     const ownersBefore = accountFootprint(db, needlesOf(db, owner.accountId));
 
+    // The booth takes its records along first: without that the deletion is refused (account-retention.test.ts).
+    await downloadExport(app, booth);
     const res = await app.inject({ method: 'POST', url: '/api/account/delete', headers: booth.headers, payload: { password: PASSWORD } });
 
     expect(res.statusCode).toBe(200);
@@ -175,10 +104,11 @@ describe('wiping a fully populated account', () => {
     const { db, accountData } = app.zollify;
     const owner = await signIn(app, OWNER_EMAIL, 'owner-till');
     await populate(app, dataDir, owner);
+    await downloadExport(app, owner);
     const before = rowsPerTable(app, accountData.tables, owner.accountId);
     expect(Object.entries(before).filter(([, n]) => n === 0)).toEqual([]);
 
-    const res = await app.inject({ method: 'POST', url: '/api/account/wipe', headers: owner.headers, payload: { archived: true } });
+    const res = await app.inject({ method: 'POST', url: '/api/account/wipe', headers: owner.headers, payload: { confirm: true } });
 
     expect(res.statusCode).toBe(200);
     const expected = Object.fromEntries(accountData.tables.map((t) => [t.table, t.onWipe === 'erase' ? 0 : before[t.table]]));

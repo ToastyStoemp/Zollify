@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
+import { z } from 'zod';
 import { removeUserRows, type AccountData } from '../account-data';
 import type { JwtClaims } from '../auth';
 import { lastOfRankRefusal, manageRefusal, memberOf, type TeamMember } from '../team-rules';
@@ -58,4 +59,33 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     deps.rooms.recheck(target.accountId);
     return { ok: true };
   });
+
+  /**
+   * Changes a person's role, and for staff which events they are tied to.
+   * Nothing is cached in a token: checkClaims reads the role and the sync
+   * routes read the restriction on every request, so both apply from the
+   * person's next call, on every device, without signing in again.
+   */
+  app.put<Params>('/api/team/members/:id/role', auth, async (req, reply) => {
+    const target = managed(req, reply);
+    if (!target) return reply;
+    const body = RoleBody.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? 'Invalid request' });
+    const { role } = body.data;
+    if (role === 'member' && target.role !== 'member') {
+      const last = lastOfRankRefusal(db, target);
+      if (last) return reply.code(last.code).send({ error: last.error });
+    }
+    // Only staff can be tied to events; an admin sees everything.
+    const events = role === 'member' ? (body.data.allowedEventIds ?? []) : [];
+    const allowedEventIds = events.length ? [...new Set(events)] : null;
+    db.prepare('UPDATE users SET role = ?, allowedEventIds = ? WHERE id = ?').run(role, allowedEventIds ? JSON.stringify(allowedEventIds) : null, target.id);
+    return { ok: true, role, allowedEventIds };
+  });
 }
+
+/** `owner` is not on offer: the server's owner is made at first start, not handed out. */
+const RoleBody = z.object({
+  role: z.enum(['admin', 'member']),
+  allowedEventIds: z.array(z.string().min(1).max(100)).max(500).nullable().optional(),
+});

@@ -155,6 +155,8 @@ function canManage(u: TeamUser): boolean {
 
 /** The action under way, as `what:userId` - every button is off meanwhile, so a second tap does nothing. */
 const acting = ref<string | null>(null);
+/** Set once the person said yes and the request is on its way - what a button's "Removing…" follows. */
+const running = ref<string | null>(null);
 const resetCode = ref<{ email: string; code: string; expiresAt: number } | null>(null);
 
 /** Asks first, in plain words, then does it once. */
@@ -164,11 +166,13 @@ async function confirmed(key: string, title: string, message: string, confirm: s
   error.value = null;
   try {
     if (!(await shellConfirm(message, title, { confirm }))) return;
+    running.value = key;
     await action();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'That did not work.';
   } finally {
     acting.value = null;
+    running.value = null;
   }
 }
 
@@ -356,7 +360,7 @@ async function setStaffTotals(on: boolean): Promise<void> {
             <button v-if="user.role !== 'owner'" type="button" :disabled="acting !== null" @click="changeRole(user)">{{ user.role === 'member' ? 'Make admin' : 'Make staff' }}</button>
             <button type="button" :disabled="acting !== null" @click="signOutUser(user)">Sign out everywhere</button>
             <button type="button" :disabled="acting !== null" @click="resetPassword(user)">Reset password</button>
-            <button type="button" class="danger" :disabled="acting !== null" @click="removeUser(user)">{{ acting === `remove:${user.id}` ? 'Removing…' : 'Remove' }}</button>
+            <button type="button" class="danger" :disabled="acting !== null" @click="removeUser(user)">{{ running === `remove:${user.id}` ? 'Removing…' : 'Remove' }}</button>
           </template>
         </div>
       </li>
@@ -456,10 +460,13 @@ h3 { margin: .75rem 0 0; font-size: .95rem; }
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
 .list li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; background: var(--zfy-surface, #fff); }
 .list.muted li { opacity: .8; }
-.actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
+/* On a phone the buttons take the row under the name instead of squeezing it. */
+.list li { flex-wrap: wrap; }
+.actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; flex: 1 1 16rem; }
 .danger { color: var(--zfy-danger, #c6512f); }
 .reset-code { border: 1px solid var(--zfy-accent, #0f7a64); border-radius: 10px; padding: .7rem .8rem; background: var(--zfy-surface, #fff); display: flex; flex-direction: column; gap: .5rem; align-items: flex-start; font-size: .875rem; }
 .reset-code p { margin: 0; }
+.reset-code .actions { flex: none; }
 .reset-code code { font-family: ui-monospace, monospace; font-size: 1.05rem; letter-spacing: .06em; word-break: break-all; }
 .activity { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; font-size: .85rem; }
 .activity li { display: flex; flex-direction: column; gap: .05rem; border-bottom: 1px solid var(--zfy-line, #d6dde4); padding-bottom: .3rem; }

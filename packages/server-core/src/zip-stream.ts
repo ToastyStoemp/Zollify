@@ -23,6 +23,14 @@ export interface ZipEntry {
   sha256: string;
 }
 
+/**
+ * What a zip without the ZIP64 extension can hold (the writer used here has
+ * none): 65,535 entries and 4 GB. An export beyond either stops with an error
+ * rather than producing an archive that does not open.
+ */
+const MAX_ENTRIES = 65_000;
+const MAX_ARCHIVE_BYTES = 0xf000_0000;
+
 /** Small enough that compressing one piece is a short pause, large enough to compress well. */
 const PIECE = 64 * 1024;
 
@@ -63,12 +71,14 @@ export class ZipEntryWriter {
 export class ZipStream {
   private readonly zip: Zip;
   private failure: Error | null = null;
+  private written = 0;
   readonly entries: ZipEntry[] = [];
 
   constructor(private readonly out: Writable) {
     this.zip = new Zip((err, chunk) => {
       if (err) this.failure = err;
       else if (!out.destroyed) out.write(chunk);
+      this.written += chunk?.length ?? 0;
     });
     out.on('error', (err) => (this.failure = err));
   }
@@ -77,11 +87,13 @@ export class ZipStream {
   private async flowing(): Promise<void> {
     if (this.failure) throw this.failure;
     if (this.out.destroyed) throw new Error('The download was closed before it finished');
+    if (this.written > MAX_ARCHIVE_BYTES) throw new Error('The export is larger than one zip file can hold (4 GB)');
     if (this.out.writableNeedDrain) await once(this.out, 'drain');
   }
 
   /** Opens the next entry. End it before opening another; ending it notes it in `entries`. */
   entry(path: string): ZipEntryWriter {
+    if (this.entries.length >= MAX_ENTRIES) throw new Error('The export has more files than one zip file can hold');
     const file = STORED.test(path) ? new ZipPassThrough(path) : new ZipDeflate(path, { level: 6 });
     this.zip.add(file);
     const push = async (piece: Uint8Array, final: boolean): Promise<void> => {

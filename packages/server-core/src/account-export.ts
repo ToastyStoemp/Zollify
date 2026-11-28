@@ -301,7 +301,7 @@ const omittedTables = (data: AccountData): { table: string; holds: string; reaso
 
 function readme(req: ExportRequest, accountName: string, at: Date): string {
   const books = req.data.tables.filter((t) => t.books);
-  const sheets = books.flatMap((t) => (t.books!.csv ? [`  books/${t.books!.csv.file.padEnd(28)} ${t.holds}`] : []));
+  const sheets = books.flatMap((t) => (t.books!.csv ? [`  books/${t.books!.csv.file.padEnd(26)} ${t.holds}`] : []));
   return [
     'ZOLLIFY - COMPLETE ACCOUNT EXPORT',
     '',

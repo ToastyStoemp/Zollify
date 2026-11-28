@@ -382,6 +382,16 @@ const MIGRATIONS: string[] = [
     SELECT RAISE(ABORT, 'audit_log is append-only');
   END;
   `,
+  // v26 - signing in another device needs a clear yes. A waiting Google sign-in
+  // is tied to the browser that goes to Google (browserHash, a cookie) and,
+  // when that browser is not the device being signed in, to the confirmation
+  // it shows (confirmHash). A QR approval is tied to the lookup that showed
+  // which device is asking (confirmHash). See google-auth.ts, device-link.ts.
+  `
+  ALTER TABLE google_links ADD COLUMN browserHash TEXT;
+  ALTER TABLE google_links ADD COLUMN confirmHash TEXT;
+  ALTER TABLE device_links ADD COLUMN confirmHash TEXT;
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {

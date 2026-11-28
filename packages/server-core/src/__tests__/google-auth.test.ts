@@ -33,17 +33,37 @@ const fakeGoogle = vi.fn(async (url: string | URL | Request, init?: RequestInit)
   return new Response(JSON.stringify({ id_token: idToken({ sub, email }) }), { status: 200 });
 });
 
-const begin = async (flavor = 'full') => {
-  const res = await app.inject({ method: 'POST', url: '/api/auth/google/begin', payload: { deviceId: `dev-${flavor}`, flavor } });
-  expect(res.statusCode).toBe(200);
-  return res.json() as { id: string; pollSecret: string; url: string };
+type Link = { id: string; pollSecret: string; url: string; cookie?: string };
+type Reply = Awaited<ReturnType<typeof callback>>;
+/** The cookie that ties a sign-in to one browser, as that browser would send it back. */
+const browserCookie = (res: { cookies: { name: string; value: string }[] }): string | undefined => {
+  const c = res.cookies.find((x) => x.name === 'zfy_g');
+  return c ? `zfy_g=${c.value}` : undefined;
 };
-/** Walks the browser half: start → Google → callback, for the given Google identity. */
-const comeBack = async (link: { url: string }, code: string) => {
-  const start = await app.inject({ method: 'GET', url: new URL(link.url).pathname + new URL(link.url).search });
-  expect(start.statusCode).toBe(302);
-  const state = new URL(start.headers.location as string).searchParams.get('state')!;
-  return app.inject({ method: 'GET', url: `/api/auth/google/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}` });
+const withCookie = (cookie?: string) => (cookie ? { cookie } : {});
+const begin = async (flavor = 'full', extra: Record<string, unknown> = {}): Promise<Link> => {
+  const res = await app.inject({ method: 'POST', url: '/api/auth/google/begin', remoteAddress: '198.51.100.23', payload: { deviceId: `dev-${flavor}`, flavor, ...extra } });
+  expect(res.statusCode).toBe(200);
+  return { ...(res.json() as Link), cookie: browserCookie(res) };
+};
+/** A browser opens the start address: the redirect to Google, the OAuth state, and that browser's cookie. */
+const openStart = async (link: Link, cookie: string | null | undefined = link.cookie) => {
+  const res = await app.inject({ method: 'GET', url: new URL(link.url).pathname + new URL(link.url).search, headers: withCookie(cookie ?? undefined) });
+  const state = res.statusCode === 302 ? new URL(res.headers.location as string).searchParams.get('state')! : '';
+  return { res, state, cookie: browserCookie(res) ?? cookie ?? undefined };
+};
+const callback = (state: string, code: string, cookie?: string) =>
+  app.inject({ method: 'GET', url: `/api/auth/google/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`, headers: withCookie(cookie) });
+const confirmSecret = (page: Reply): string => /name="c" value="([^"]+)"/.exec(page.body)?.[1] ?? '';
+const confirm = (link: Link, c: string, answer: 'yes' | 'no', cookie?: string) =>
+  app.inject({ method: 'POST', url: '/api/auth/google/confirm', headers: { 'content-type': 'application/x-www-form-urlencoded', ...withCookie(cookie) }, payload: new URLSearchParams({ id: link.id, c, answer }).toString() });
+/** Walks the browser half for the given Google identity: start, Google, callback - and, for an app, the yes on the confirmation. */
+const comeBack = async (link: Link, code: string) => {
+  const started = await openStart(link);
+  expect(started.res.statusCode).toBe(302);
+  const back = await callback(started.state, code, started.cookie);
+  const c = confirmSecret(back);
+  return c ? confirm(link, c, 'yes', started.cookie) : back;
 };
 const poll = (link: { id: string; pollSecret: string }, extra: Record<string, unknown> = {}) =>
   app.inject({ method: 'POST', url: '/api/auth/google/poll', payload: { id: link.id, pollSecret: link.pollSecret, ...extra } });
@@ -141,9 +161,8 @@ describe('a known person', () => {
 
   it('is told when Google sign-in was cancelled', async () => {
     const link = await begin();
-    const start = await app.inject({ method: 'GET', url: new URL(link.url).pathname + new URL(link.url).search });
-    const state = new URL(start.headers.location as string).searchParams.get('state')!;
-    await app.inject({ method: 'GET', url: `/api/auth/google/callback?error=access_denied&state=${encodeURIComponent(state)}` });
+    const started = await openStart(link);
+    await app.inject({ method: 'GET', url: `/api/auth/google/callback?error=access_denied&state=${encodeURIComponent(started.state)}`, headers: withCookie(started.cookie) });
     const res = await poll(link);
     expect(res.statusCode).toBe(403);
     expect(res.json()).toMatchObject({ status: 'failed', error: /cancelled/ });
@@ -157,5 +176,85 @@ describe('a known person', () => {
     const state = new URL(link.url).searchParams.get('s')!;
     expect((await app.inject({ method: 'GET', url: `/api/auth/google/callback?code=sub-x|x@example.test&state=${link.id}.${state}` })).statusCode).toBe(410);
     expect((await poll(link)).json()).toMatchObject({ status: 'approved', user: { email: OWNER_EMAIL } });
+  });
+});
+
+/**
+ * The phishing this flow invites: an attacker starts a sign-in on their own
+ * device, gets the address of its browser half to a victim ("open this to
+ * see the invoice"), the victim picks their Google account, and the
+ * attacker's waiting poll collects a session for the victim's account.
+ */
+describe('a sign-in started by someone else', () => {
+  const VICTIM = 'sub-owner|g-owner@example.test';
+
+  it('an app: the victim who went through Google is shown the stranger\'s device and nothing is signed in until they say yes', async () => {
+    const attacker = await begin('full', { deviceName: 'Evil <b>phone</b>' });
+    const victim = await openStart(attacker, undefined);
+    const page = await callback(victim.state, VICTIM, victim.cookie);
+
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('ANOTHER device');
+    expect(page.body).toContain('198.51.100.23'); // where the waiting device asked from
+    expect(page.body).toContain('g-owner@example.test');
+    expect(page.body).toContain('Evil &lt;b&gt;phone&lt;/b&gt;');
+    expect(page.body).not.toContain('<b>phone</b>');
+    expect(page.body).not.toContain('<script');
+    // The attacker's poll: still waiting, no session.
+    expect((await poll(attacker)).json()).toEqual({ status: 'pending', expiresAt: expect.any(Number) });
+
+    const no = await confirm(attacker, confirmSecret(page), 'no', victim.cookie);
+    expect(no.body).toContain('Nothing was signed in');
+    const refused = await poll(attacker);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json()).toMatchObject({ status: 'failed', error: /refused/ });
+  });
+
+  it('an app: the yes only counts from the browser that went through Google, with the secret on its page, once', async () => {
+    const attacker = await begin('full');
+    const victim = await openStart(attacker, undefined);
+    const page = await callback(victim.state, VICTIM, victim.cookie);
+    const c = confirmSecret(page);
+
+    // The attacker knows the id and their own secrets, but not the page's secret and not the victim's cookie.
+    expect((await confirm(attacker, 'x'.repeat(43), 'yes', victim.cookie)).statusCode).toBe(410);
+    expect((await confirm(attacker, c, 'yes')).statusCode).toBe(410);
+    expect((await confirm(attacker, c, 'yes', 'zfy_g=' + 'y'.repeat(43))).statusCode).toBe(410);
+    expect((await poll(attacker)).json()).toMatchObject({ status: 'pending' });
+
+    expect((await confirm(attacker, c, 'yes', victim.cookie)).body).toContain('Signed in with Google');
+    expect((await confirm(attacker, c, 'yes', victim.cookie)).statusCode).toBe(410);
+  });
+
+  it('the web: the start address only works in the browser that began the sign-in', async () => {
+    const attacker = await begin('web');
+    expect(attacker.cookie).toBeTruthy();
+    // The victim's browser has no cookie for it, or its own from something else.
+    const victim = await openStart(attacker, null);
+    expect(victim.res.statusCode).toBe(410);
+    expect(victim.res.body).toContain('started in another browser');
+    expect((await openStart(attacker, 'zfy_g=' + 'y'.repeat(43))).res.statusCode).toBe(410);
+    expect((await poll(attacker)).json()).toMatchObject({ status: 'pending' });
+    // Claiming to be an app does not help: that path ends at the confirmation above.
+  });
+
+  it('Google\'s answer only counts in the browser that was sent to Google with that state', async () => {
+    // The attacker opens the start address themselves and hands the victim the Google address instead.
+    const attacker = await begin('full');
+    const started = await openStart(attacker, undefined);
+    const back = await callback(started.state, VICTIM, undefined);
+    expect(back.statusCode).toBe(410);
+    expect(back.body).toContain('started in another browser');
+    expect((await poll(attacker)).json()).toMatchObject({ status: 'pending' });
+  });
+
+  it('a waiting sign-in lasts five minutes', async () => {
+    const before = Date.now();
+    const link = await begin('full');
+    const { expiresAt } = app.zollify.db.prepare('SELECT expiresAt FROM google_links WHERE id = ?').get(link.id) as { expiresAt: number };
+    expect(expiresAt - before).toBeLessThanOrEqual(5 * 60_000 + 2000);
+    const started = await openStart(link, undefined);
+    app.zollify.db.prepare('UPDATE google_links SET expiresAt = ? WHERE id = ?').run(Date.now() - 1, link.id);
+    expect((await callback(started.state, VICTIM, started.cookie)).statusCode).toBe(410);
   });
 });

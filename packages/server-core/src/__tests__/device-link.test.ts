@@ -62,8 +62,13 @@ async function start(): Promise<Started> {
 }
 const poll = (s: Started, pollSecret = s.pollSecret) =>
   app.inject({ method: 'POST', url: '/api/auth/link/poll', payload: { id: s.id, pollSecret } });
-const signedIn = (url: string, code: string, authorization = bearer) =>
-  app.inject({ method: 'POST', url, headers: { authorization }, payload: { code } });
+const raw = (url: string, payload: Record<string, unknown>, authorization = bearer) => app.inject({ method: 'POST', url, headers: { authorization }, payload });
+/** As the app does it: approving follows the lookup that showed which device is asking, and carries its token. */
+const signedIn = async (url: string, code: string, authorization = bearer) => {
+  if (url !== '/api/link/approve') return raw(url, { code }, authorization);
+  const confirm = ((await raw('/api/link/lookup', { code }, authorization)).json() as { confirm?: string }).confirm ?? 'x'.repeat(43);
+  return raw(url, { code, confirm }, authorization);
+};
 
 describe('sign in by QR', () => {
   it('hands the waiting device a session once a signed-in device approves', async () => {
@@ -97,6 +102,26 @@ describe('sign in by QR', () => {
     await signedIn('/api/link/approve', s.code);
     expect((await poll(s, s.code + s.code)).statusCode).toBe(410);
     expect((await poll(s)).statusCode).toBe(200);
+  });
+
+  it('cannot be approved blind: approving takes the token of the lookup that showed the device, made out to the approver', async () => {
+    const s = await start();
+    // Straight to approve, as a script or a crafted link would: refused, and the device keeps waiting.
+    expect((await raw('/api/link/approve', { code: s.code })).statusCode).toBe(400);
+    expect((await raw('/api/link/approve', { code: s.code, confirm: 'x'.repeat(43) })).statusCode).toBe(409);
+    expect((await poll(s)).json()).toMatchObject({ status: 'pending' });
+
+    // Someone else's lookup does not count for the owner, nor the owner's for them.
+    const { accountId } = app.zollify.db.prepare('SELECT accountId FROM users WHERE email = ?').get(OWNER_EMAIL) as { accountId: string };
+    app.zollify.db.prepare("INSERT INTO users (id, accountId, email, passwordHash, role, createdAt) VALUES ('ada', ?, 'ada@example.test', '!', 'admin', 1)").run(accountId);
+    const ada = `Bearer ${app.jwt.sign({ sub: 'ada', accountId, role: 'admin' })}`;
+    const adasLook = (await raw('/api/link/lookup', { code: s.code }, ada)).json() as { confirm: string; device: string };
+    expect(adasLook.device).toBeTruthy();
+    expect((await raw('/api/link/approve', { code: s.code, confirm: adasLook.confirm })).statusCode).toBe(409);
+    expect((await poll(s)).json()).toMatchObject({ status: 'pending' });
+
+    expect((await raw('/api/link/approve', { code: s.code, confirm: adasLook.confirm }, ada)).statusCode).toBe(200);
+    expect((await poll(s)).json()).toMatchObject({ status: 'approved', user: { email: 'ada@example.test' } });
   });
 
   it('only lets a signed-in device approve', async () => {

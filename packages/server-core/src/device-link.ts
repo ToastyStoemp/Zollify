@@ -22,7 +22,9 @@ import { audit } from './audit-log';
  * The remaining risk is the classic one for this flow: someone shows you
  * *their* QR and you approve it. The approve screen therefore shows which
  * device is asking (browser/OS, IP, location) and the client tells the user
- * to approve only a device they are standing in front of.
+ * to approve only a device they are standing in front of. The server makes
+ * that screen a step that cannot be skipped: looking the code up hands the
+ * approver a confirmation token made out to them, and approving takes it.
  */
 
 /** Whole request lifetime - long enough to find your phone, short enough to go stale. */
@@ -44,6 +46,7 @@ const StartBody = z.object({
 });
 const PollBody = z.object({ id: z.string().uuid(), pollSecret: z.string().min(32).max(128) });
 const CodeBody = z.object({ code: z.string().min(16).max(128) });
+const ApproveBody = CodeBody.extend({ confirm: z.string().min(32).max(128) });
 
 interface LinkRow {
   id: string;
@@ -51,6 +54,7 @@ interface LinkRow {
   codeHash: string | null;
   prevCodeHash: string | null;
   codeIssuedAt: number;
+  confirmHash: string | null;
   status: 'pending' | 'approved' | 'denied' | 'consumed';
   userId: string | null;
   deviceId: string | null;
@@ -65,6 +69,8 @@ interface LinkRow {
 
 const newSecret = (): string => randomBytes(32).toString('base64url');
 const newCode = (): string => randomBytes(18).toString('base64url');
+/** A lookup's confirmation token belongs to whoever looked: hashed together with their user id. */
+const confirmHashFor = (confirm: string, userId: string): string => sha256(`${confirm}:${userId}`);
 
 export function registerDeviceLinkRoutes(app: FastifyInstance, db: Database.Database): void {
   // Starting a request is unauthenticated and writes a row, so it shares the
@@ -183,6 +189,10 @@ export function registerDeviceLinkRoutes(app: FastifyInstance, db: Database.Data
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid request' });
     const row = byCode(parsed.data.code);
     if (!row) return reply.code(404).send({ error: 'This code has expired. Show a fresh one on the other device and scan again.' });
+    // Approving takes this token: proof that the approver's device was shown who is asking,
+    // made out to this person, so a bare "approve" call - or someone else's lookup - is not enough.
+    const confirm = newSecret();
+    db.prepare("UPDATE device_links SET confirmHash = ? WHERE id = ? AND status = 'pending'").run(confirmHashFor(confirm, (req.user as JwtClaims).sub), row.id);
     return {
       deviceName: row.deviceName,
       device: row.device,
@@ -190,15 +200,19 @@ export function registerDeviceLinkRoutes(app: FastifyInstance, db: Database.Data
       ip: row.ip,
       geo: row.geo,
       createdAt: row.createdAt,
+      confirm,
     };
   });
 
   app.post('/api/link/approve', { ...APPROVE_LIMIT, preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    const parsed = CodeBody.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: 'Invalid request' });
+    const parsed = ApproveBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Check which device is asking first, then approve.' });
     const row = byCode(parsed.data.code);
     if (!row) return reply.code(404).send({ error: 'This code has expired. Show a fresh one on the other device and scan again.' });
+    if (!row.confirmHash || row.confirmHash !== confirmHashFor(parsed.data.confirm, claims.sub)) {
+      return reply.code(409).send({ error: 'Check which device is asking first, then approve.' });
+    }
 
     // Codes are cleared so the same scan can't be replayed onto the request.
     const info = db

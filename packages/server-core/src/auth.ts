@@ -25,6 +25,7 @@ import { parseDevice, lookupGeo, geoEnabled } from './session-info';
 import { touchDevice as touchDeviceRow } from './db';
 import { registerGoogleAuthRoutes } from './google-auth';
 import { endAccessTokens, sessionEpoch } from './sessions';
+import { audit } from './audit-log';
 
 const ACCESS_TTL = '15m';
 const DAY = 24 * 3600 * 1000;
@@ -420,6 +421,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
           }
         }
       })();
+      if (invite?.accountId) audit(db, req, 'invite.used', { accountId: invite.accountId, actorId: userId, detail: invite.role });
     } catch (e) {
       if (e instanceof Error && e.message === 'INVITE_USED') return { ok: false, code: 409, error: 'This invite code has already been used' };
       if (e instanceof Error && e.message === 'NOT_FIRST') return { ok: false, code: 403, error: 'This server already has an owner - ask them for an invite code.' };
@@ -489,6 +491,8 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     // email takes the same time as a wrong password (no user-enumeration oracle).
     const ok = await argon2.verify(user?.passwordHash ?? DUMMY_HASH, password).catch(() => false);
     if (!user || !ok) {
+      // Only against a real login: an address nobody has belongs to no account, and is not kept.
+      if (user) audit(db, req, 'signin.failed', { accountId: user.accountId, actorId: user.id, detail: 'password' });
       return reply.code(401).send({ error: 'Wrong email or password' });
     }
 
@@ -497,9 +501,13 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     if (has2fa(user) && !deviceTrusted(db, user.id, deviceId, b.trustToken)) {
       const second = checkSecondFactor(db, box, user, b.code);
       if (second === 'missing') return reply.code(401).send({ error: 'Authenticator code required.', needs2fa: true });
-      if (second === 'invalid') return reply.code(401).send({ error: 'Invalid authenticator code.', needs2fa: true });
+      if (second === 'invalid') {
+        audit(db, req, 'signin.failed', { accountId: user.accountId, actorId: user.id, detail: '2fa' });
+        return reply.code(401).send({ error: 'Invalid authenticator code.', needs2fa: true });
+      }
       usedRecovery = second === 'recovery';
     }
+    audit(db, req, 'signin.ok', { accountId: user.accountId, actorId: user.id, detail: usedRecovery ? 'password, recovery code' : 'password' });
 
     db.prepare('UPDATE users SET lastLoginAt = ? WHERE id = ?').run(Date.now(), user.id);
     touchDevice(db, user.accountId, user.id, deviceId, deviceName, parseDevice(req.headers['user-agent']), b.flavor ?? null);
@@ -607,6 +615,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     }
     const codes = generateRecoveryCodes(10);
     db.prepare('UPDATE users SET totpEnabled = 1, recoveryCodes = ? WHERE id = ?').run(JSON.stringify(codes.map(hashRecovery)), claims.sub);
+    audit(db, req, '2fa.enabled', { target: claims.sub });
     return { enabled: true, recovery: codes };
   });
   app.post('/api/2fa/disable', { preHandler: app.authenticate }, async (req, reply) => {
@@ -619,6 +628,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     if (!ok) return reply.code(400).send({ error: 'Enter a valid authenticator or recovery code to disable 2FA.' });
     db.prepare('UPDATE users SET totpSecret = NULL, totpEnabled = 0, recoveryCodes = NULL WHERE id = ?').run(claims.sub);
     clearDeviceTrust(db, claims.sub);
+    audit(db, req, '2fa.disabled', { target: claims.sub });
     return { enabled: false };
   });
 
@@ -641,6 +651,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     const { id } = req.params as { id: string };
     const info = db.prepare('DELETE FROM refresh_tokens WHERE id = ? AND userId = ?').run(id, claims.sub);
     if (!info.changes) return reply.code(404).send({ error: 'Session not found' });
+    audit(db, req, 'sessions.revoked', { target: claims.sub, detail: 'one session' });
     return { ok: true };
   });
   // Log out everywhere except the current device (identified by its deviceId).
@@ -653,6 +664,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     // Without this the other devices kept working for up to 15 minutes, and a shared till unlocked
     // as this person for the rest of the shift. The device that is kept refreshes once and carries on.
     endAccessTokens(db, claims.sub);
+    audit(db, req, 'sessions.revoked', { target: claims.sub, detail: 'own other devices' });
     return { revoked: info.changes, accessToken: reissueAccessToken(app, claims) };
   });
 
@@ -692,6 +704,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       Date.now(),
       Date.now() + 14 * 24 * 3600 * 1000,
     );
+    audit(db, req, 'invite.created', { detail: body.newAccount ? 'new account' : allowedEventIds ? 'helper' : body.role === 'admin' ? 'admin' : 'member' });
     return { code, expiresInDays: 14 };
   });
 
@@ -759,6 +772,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     const events = Array.isArray(body.allowedEventIds) ? body.allowedEventIds.filter((e) => typeof e === 'string' && e) : [];
     const value = events.length ? JSON.stringify(events) : null;
     db.prepare('UPDATE users SET allowedEventIds = ? WHERE id = ?').run(value, id);
+    audit(db, req, 'user.role_changed', { target: id, detail: events.length ? `events: ${events.length}` : 'events: all' });
     return { ok: true, allowedEventIds: events.length ? events : null };
   });
 
@@ -798,6 +812,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       db.prepare('UPDATE api_tokens SET createdBy = NULL WHERE createdBy = ?').run(claims.sub);
       db.prepare('DELETE FROM users WHERE id = ?').run(claims.sub);
     })();
+    audit(db, req, 'user.removed', { target: claims.sub, detail: 'left' });
     return { ok: true };
   });
 
@@ -817,6 +832,8 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       const second = checkSecondFactor(db, box, me, body.code);
       if (second === 'missing' || second === 'invalid') return reply.code(403).send({ error: 'Authenticator code required.', needs2fa: true });
     }
+    // Written first, so a deletion that fails leaves the request on record; one that succeeds takes the trail with it.
+    audit(db, req, 'account.delete');
     // Which tables and files go is declared in one place (account-data.ts), not listed here.
     hooks.deleteAccount(claims.accountId);
     return { ok: true };
@@ -834,6 +851,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     db.prepare(
       'INSERT INTO api_tokens (id, accountId, name, tokenHash, scopes, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ).run(id, claims.accountId, body.name?.trim() || 'API token', sha256(token), scopes, claims.sub, Date.now());
+    audit(db, req, 'token.created', { target: id, detail: scopes });
     // The plaintext token is shown exactly once - only its hash is stored.
     return { id, token, name: body.name?.trim() || 'API token', scopes };
   });
@@ -855,6 +873,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       .prepare('UPDATE api_tokens SET revokedAt = ? WHERE id = ? AND accountId = ? AND revokedAt IS NULL')
       .run(Date.now(), id, claims.accountId);
     if (!info.changes) return reply.code(404).send({ error: 'Token not found' });
+    audit(db, req, 'token.revoked', { target: id });
     return { revoked: true };
   });
 

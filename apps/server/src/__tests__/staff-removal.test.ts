@@ -83,13 +83,14 @@ describe('removing a staff member from a fully populated account', () => {
     const after = accountFootprint(db, staff);
     expect(Object.keys(after).filter((t) => !retained.some((r) => r.table === t))).toEqual([]);
     // What is retained is untouched: the sale is still theirs.
-    for (const t of retained) expect(after[t.table] ?? 0).toBe(before[t.table] ?? 0);
+    // (The audit trail gains one row: the removal itself.)
+    for (const t of retained) expect(after[t.table] ?? 0).toBe((before[t.table] ?? 0) + (t.table === 'audit_log' ? 1 : 0));
     expect(after.ops).toBe(1);
   });
 
   it('retains only what is listed here, each with its reason', async () => {
     const app = await server();
     const retained = userLinkedTables(app.zollify.accountData.tables).filter((t) => typeof t.user.onRemove === 'object' && 'retain' in t.user.onRemove);
-    expect(retained.map((t) => t.table).sort()).toEqual(['commission_customers', 'feedback', 'loyalty_members', 'ops', 'print_desk_requests', 'tax_deadline_done', 'tax_expenses']);
+    expect(retained.map((t) => t.table).sort()).toEqual(['audit_log', 'commission_customers', 'feedback', 'loyalty_members', 'ops', 'print_desk_requests', 'tax_deadline_done', 'tax_expenses']);
   });
 });

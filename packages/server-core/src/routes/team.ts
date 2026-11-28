@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { removeUserRows, type AccountData } from '../account-data';
 import type { JwtClaims } from '../auth';
+import { audit } from '../audit-log';
 import { groupCode, issueReset } from '../password-reset';
 import { endAccountSessions, endSessions } from '../sessions';
 import { lastOfRankRefusal, manageRefusal, memberOf, type TeamMember } from '../team-rules';
@@ -59,6 +60,8 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     if (last) return reply.code(last.code).send({ error: last.error });
     db.transaction(() => removeUserRows(db, deps.accountData.tables, { userId: target.id, email: target.email }))();
     deps.rooms.recheck(target.accountId);
+    // Their users row is gone, so the entry carries the address: "who was removed" is what it is for.
+    audit(db, req, 'user.removed', { target: target.id, detail: `${target.email} (${target.role})` });
     return { ok: true };
   });
 
@@ -82,6 +85,7 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     const events = role === 'member' ? (body.data.allowedEventIds ?? []) : [];
     const allowedEventIds = events.length ? [...new Set(events)] : null;
     db.prepare('UPDATE users SET role = ?, allowedEventIds = ? WHERE id = ?').run(role, allowedEventIds ? JSON.stringify(allowedEventIds) : null, target.id);
+    audit(db, req, 'user.role_changed', { target: target.id, detail: `${target.role} -> ${role}, events: ${allowedEventIds ? allowedEventIds.length : 'all'}` });
     return { ok: true, role, allowedEventIds };
   });
 
@@ -95,6 +99,7 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     const target = managed(req, reply);
     if (!target) return reply;
     const { secret, expiresAt } = issueReset(db, target.id, 'code');
+    audit(db, req, 'password.reset_code_issued', { target: target.id });
     return { code: groupCode(secret), expiresAt, email: target.email };
   });
 
@@ -108,6 +113,7 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     if (!target) return reply;
     const sessionsEnded = endSessions(db, target.id);
     deps.rooms.recheck(target.accountId);
+    audit(db, req, 'sessions.revoked', { target: target.id, detail: 'signed out everywhere' });
     return { ok: true, sessionsEnded };
   });
 
@@ -121,6 +127,7 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     if (claims.role === 'member') return reply.code(403).send({ error: 'Admins only' });
     const sessionsEnded = endAccountSessions(db, claims.accountId);
     deps.rooms.recheck(claims.accountId);
+    audit(db, req, 'sessions.revoked', { detail: 'whole account' });
     return { ok: true, sessionsEnded };
   });
 }

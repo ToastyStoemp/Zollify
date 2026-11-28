@@ -146,7 +146,10 @@ describe('account deletion', () => {
 
     expect((await deleteAccount(b)).statusCode).toBe(500);
 
-    expect({ rows: accountFootprint(db, who), files: dataFiles(b.dataDir) }).toEqual(before);
+    // The one thing a failed deletion leaves: the request itself, on the audit trail.
+    const after = accountFootprint(db, who);
+    expect({ rows: { ...after, audit_log: after.audit_log! - 1 }, files: dataFiles(b.dataDir) }).toEqual(before);
+    expect(db.prepare("SELECT action FROM audit_log WHERE accountId = ? ORDER BY id DESC LIMIT 1").get(b.accountId)).toEqual({ action: 'account.delete' });
     expect(db.prepare('SELECT COUNT(*) AS n FROM file_removals').get()).toEqual({ n: 0 });
   });
 
@@ -269,7 +272,8 @@ describe('wiping the account data', () => {
     const erasedByWipe = tables.filter((t) => t.onWipe === 'erase').map((t) => t.table);
     expect(erasedByWipe.sort()).toEqual(['event_files', 'images', 'metrics', 'noter_ledger', 'noter_notes', 'ops']);
     const expected = Object.fromEntries(tables.map((t) => [t.table, t.onWipe === 'erase' ? 0 : before[t.table]]));
-    expect(rows()).toEqual(expected);
+    // The wipe is itself an entry on the audit trail, which a wipe keeps.
+    expect(rows()).toEqual({ ...expected, audit_log: before.audit_log! + 1 });
   });
 
   it('removes the image and event files it erased the rows of, and keeps the uploaded logs', async () => {

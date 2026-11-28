@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
 import argon2 from 'argon2';
 import { z } from 'zod';
+import { audit } from '../audit-log';
 import { checkSecondFactor, reissueAccessToken, sha256, type JwtClaims, type UserRow } from '../auth';
 import { verifyChallenge } from '../captcha';
 import { publicOrigin } from '../google-auth';
@@ -124,6 +125,7 @@ export function registerPasswordRoutes(app: FastifyInstance, db: Database.Databa
     })();
     deps.rooms.recheck(user.accountId);
     tellChanged(user);
+    audit(db, req, 'password.changed', { target: user.id });
     // The token this request came with belongs to the sessions just ended; this one carries on.
     return { ok: true, sessionsEnded: ended, accessToken: reissueAccessToken(app, claims) };
   });
@@ -137,7 +139,10 @@ export function registerPasswordRoutes(app: FastifyInstance, db: Database.Databa
     }
     const user = userByEmail(body.data.email);
     // The same answer whatever happens below: an unknown address, one that asked too often, a server without email.
-    if (user && deps.mail.enabled && recentResets(db, user.id, 'email', Date.now() - HOUR) < RESETS_PER_ADDRESS_PER_HOUR) sendResetLink(req, user);
+    if (user && deps.mail.enabled && recentResets(db, user.id, 'email', Date.now() - HOUR) < RESETS_PER_ADDRESS_PER_HOUR) {
+      sendResetLink(req, user);
+      audit(db, req, 'password.reset_requested', { accountId: user.accountId, actorId: null, target: user.id });
+    }
     return { ok: true };
   });
 
@@ -155,6 +160,7 @@ export function registerPasswordRoutes(app: FastifyInstance, db: Database.Databa
     applyReset(db, user.id, passwordHash);
     deps.rooms.recheck(user.accountId);
     tellChanged(user);
+    audit(db, req, 'password.reset_done', { accountId: user.accountId, actorId: null, target: user.id, detail: token ? 'mailed link' : 'code from an admin' });
     return { ok: true };
   });
 }

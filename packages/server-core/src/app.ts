@@ -26,6 +26,8 @@ import { registerDeviceRoutes } from './routes/devices';
 import { registerAccountRoutes } from './routes/account';
 import { registerTeamRoutes } from './routes/team';
 import { registerPasswordRoutes } from './routes/password';
+import { registerAuditRoutes } from './routes/audit';
+import { startAuditRetention } from './audit-log';
 import { registerAdminRoutes } from './routes/admin';
 import { isSandbox, registerSandboxRoute, testMail } from './sandbox';
 import { registerLogRoutes } from './routes/logs';
@@ -349,6 +351,9 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
   registerAccountRoutes(app, db, eraser.wipeAccount);
   registerTeamRoutes(app, db, { accountData, rooms });
   registerPasswordRoutes(app, db, { jwtSecret: opts.jwtSecret, mail, rooms });
+  registerAuditRoutes(app, db);
+  const stopAuditRetention = startAuditRetention(db, (err) => app.log.warn({ err }, 'audit log not pruned'));
+  app.addHook('onClose', async () => stopAuditRetention());
   registerNotificationRoutes(app, db);
   registerWebhookRoutes(app, db, webhooks, problems);
   registerProblemRoutes(app, db, problems);

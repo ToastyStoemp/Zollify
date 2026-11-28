@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { bumpMetric } from './db';
 import { issueTokens, sha256, touchDevice, type JwtClaims, type UserRow } from './auth';
 import { lookupGeo, parseDevice } from './session-info';
+import { audit } from './audit-log';
 
 /**
  * Sign in by QR: a signed-out device shows a code, a signed-in device scans
@@ -152,6 +153,7 @@ export function registerDeviceLinkRoutes(app: FastifyInstance, db: Database.Data
       db.prepare('UPDATE users SET lastLoginAt = ? WHERE id = ?').run(now, user.id);
       touchDevice(db, user.accountId, user.id, row.deviceId ?? undefined, row.deviceName ?? undefined, row.device ?? undefined, row.flavor);
       bumpMetric(db, user.accountId, 'logins');
+      audit(db, req, 'signin.ok', { accountId: user.accountId, actorId: user.id, detail: 'approved by QR' });
       const tokens = await issueTokens(app, db, user, {
         deviceId: row.deviceId,
         deviceName: row.deviceName,

@@ -33,6 +33,7 @@ import {
   type PublicModuleContext,
   type ServerModule,
   withUser,
+  audit,
 } from '@zollify/server-core';
 import { code128Svg } from './barcode';
 import { ensureClass, parseServiceAccount, saveLink, upsertObject, WalletError, type FetchFn, type WalletCard, type WalletConfig, type WalletProgramme } from './google-wallet';
@@ -632,6 +633,7 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
         if (me.role === 'member') return reply.code(403).send(forbidden);
         if (!memberById(db, me.accountId, req.params.id)) return reply.code(404).send(bad('No such member.'));
         eraseMember(db, me.accountId, req.params.id);
+        audit(db, req, 'loyalty.member_erased', { target: req.params.id });
         return { ok: true };
       });
 

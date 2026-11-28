@@ -31,7 +31,7 @@ import {
   type PublicCommission,
   type Transaction,
 } from '@zollify/shared';
-import { erased, isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule, withUser, type RequestIdentity } from '@zollify/server-core';
+import { erased, isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule, withUser, type RequestIdentity, audit } from '@zollify/server-core';
 import { renderCommission, renderNotFound } from './commissions-page';
 import { CUSTOMER_SIDE_ACCOUNT_TABLES, CUSTOMER_SIDE_SERVER_TABLES, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
 
@@ -796,6 +796,7 @@ export const commissionsServerModule: ServerModule = {
         eraseCustomer(db, who.accountId, s.customer.id, now);
         erased++;
       }
+      if (erased) audit(db, req, 'commission.customer_erased', { detail: `${erased} closed customers` });
       return { erased };
     });
 
@@ -807,7 +808,9 @@ export const commissionsServerModule: ServerModule = {
       const state = erasureStates(db, who.accountId, Date.now(), days).find((s) => s.customer.id === req.params.id);
       if (!state) return reply.code(404).send({ error: 'not_found' });
       if (state.decision.needed) return reply.code(409).send(bad('This customer still has an open commission. Collect or cancel it first.'));
-      return { ok: true, commissions: eraseCustomer(db, who.accountId, state.customer.id, Date.now()) };
+      const commissions = eraseCustomer(db, who.accountId, state.customer.id, Date.now());
+      audit(db, req, 'commission.customer_erased', { target: state.customer.id });
+      return { ok: true, commissions };
     });
 
     app.get('/settings', async (req) => readSettings(db, ctx.identity(req).accountId));

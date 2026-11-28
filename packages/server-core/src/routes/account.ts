@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type Database from 'better-sqlite3';
 import { ProfileUpdateSchema, VatProfileSchema, cleanArtistUpdate, cleanProfileLinks, type AccountProfile } from '@zollify/shared';
 import { parseProfile, toAuthUser, type JwtClaims, type UserRow } from '../auth';
+import { audit } from '../audit-log';
 
 /**
  * The account profile: who the booth is, and whether first-run setup has been
@@ -56,7 +57,9 @@ export function registerAccountRoutes(
         sales: inPeriod,
       });
     }
-    return { ok: true, removedOps: wipeAccount(claims.accountId) };
+    const removedOps = wipeAccount(claims.accountId);
+    audit(db, req, 'account.wipe');
+    return { ok: true, removedOps };
   });
 
   app.get('/api/account/profile', { preHandler: app.authenticate }, async (req): Promise<AccountProfile> => {

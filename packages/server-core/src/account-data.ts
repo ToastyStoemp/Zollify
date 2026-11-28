@@ -123,6 +123,22 @@ export const CORE_ACCOUNT_TABLES: AccountTable[] = [
   accountOnly('notifications', 'In-app notes under the bell', 'merchant, staff'),
   accountOnly('reminders', 'The last day each reminder went out', 'none'),
   accountOnly('problems', 'Failures reported to the owners and admins', 'merchant'),
+  // The audit trail (audit-log.ts). Deleting the account erases it: Zollify is the processor, and
+  // nothing obliges it to keep a record of who signed in to an account that no longer exists.
+  // A wipe keeps it - the wipe itself is one of its entries - and so does removing a person:
+  // who did what has to outlive the person leaving, or it would only ever describe people still here.
+  // (An `export` decision belongs here once that field exists: include it in the account's data export.)
+  withUser(
+    {
+      table: 'audit_log',
+      holds: 'Who did what to whom: sign-ins, people removed, roles, passwords, sessions, invites, tokens, 2FA, exports, erasures',
+      personal: 'staff (user ids, truncated IP, device summary; the email of a removed person)',
+      onDelete: 'erase',
+      onWipe: { retain: { reason: 'A wipe resets booth data; the record of who did what, the wipe included, stays with the account', period: '18 months per entry, pruned daily' } },
+    },
+    { retain: { reason: 'The trail must still say who did what after a person has left the account', period: '18 months per entry, pruned daily' } },
+    'actorId = @userId OR target = @userId OR instr(COALESCE(detail, \'\'), @email) > 0',
+  ),
   accountOnly('problem_settings', 'Whether problems are emailed as a digest', 'none'),
   accountOnly('account_modules', 'Which modules the account switched on', 'none'),
   withUser(accountOnly('device_users', 'People added to a shared till, with their unlock state', 'staff'), ENDS),

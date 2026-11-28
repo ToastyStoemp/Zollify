@@ -361,6 +361,27 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_password_resets_user ON password_resets(userId, kind, createdAt);
   `,
+  // v25 - the audit trail: who did what to whom (audit-log.ts). Append-only:
+  // the trigger refuses any UPDATE; rows go only by retention or with the account.
+  `
+  CREATE TABLE audit_log (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    accountId TEXT NOT NULL,
+    actorId   TEXT,
+    action    TEXT NOT NULL,
+    target    TEXT,
+    detail    TEXT,
+    at        INTEGER NOT NULL,
+    ip        TEXT,
+    device    TEXT
+  );
+  CREATE INDEX idx_audit_log_account ON audit_log(accountId, id);
+  CREATE INDEX idx_audit_log_at ON audit_log(at);
+  CREATE TRIGGER audit_log_append_only BEFORE UPDATE ON audit_log
+  BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+  END;
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {

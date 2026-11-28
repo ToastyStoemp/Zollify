@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { bumpMetric } from './db';
 import { deviceTrusted, issueDeviceTrust, issueTokens, sha256, touchDevice, type UserRow } from './auth';
 import { lookupGeo, parseDevice } from './session-info';
+import { audit } from './audit-log';
 
 /**
  * Sign in with Google. Google refuses OAuth inside an embedded WebView, so
@@ -235,7 +236,10 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
       if (deps.has2fa(user) && !deviceTrusted(db, user.id, row.deviceId ?? undefined, p.trustToken)) {
         const second = deps.secondFactor(user, p.code);
         if (second === 'missing') return { status: 'needs2fa', email: row.email };
-        if (second === 'invalid') return reply.code(401).send({ status: 'needs2fa', email: row.email, error: 'Invalid authenticator code.' });
+        if (second === 'invalid') {
+          audit(db, req, 'signin.failed', { accountId: user.accountId, actorId: user.id, detail: 'google, 2fa' });
+          return reply.code(401).send({ status: 'needs2fa', email: row.email, error: 'Invalid authenticator code.' });
+        }
       }
       if (deps.has2fa(user) && p.rememberDevice && row.deviceId) deviceTrustToken = issueDeviceTrust(db, user.id, row.deviceId);
     } else {
@@ -252,6 +256,7 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
     db.prepare('UPDATE users SET lastLoginAt = ?, googleSub = COALESCE(googleSub, ?) WHERE id = ?').run(now, row.googleSub, user.id);
     touchDevice(db, user.accountId, user.id, row.deviceId ?? undefined, row.deviceName ?? undefined, row.device ?? undefined, row.flavor);
     bumpMetric(db, user.accountId, 'logins');
+    audit(db, req, 'signin.ok', { accountId: user.accountId, actorId: user.id, detail: 'google' });
     const tokens = await issueTokens(app, db, user, { deviceId: row.deviceId, deviceName: row.deviceName, flavor: row.flavor, ip: row.ip, device: row.device, geo: row.geo });
     return { status: 'approved', ...tokens, ...(deviceTrustToken ? { deviceTrustToken } : {}) };
   });

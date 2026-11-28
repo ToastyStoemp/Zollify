@@ -182,7 +182,8 @@ describe('wiping a fully populated account', () => {
 
     expect(res.statusCode).toBe(200);
     const expected = Object.fromEntries(accountData.tables.map((t) => [t.table, t.onWipe === 'erase' ? 0 : before[t.table]]));
-    expect(rowsPerTable(app, accountData.tables, owner.accountId)).toEqual(expected);
+    // The wipe is itself an entry on the audit trail, which a wipe keeps.
+    expect(rowsPerTable(app, accountData.tables, owner.accountId)).toEqual({ ...expected, audit_log: before.audit_log! + 1 });
     // Only tables declared as kept still mention the account.
     const kept = new Set(accountData.tables.filter((t) => t.onWipe !== 'erase').map((t) => t.table));
     expect(Object.keys(accountFootprint(db, needlesOf(db, owner.accountId))).filter((t) => !kept.has(t))).toEqual([]);

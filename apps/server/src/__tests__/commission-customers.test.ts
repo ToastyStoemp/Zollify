@@ -101,6 +101,69 @@ beforeAll(async () => {
   });
 });
 
+/** A helper tied to one event, the way an owner invites one for a weekend. */
+async function helperToken(email: string): Promise<string> {
+  const invite = await app.inject({ method: 'POST', url: '/api/invites', headers: auth(owner), payload: { allowedEventIds: ['shop'] } });
+  const reg = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, password: PASSWORD, inviteCode: invite.json().code } });
+  expect(reg.json().user.allowedEventIds).toEqual(['shop']);
+  return reg.json().accessToken;
+}
+
+describe('a helper tied to an event', () => {
+  it('cannot read the customer book: no list, no search, no record, no edit', async () => {
+    const helper = await helperToken('helper-book@example.test');
+    const made = await make({ customer: { name: 'Cleo Maasdam', email: 'cleo.maasdam@example.test', phone: '+41 79 551 00 19' }, forceNewCustomer: true });
+    for (const [method, url, payload] of [
+      ['GET', '/customers'],
+      ['GET', '/customers/search?q=cleo'],
+      ['GET', `/customers/${made.customerId}`],
+      ['PUT', `/customers/${made.customerId}`, { name: 'X', email: 'x@example.test', phone: '' }],
+    ] as const) {
+      const res = await call(helper, method, url, payload as Record<string, unknown> | undefined);
+      expect(res.statusCode, `${method} ${url}`).toBe(403);
+      expect(res.body).not.toContain('cleo.maasdam@example.test');
+      expect(res.body).not.toContain('551 00 19');
+    }
+    // Staff of the shop still can: that is everyday work.
+    expect((await call(staff, 'GET', '/customers/search?q=cleo')).json().customers).toHaveLength(1);
+    expect((await call(staff, 'GET', `/customers/${made.customerId}`)).statusCode).toBe(200);
+  });
+
+  it('sees a commission to hand it over - the name, what is owed - without the email or phone', async () => {
+    const helper = await helperToken('helper-view@example.test');
+    const made = await make({ customer: { name: 'Hanne Quist', email: 'hanne.quist@example.test', phone: '+41 79 661 00 29' }, forceNewCustomer: true });
+    const one = await call(helper, 'GET', `/commissions/${made.id}`);
+    expect(one.statusCode).toBe(200);
+    expect(one.json()).toMatchObject({ customerName: 'Hanne Quist', email: '', phone: '', balance: 100 });
+    const list = await call(helper, 'GET', '/commissions');
+    expect(list.body).not.toContain('hanne.quist@example.test');
+    expect(list.body).not.toContain('661 00 29');
+    expect((list.json().commissions as { id: string; customerName: string }[]).find((c) => c.id === made.id)?.customerName).toBe('Hanne Quist');
+    // The same commission for staff of the shop, unchanged.
+    expect((await call(staff, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ email: 'hanne.quist@example.test', phone: '+41 79 661 00 29' });
+    // Moving it on answers with the commission too.
+    const moved = await call(helper, 'POST', `/commissions/${made.id}/updates`, { status: 'accepted', message: '' });
+    expect(moved.body).not.toContain('hanne.quist@example.test');
+  });
+
+  it('can take a commission for a customer they type in, but cannot pick one or learn who a number belongs to', async () => {
+    const helper = await helperToken('helper-make@example.test');
+    const existing = await make({ customer: { name: 'Ilse Roos', email: 'ilse.roos@example.test', phone: '+41 79 771 00 39' }, forceNewCustomer: true });
+
+    expect((await call(helper, 'POST', '/commissions', { ...PIECE, customerId: existing.customerId })).statusCode).toBe(403);
+
+    const probe = await call(helper, 'POST', '/commissions', { ...PIECE, customer: { name: 'Someone', email: '', phone: '+41 79 771 00 39' } });
+    expect(probe.statusCode).toBe(409);
+    expect(probe.json().matches).toEqual([]);
+    expect(probe.body).not.toContain('Ilse');
+    expect(probe.body).not.toContain('ilse.roos@example.test');
+
+    const taken = await call(helper, 'POST', '/commissions', { ...PIECE, customer: { name: 'Joop Smit', email: 'joop.smit@example.test', phone: '' }, forceNewCustomer: true });
+    expect(taken.statusCode).toBe(201);
+    expect(taken.json()).toMatchObject({ customerName: 'Joop Smit', email: '', phone: '' });
+  });
+});
+
 afterAll(async () => {
   await app.close();
   rmSync(dataDir, { recursive: true, force: true });

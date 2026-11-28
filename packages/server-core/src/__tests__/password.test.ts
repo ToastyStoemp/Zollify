@@ -29,7 +29,7 @@ const native = { 'x-zollify-client': 'native' };
 const post = (url: string, payload: object) => team.app.inject({ method: 'POST', url, payload });
 const login = (email: string, password: string, extra: object = {}) => team.app.inject({ method: 'POST', url: '/api/auth/login', headers: native, payload: { email, password, ...extra } });
 const resetRows = (): { tokenHash: string; kind: string }[] => team.app.zollify.db.prepare('SELECT tokenHash, kind FROM password_resets').all() as { tokenHash: string; kind: string }[];
-const tokenIn = (mail: MailMessage): string => /#token=([\w-]+)/.exec(mail.text)![1]!;
+const tokenIn = (mail: MailMessage): string => /#\/reset-password\?token=([\w-]+)/.exec(mail.text)![1]!;
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
 /** Switches 2FA on for a person the way the server stores it, and returns a way to make codes. */
@@ -108,8 +108,10 @@ describe('forgot password, by email', () => {
     await post('/api/auth/password/forgot', { email: 'SAM@team.test' });
     await settle();
     const token = tokenIn(sent[0]!);
-    expect(sent[0]!.text).toMatch(/\/reset-password#token=/);
-    expect(sent[0]!.text).not.toMatch(/\?token=/);
+    // Everything after the # stays in the browser: the secret is in no request line.
+    const link = /https?:\/\/\S+/.exec(sent[0]!.text)![0];
+    expect(new URL(link).hash).toContain(token);
+    expect(new URL(link).pathname + new URL(link).search).toBe('/');
     expect(Buffer.from(token, 'base64url').length).toBe(32);
     const rows = resetRows();
     expect(rows).toHaveLength(1);

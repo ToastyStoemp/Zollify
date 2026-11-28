@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { checkPickedFile } from '@zollify/shared';
 import {
   RestoreError,
+  authFetch,
   createBackupZip,
   inspectBackup,
   readBackupFile,
@@ -89,6 +90,8 @@ async function exportBackup(): Promise<void> {
       `Exported ${backup.products.length} products (${backup.images?.length ?? 0} photos), ${backup.events.length} events, ` +
       `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts.`;
     if (include.value.transactions && !eventIdsForExport.value) salesArchived.value = true;
+    // The file never passes through the server; this only puts "a backup was saved, by whom" on the audit trail.
+    void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not create a backup.';
   } finally {

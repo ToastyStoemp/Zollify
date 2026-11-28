@@ -90,8 +90,8 @@ export function registerPasswordRoutes(app: FastifyInstance, db: Database.Databa
 
   const sendResetLink = (req: FastifyRequest, user: UserRow): void => {
     const { secret } = issueReset(db, user.id, 'email');
-    // After the #: never sent to a server, so in no access log, proxy log or Referer.
-    const link = `${publicOrigin(req)}/reset-password#token=${secret}`;
+    // After the # (the app's routes all are): never sent to a server, so in no access log, proxy log or Referer.
+    const link = `${publicOrigin(req)}/#/reset-password?token=${secret}`;
     void deps.mail.send({
       to: user.email,
       accountId: user.accountId,

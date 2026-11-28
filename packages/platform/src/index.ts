@@ -52,6 +52,7 @@ export {
   updateProfile,
   clearSession,
   signOut,
+  changePassword,
   authFetch,
   deviceFetch,
   getDeviceAccount,

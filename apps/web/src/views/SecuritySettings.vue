@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { authFetch, createShellUi, currentAccount, deviceId, fillSampleCatalogue, leaveOnPurpose, setSandbox, shellConfirm, signOut } from '@zollify/platform';
+import { authFetch, changePassword, createShellUi, currentAccount, deviceId, fillSampleCatalogue, leaveOnPurpose, setSandbox, shellConfirm, signOut } from '@zollify/platform';
 import { signOutAndReload } from '../boot';
 import { Icon } from '@zollify/ui';
 
@@ -110,6 +110,30 @@ async function disableTwofa(): Promise<void> {
     error.value = err instanceof Error ? err.message : 'Could not disable 2FA.';
   } finally {
     busy.value = false;
+  }
+}
+
+// ── Password ────────────────────────────────────────────────────────────────
+const pw = ref({ current: '', next: '', again: '', code: '' });
+const pwBusy = ref(false);
+const pwError = ref<string | null>(null);
+const pwDone = ref<string | null>(null);
+const pwMismatch = computed(() => pw.value.again.length > 0 && pw.value.again !== pw.value.next);
+async function savePassword(): Promise<void> {
+  // One at a time: a second tap while the first is on its way does nothing.
+  if (pwBusy.value || pwMismatch.value) return;
+  pwBusy.value = true;
+  pwError.value = null;
+  pwDone.value = null;
+  try {
+    const ended = await changePassword(pw.value.current, pw.value.next, pw.value.code.trim() || undefined);
+    pw.value = { current: '', next: '', again: '', code: '' };
+    pwDone.value = `Password changed. ${ended === 0 ? 'No other device was signed in.' : `${ended} other session${ended === 1 ? ' was' : 's were'} signed out.`} This device stays signed in.`;
+    await loadSessions();
+  } catch (err) {
+    pwError.value = err instanceof Error ? err.message : 'Could not change the password.';
+  } finally {
+    pwBusy.value = false;
   }
 }
 
@@ -236,6 +260,21 @@ onMounted(async () => {
     </article>
 
     <article class="card">
+      <h3>Change password</h3>
+      <p class="hint">Takes your current password. Every other device signed in as you is signed out; this one stays.</p>
+      <form class="pw" @submit.prevent="savePassword">
+        <input v-model="pw.current" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password" required />
+        <input v-model="pw.next" type="password" autocomplete="new-password" minlength="8" placeholder="New password (8 characters or more)" aria-label="New password" required />
+        <input v-model="pw.again" type="password" autocomplete="new-password" minlength="8" placeholder="New password, again" aria-label="New password, again" required />
+        <input v-if="twofaEnabled" v-model="pw.code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="Authenticator code" aria-label="Authenticator code" required />
+        <p v-if="pwMismatch" class="error">The two new passwords are not the same.</p>
+        <p v-if="pwError" class="error" role="alert">{{ pwError }}</p>
+        <p v-if="pwDone" class="ok" role="status">{{ pwDone }}</p>
+        <button type="submit" class="primary" :disabled="pwBusy || pwMismatch">{{ pwBusy ? 'Changing…' : 'Change password' }}</button>
+      </form>
+    </article>
+
+    <article class="card">
       <h3>Sign in another device</h3>
       <p class="hint">Sign a phone or tablet in as you without typing your password on it: choose "Sign in with another device" on its sign-in screen, then scan the code it shows.</p>
       <router-link :to="{ name: 'link' }" class="btn"><Icon name="scan" :size="14" /> Scan sign-in code</router-link>
@@ -333,4 +372,6 @@ h3 { margin: 0; font-size: .95rem; }
 .signout { align-self: flex-start; }
 .btn { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.5rem; padding: .45rem .95rem; border-radius: 8px; border: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); color: inherit; text-decoration: none; font-weight: 500; font-size: .875rem; }
 .btn:hover { background: var(--zfy-surface-2, #e9edf1); }
+.pw { display: flex; flex-direction: column; gap: .5rem; max-width: 22rem; align-items: flex-start; }
+.pw input { width: 100%; }
 </style>

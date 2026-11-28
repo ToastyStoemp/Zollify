@@ -242,6 +242,23 @@ export function clearSession(): void {
 }
 
 /**
+ * Changes the signed-in person's password. The server signs every other
+ * device out and keeps this one: it is told which session is this device's
+ * (the cookie on the web, the stored token in the Android app) and answers
+ * with an access token that is still good. Returns how many sessions ended.
+ */
+export async function changePassword(currentPassword: string, newPassword: string, code?: string): Promise<number> {
+  const refreshToken = isNative() ? getStoredRefreshToken() : null;
+  const res = (await deviceFetch('/auth/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword, ...(code ? { code } : {}), ...(refreshToken ? { refreshToken } : {}) }),
+  })) as { accessToken: string; sessionsEnded: number };
+  accessToken.value = res.accessToken;
+  expiresAt.value = expiryFromJwt(res.accessToken) || Date.now() + 60_000;
+  return res.sessionsEnded;
+}
+
+/**
  * Ends the session on this device. The server revokes the refresh token and
  * clears its cookie; the local state is dropped regardless, so signing out
  * always works even with no connection - the token then dies of expiry.

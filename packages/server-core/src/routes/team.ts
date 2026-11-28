@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { removeUserRows, type AccountData } from '../account-data';
 import type { JwtClaims } from '../auth';
 import { groupCode, issueReset } from '../password-reset';
+import { endAccountSessions, endSessions } from '../sessions';
 import { lastOfRankRefusal, manageRefusal, memberOf, type TeamMember } from '../team-rules';
 import type { Rooms } from '../ws';
 
@@ -95,6 +96,32 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     if (!target) return reply;
     const { secret, expiresAt } = issueReset(db, target.id, 'code');
     return { code: groupCode(secret), expiresAt, email: target.email };
+  });
+
+  /**
+   * Signs a colleague out everywhere: every device must sign in again, and a
+   * shared till unlocked as them asks for their PIN. For a lost phone, or
+   * a doubt about who has their password - it changes nothing else.
+   */
+  app.post<Params>('/api/team/members/:id/sign-out', auth, async (req, reply) => {
+    const target = managed(req, reply);
+    if (!target) return reply;
+    const sessionsEnded = endSessions(db, target.id);
+    deps.rooms.recheck(target.accountId);
+    return { ok: true, sessionsEnded };
+  });
+
+  /**
+   * Signs everyone in the account out, the caller included: all sign in
+   * again and every shared till locks. Any owner or admin may: it takes
+   * nothing from anyone that their password does not give back.
+   */
+  app.post('/api/team/sign-out-all', auth, async (req, reply) => {
+    const claims = req.user as JwtClaims;
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Admins only' });
+    const sessionsEnded = endAccountSessions(db, claims.accountId);
+    deps.rooms.recheck(claims.accountId);
+    return { ok: true, sessionsEnded };
   });
 }
 

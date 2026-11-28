@@ -24,7 +24,7 @@ import { makeSecretBox } from './secretbox';
 import { parseDevice, lookupGeo, geoEnabled } from './session-info';
 import { touchDevice as touchDeviceRow } from './db';
 import { registerGoogleAuthRoutes } from './google-auth';
-import { sessionEpoch } from './sessions';
+import { endAccessTokens, sessionEpoch } from './sessions';
 
 const ACCESS_TTL = '15m';
 const DAY = 24 * 3600 * 1000;
@@ -650,7 +650,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     const info = keep
       ? db.prepare('DELETE FROM refresh_tokens WHERE userId = ? AND (deviceId IS NULL OR deviceId != ?)').run(claims.sub, keep)
       : db.prepare('DELETE FROM refresh_tokens WHERE userId = ?').run(claims.sub);
-    return { revoked: info.changes };
+    // Without this the other devices kept working for up to 15 minutes, and a shared till unlocked
+    // as this person for the rest of the shift. The device that is kept refreshes once and carries on.
+    endAccessTokens(db, claims.sub);
+    return { revoked: info.changes, accessToken: reissueAccessToken(app, claims) };
   });
 
   // Current user (with up-to-date role + allowedEventIds) - the client polls this

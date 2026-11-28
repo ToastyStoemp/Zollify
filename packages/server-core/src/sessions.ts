@@ -17,6 +17,16 @@ export function sessionEpoch(db: Database.Database, userId: string): number {
 }
 
 /**
+ * Ends the access a person already holds without touching their refresh
+ * tokens: every access token out, and their unlock on every shared till.
+ * A device that still has its refresh token carries on after one refresh.
+ */
+export function endAccessTokens(db: Database.Database, userId: string): void {
+  db.prepare('UPDATE users SET sessionEpoch = sessionEpoch + 1 WHERE id = ?').run(userId);
+  db.prepare('UPDATE device_users SET unlockedUntil = 0 WHERE userId = ?').run(userId);
+}
+
+/**
  * Ends every session of one person: their refresh tokens (except one to
  * keep, for "everywhere else"), every access token already out, and their
  * unlock on every shared till - the till asks for their PIN again, and gets
@@ -25,8 +35,7 @@ export function sessionEpoch(db: Database.Database, userId: string): number {
 export function endSessions(db: Database.Database, userId: string, keepRefreshTokenId: string | null = null): number {
   return db.transaction((): number => {
     const ended = db.prepare('DELETE FROM refresh_tokens WHERE userId = ? AND id IS NOT ?').run(userId, keepRefreshTokenId).changes;
-    db.prepare('UPDATE users SET sessionEpoch = sessionEpoch + 1 WHERE id = ?').run(userId);
-    db.prepare('UPDATE device_users SET unlockedUntil = 0 WHERE userId = ?').run(userId);
+    endAccessTokens(db, userId);
     return ended;
   })();
 }

@@ -32,6 +32,7 @@ import {
   type ModuleServices,
   type PublicModuleContext,
   type ServerModule,
+  withUser,
 } from '@zollify/server-core';
 import { code128Svg } from './barcode';
 import { ensureClass, parseServiceAccount, saveLink, upsertObject, WalletError, type FetchFn, type WalletCard, type WalletConfig, type WalletProgramme } from './google-wallet';
@@ -436,7 +437,7 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
     accountData: [
       erased('loyalty_settings', 'The loyalty programme and the token of its public join page', 'merchant'),
       erased('loyalty_google', "Google Wallet issuer and the booth's encrypted service-account key", 'merchant'),
-      erased('loyalty_members', 'Loyalty members: card code, email, name', 'customers'),
+      withUser(erased('loyalty_members', 'Loyalty members: card code, email, name', 'customers'), { retain: { reason: "The email here is a customer's, not a login's: a customer record is not staff access and follows the customer retention rules", period: 'until the member is erased or the account deleted' } }, 'email = @email'),
       erased('loyalty_ledger', 'Points earned and spent per member, with the sale and the staff member', 'customers, staff'),
     ],
 

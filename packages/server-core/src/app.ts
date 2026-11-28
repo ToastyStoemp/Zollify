@@ -24,6 +24,7 @@ import { appendOps, registerSyncRoutes } from './routes/sync';
 import { startAutoEvents } from './auto-events';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerAccountRoutes } from './routes/account';
+import { registerTeamRoutes } from './routes/team';
 import { registerAdminRoutes } from './routes/admin';
 import { isSandbox, registerSandboxRoute, testMail } from './sandbox';
 import { registerLogRoutes } from './routes/logs';
@@ -340,6 +341,7 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
   }, problems);
   registerDeviceRoutes(app, db, push);
   registerAccountRoutes(app, db, eraser.wipeAccount);
+  registerTeamRoutes(app, db, { accountData, rooms });
   registerNotificationRoutes(app, db);
   registerWebhookRoutes(app, db, webhooks, problems);
   registerProblemRoutes(app, db, problems);

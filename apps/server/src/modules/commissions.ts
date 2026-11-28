@@ -31,7 +31,7 @@ import {
   type PublicCommission,
   type Transaction,
 } from '@zollify/shared';
-import { erased, isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule } from '@zollify/server-core';
+import { erased, isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule, withUser } from '@zollify/server-core';
 import { renderCommission, renderNotFound } from './commissions-page';
 import { CUSTOMER_SIDE_ACCOUNT_TABLES, CUSTOMER_SIDE_SERVER_TABLES, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
 
@@ -534,7 +534,7 @@ export const commissionsServerModule: ServerModule = {
   migrate,
   accountData: [
     erased('commissions', 'Commissions: the brief, price, status and the customer it is for', 'customers'),
-    erased('commission_customers', 'Returning commission customers: name, email, phone', 'customers'),
+    withUser(erased('commission_customers', 'Returning commission customers: name, email, phone', 'customers'), { retain: { reason: "The email here is a customer's, not a login's: a customer record is not staff access and follows the customer retention rules", period: 'as the customer retention setting says' } }, 'email = @email'),
     erased('commissions_settings', 'How the booth takes commissions', 'merchant'),
     ...CUSTOMER_SIDE_ACCOUNT_TABLES,
   ],

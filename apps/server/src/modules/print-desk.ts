@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { erased, type ModuleContext, type ServerModule } from '@zollify/server-core';
+import { erased, type ModuleContext, type ServerModule, withUser } from '@zollify/server-core';
 
 /**
  * Print Desk - the server half. Print Desk is the desktop app at the printer (apps/print-desk);
@@ -310,6 +310,10 @@ export const printDeskServerModule: ServerModule = {
   accountData: [
     erased('print_desk_config', 'Print desk settings', 'none'),
     erased('print_desk_status', 'What each print desk last reported (printer, paper, queue)', 'none'),
-    erased('print_desk_requests', 'Print jobs sent to a desk, with who sent and who took them', 'staff'),
+    withUser(
+      erased('print_desk_requests', 'Print jobs sent to a desk, with who sent and who took them', 'staff'),
+      { retain: { reason: 'A print job belongs to the booth and must still print; the id names nobody once the user is gone', period: 'until the account is deleted or wiped' } },
+      'createdBy = @userId',
+    ),
   ],
 };

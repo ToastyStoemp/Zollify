@@ -75,6 +75,17 @@ export class Rooms {
     if (socket.readyState === socket.OPEN) socket.send(typeof msg === 'string' ? msg : JSON.stringify(msg));
   }
 
+  /**
+   * Closes every socket of the account whose token no longer holds - called
+   * when someone was removed or signed out, so their connection ends now
+   * rather than at the next message that happens to pass.
+   */
+  recheck(accountId: string): void {
+    for (const { socket } of [...(this.byAccount.get(accountId) ?? [])]) {
+      if (this.authorized.get(socket)?.() === false) socket.close(4001, 'invalid token');
+    }
+  }
+
   /** Doorbell: the account has a new notification; devices fetch it over HTTP. */
   notify(accountId: string): void {
     const msg: NotificationMessage = { type: 'notification' };

@@ -28,6 +28,21 @@ export type DataAction = 'erase' | Retain;
 /** `delete`: the account ends. `wipe`: its booth data starts over, the account stays. */
 export type ErasureMode = 'delete' | 'wipe';
 
+/**
+ * What becomes of one person's rows when they are removed from an account
+ * that goes on (routes/team.ts). `erase` deletes them; `update` rewrites them
+ * (the SET clause, e.g. to unlink a creator); `retain` leaves them, with a
+ * written reason and period like any other retention.
+ */
+export type UserAction = 'erase' | { update: string } | Retain;
+
+/** A table's rows that point at one user: which ones, and what happens to them when the user is removed. */
+export interface UserLink {
+  /** SQL condition that picks the person's rows, with `@userId` and `@email`. Left out for `userId = @userId`. */
+  where?: string;
+  onRemove: UserAction;
+}
+
 export interface AccountTable {
   table: string;
   /**
@@ -41,6 +56,12 @@ export interface AccountTable {
   personal: string;
   onDelete: DataAction;
   onWipe: DataAction;
+  /**
+   * Set on every table with a column that names a user. Removing a staff
+   * member runs from these, and a test asks the live schema which tables
+   * mention a removed person - one without a decision here fails it.
+   */
+  user?: UserLink;
 }
 
 /** A table that belongs to the server as a whole: no row of it is any one account's. */
@@ -69,44 +90,68 @@ function accountOnly(table: string, holds: string, personal: string, where?: str
   return { table, holds, personal, onDelete: 'erase', onWipe: STAYS_ON_WIPE, ...(where ? { where } : {}) };
 }
 
+/** The same table, with what happens to one person's rows when they are removed from the account. */
+export function withUser(t: AccountTable, onRemove: UserAction, where?: string): AccountTable {
+  return { ...t, user: { onRemove, ...(where ? { where } : {}) } };
+}
+
+/** Access a removed person held: it ends with them. */
+const ENDS = 'erase' as const;
+
 /**
  * Core's per-account tables, in the order they are erased: rows that point at
  * a user come before the users, and the account row goes last (below).
  */
 export const CORE_ACCOUNT_TABLES: AccountTable[] = [
-  erased('ops', 'The synced log: products, events, stock, sales, settings', 'merchant, staff; customers where a sale names one'),
+  // A sale names who rang it up (soldBy: user id and email) inside its payload. Those are the
+  // merchant's bookkeeping records and stay exactly as written when the person leaves.
+  withUser(
+    erased('ops', 'The synced log: products, events, stock, sales, settings', 'merchant, staff; customers where a sale names one'),
+    { retain: { reason: "Sales are the merchant's bookkeeping records and keep who rang them up", period: 'as long as the account keeps its sales (wipe or deletion)' } },
+    'instr(payload, @userId) > 0 OR instr(payload, @email) > 0',
+  ),
   erased('images', 'Index of full-size product images on disk (written by older versions)', 'none'),
   erased('event_files', 'Index of files attached to events (tickets, floor plans)', 'merchant'),
   erased('metrics', 'Daily usage counters (logins, pushes, sales count)', 'none'),
   accountOnly('logs', 'Index of diagnostic logs a device uploaded', 'staff (device names)'),
-  accountOnly('feedback', 'Bug reports and ideas sent from the app', 'staff (free text, user id)'),
-  accountOnly('api_tokens', 'Hashed machine-access tokens', 'none'),
+  withUser(accountOnly('feedback', 'Bug reports and ideas sent from the app', 'staff (free text, user id)'), {
+    retain: { reason: 'A report already sent to the server owner; the id names nobody once the user is gone', period: 'until the account is deleted' },
+  }),
+  // A token the person made may have left with them: it is revoked, and no longer points at them.
+  withUser(accountOnly('api_tokens', 'Hashed machine-access tokens', 'none'), { update: 'revokedAt = COALESCE(revokedAt, @now), createdBy = NULL' }, 'createdBy = @userId'),
   accountOnly('webhooks', 'Webhook targets and what they listen for', 'merchant (URLs)'),
   accountOnly('notifications', 'In-app notes under the bell', 'merchant, staff'),
   accountOnly('reminders', 'The last day each reminder went out', 'none'),
   accountOnly('problems', 'Failures reported to the owners and admins', 'merchant'),
   accountOnly('problem_settings', 'Whether problems are emailed as a digest', 'none'),
   accountOnly('account_modules', 'Which modules the account switched on', 'none'),
-  accountOnly('device_users', 'People added to a shared till, with their unlock state', 'staff'),
+  withUser(accountOnly('device_users', 'People added to a shared till, with their unlock state', 'staff'), ENDS),
   accountOnly('device_revocations', 'When a removed device was signed out, so its old tokens are refused', 'none'),
-  accountOnly('devices', 'Devices signed in to the account, with push token and time zone', 'staff'),
-  accountOnly('refresh_tokens', 'Login sessions: device, IP address, rough location', 'staff', BY_USER),
-  accountOnly('trusted_devices', 'Devices that may skip the 2FA code', 'staff', BY_USER),
-  accountOnly('pin_misses', 'Wrong-PIN counter and lockout per user', 'staff', BY_USER),
-  accountOnly('device_links', 'Waiting sign-ins by QR code (minutes-lived)', 'staff', BY_USER),
-  accountOnly('google_links', 'Waiting Google sign-ins (minutes-lived), by email', 'staff', 'email IN (SELECT email FROM users WHERE accountId = @accountId)'),
+  // The device row carries their push token; a colleague signing in on the same device makes a new row.
+  withUser(accountOnly('devices', 'Devices signed in to the account, with push token and time zone', 'staff'), ENDS),
+  withUser(accountOnly('refresh_tokens', 'Login sessions: device, IP address, rough location', 'staff', BY_USER), ENDS),
+  withUser(accountOnly('trusted_devices', 'Devices that may skip the 2FA code', 'staff', BY_USER), ENDS),
+  withUser(accountOnly('pin_misses', 'Wrong-PIN counter and lockout per user', 'staff', BY_USER), ENDS),
+  withUser(accountOnly('device_links', 'Waiting sign-ins by QR code (minutes-lived)', 'staff', BY_USER), ENDS),
+  withUser(accountOnly('google_links', 'Waiting Google sign-ins (minutes-lived), by email', 'staff', 'email IN (SELECT email FROM users WHERE accountId = @accountId)'), ENDS, 'email = @email'),
   // An invite for a brand-new account has no accountId but still names the user who made or used it.
-  accountOnly(
-    'invites',
-    'Invite codes made for or by the account',
-    'staff',
-    `${BY_ACCOUNT} OR createdBy IN (SELECT id FROM users WHERE accountId = @accountId) OR usedBy IN (SELECT id FROM users WHERE accountId = @accountId)`,
+  // An invite they made and nobody used yet would let someone in on their word; the one they used is spent.
+  withUser(
+    accountOnly(
+      'invites',
+      'Invite codes made for or by the account',
+      'staff',
+      `${BY_ACCOUNT} OR createdBy IN (SELECT id FROM users WHERE accountId = @accountId) OR usedBy IN (SELECT id FROM users WHERE accountId = @accountId)`,
+    ),
+    ENDS,
+    'createdBy = @userId OR usedBy = @userId',
   ),
 ];
 
 /** The account itself: erased after everything that points at it, modules' tables included. */
 export const ACCOUNT_ROOT_TABLES: AccountTable[] = [
-  accountOnly('users', 'Logins: email, password hash, 2FA secret, PIN, badge', 'staff'),
+  // Last of all: the login itself, with its password hash, 2FA secret, recovery codes, PIN, badge and Google link.
+  withUser(accountOnly('users', 'Logins: email, password hash, 2FA secret, PIN, badge', 'staff'), ENDS, 'id = @userId'),
   accountOnly('accounts', 'The account: name, business profile, VAT details', 'merchant', 'id = @accountId'),
 ];
 
@@ -139,7 +184,8 @@ const blank = (s: string | undefined): boolean => !s || !s.trim();
 function declarationProblem(t: AccountTable): string | null {
   if (!/^[a-z][a-z0-9_]*$/.test(t.table)) return 'is not a plain table name';
   if (blank(t.holds) || blank(t.personal)) return 'must say what it holds and whose personal data that is';
-  for (const action of [t.onDelete, t.onWipe]) {
+  const kept = t.user && typeof t.user.onRemove === 'object' && 'retain' in t.user.onRemove ? [t.user.onRemove] : [];
+  for (const action of [t.onDelete, t.onWipe, ...kept]) {
     if (isRetain(action) && (blank(action.retain.reason) || blank(action.retain.period))) return 'is retained without a written reason and period';
   }
   return null;
@@ -185,5 +231,38 @@ export function eraseAccountRows(db: Database.Database, tables: AccountTable[], 
   for (const t of tables) {
     if (actionFor(t, mode) !== 'erase' || !tableExists(db, t.table)) continue;
     db.prepare(`DELETE FROM ${t.table} WHERE ${whereOf(t)}`).run({ accountId });
+  }
+}
+
+/** Who is being removed: the id rows point at, and the email a few tables use instead. */
+export interface RemovedUser {
+  userId: string;
+  email: string;
+}
+
+const userWhereOf = (link: UserLink): string => link.where ?? 'userId = @userId';
+const isUpdate = (action: UserAction): action is { update: string } => typeof action === 'object' && 'update' in action;
+
+/** The declared tables that point at users, in erasure order (the users row last). */
+export const userLinkedTables = (tables: AccountTable[]): (AccountTable & { user: UserLink })[] =>
+  tables.filter((t): t is AccountTable & { user: UserLink } => !!t.user);
+
+/** Only the parameters a statement names may be bound. */
+function namedParams(sql: string, all: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(all).filter(([name]) => sql.includes(`@${name}`)));
+}
+
+/**
+ * Removes one person from an account that goes on: every declared table that
+ * points at a user is erased, rewritten or left, as it says. Call it inside a
+ * transaction. The users row is declared too, so the login goes with it.
+ */
+export function removeUserRows(db: Database.Database, tables: AccountTable[], who: RemovedUser, now = Date.now()): void {
+  for (const t of userLinkedTables(tables)) {
+    if (!tableExists(db, t.table)) continue;
+    const action = t.user.onRemove;
+    if (action !== 'erase' && !isUpdate(action)) continue;
+    const sql = action === 'erase' ? `DELETE FROM ${t.table} WHERE ${userWhereOf(t.user)}` : `UPDATE ${t.table} SET ${action.update} WHERE ${userWhereOf(t.user)}`;
+    db.prepare(sql).run(namedParams(sql, { userId: who.userId, email: who.email, now }));
   }
 }

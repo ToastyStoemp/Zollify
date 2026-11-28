@@ -13,7 +13,7 @@ import {
   type ReminderDue,
   type TaxDeadlineSettings,
 } from '@zollify/shared';
-import { erased, isEnabled, reasonOf, reportProblem, resolveProblem, type ModuleContext, type ModuleServices, type ServerModule } from '@zollify/server-core';
+import { erased, isEnabled, reasonOf, reportProblem, resolveProblem, type ModuleContext, type ModuleServices, type ServerModule, withUser } from '@zollify/server-core';
 
 /**
  * Tax deadlines - the server half. Keeps each account's tax profile, which
@@ -225,7 +225,9 @@ export const taxDeadlinesServerModule: ServerModule = {
   routes,
   accountData: [
     erased('tax_deadline_settings', 'Which tax deadlines the account follows and how it is reminded', 'merchant'),
-    erased('tax_deadline_done', 'Deadlines ticked off, and by whom', 'staff'),
+    withUser(erased('tax_deadline_done', 'Deadlines ticked off, and by whom', 'staff'), {
+      retain: { reason: 'That a filing deadline was met is the business\'s record; the id names nobody once the user is gone', period: 'until the account is deleted or wiped' },
+    }),
     erased('tax_deadline_sent', 'Which reminders already went out', 'none'),
   ],
 };

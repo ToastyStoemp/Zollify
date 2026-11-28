@@ -17,6 +17,7 @@ import {
   erased,
   type ModuleContext,
   type ServerModule,
+  withUser,
 } from '@zollify/server-core';
 import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, redactConfig, type TaxConfig } from './config';
 import { MyposClient, loadMyposConfig, summarize } from './mypos';
@@ -243,11 +244,16 @@ export function taxServerModule(jwtSecret: string): ServerModule {
     accountData: [
       erased('tax_config', 'Bookkeeping settings and the encrypted keys of connected services', 'merchant'),
       erased('tax_cache', 'Cached answers from connected services', 'none'),
-      erased('tax_expenses', 'The expense ledger: vendor, amount, note and the invoice file itself', 'merchant, staff (who added it); vendors named on invoices'),
+      withUser(
+        erased('tax_expenses', 'The expense ledger: vendor, amount, note and the invoice file itself', 'merchant, staff (who added it); vendors named on invoices'),
+        { retain: { reason: "The expense ledger is the merchant's bookkeeping and keeps who entered each expense", period: 'as long as the account keeps its ledger (wipe or deletion)' } },
+        'createdBy = @userId',
+      ),
       erased('tax_bookings', 'Which vouchers were booked to the accounting system', 'none'),
       erased('tax_ai_usage', "The day's count of invoice-reading calls", 'none'),
       erased('tax_cards', 'Payment cards seen on the phone: last four digits and a label', 'merchant, staff'),
-      erased('tax_card_payments', 'Card payments seen on the phone: merchant paid, amount, last four digits', 'merchant, staff'),
+      // Payments their phone reported are the business card's; only the link to the person goes.
+      withUser(erased('tax_card_payments', 'Card payments seen on the phone: merchant paid, amount, last four digits', 'merchant, staff'), { update: 'createdBy = NULL' }, 'createdBy = @userId'),
     ],
 
     // An event closing, with the automatic per diems on, gets its per diem.

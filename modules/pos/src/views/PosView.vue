@@ -1212,7 +1212,7 @@ function lockTill(): void {
         <p v-if="!lines.length" class="empty">Cart is empty</p>
         <ul v-else>
           <li v-for="l in lines" :key="l.lineId">
-            <div class="row"><span class="name">{{ l.name }}</span><strong>{{ money(l.chargedTotal) }}</strong></div>
+            <div class="row"><span class="name">{{ l.name }}<template v-if="l.person"> · {{ l.person }}</template></span><strong>{{ money(l.chargedTotal) }}</strong></div>
             <div v-if="l.fixed" class="row qty">
               <span>× {{ l.qty }}</span>
               <small>à {{ money(l.chargedUnit) }}</small>

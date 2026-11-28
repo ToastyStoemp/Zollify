@@ -5,7 +5,7 @@ import { fmtPrice, receiptDateTime } from '@zollify/shared';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL } from '../lib/given-away';
 import { paymentLabel, receiptAmounts, receiptSeller, receiptVat, vatRateLabel, printReceipt, printableReceipt, printingAvailable } from '../receipt';
 import { sdk } from '../runtime';
-import { QrCode, receiptUrl as receiptUrlFor, saleLineLinks, type PrintState } from '../lib/after-sale';
+import { QrCode, receiptUrl as receiptUrlFor, liveSaleLineLinks, type PrintState } from '../lib/after-sale';
 import { screenLogo } from '../lib/branding';
 import AfterSaleOverlay from '../components/AfterSaleOverlay.vue';
 
@@ -75,7 +75,14 @@ const letterFor = (i: number): string => {
 /** The customer's online receipt, for one who asks after the fact. A cancelled sale gets none. */
 const receiptUrl = computed(() => (QrCode && !tx.value?.revertedAt && receiptUrlFor(tx.value?.receiptToken)) || '');
 /** Pages the sale's lines point the customer to - a commission to follow, say. */
-const lineLinks = computed(() => (QrCode && tx.value ? saleLineLinks(tx.value) : []));
+const lineLinks = ref<{ label: string; url: string }[]>([]);
+watch(
+  () => tx.value,
+  async (sale) => {
+    lineLinks.value = QrCode && sale ? await liveSaleLineLinks(sale) : [];
+  },
+  { immediate: true },
+);
 /**
  * Dates as the country of the sale writes them, as on the printed copy - not
  * the browser's locale, which put US month-first dates on receipts in Europe.

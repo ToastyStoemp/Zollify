@@ -4,7 +4,7 @@ import * as shared from '@zollify/shared';
 import { countryCodeOf, fmtPrice, printableLink, receiptDateTime, receiptFooterLinks, vatIdLabel } from '@zollify/shared';
 import { CarbonPayment, ThermalPrinter, hasNativePlugin } from './native/plugins';
 import { rasterizeReceipt } from './lib/receipt-raster';
-import { lineLinkQrs, receiptQrPng, saleLineLinks } from './lib/after-sale';
+import { lineLinkQrs, liveSaleLineLinks, receiptQrPng } from './lib/after-sale';
 import { accountLogo, serverBranding, serverSocials } from './lib/branding';
 import { sdk } from './runtime';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL } from './lib/given-away';
@@ -401,7 +401,7 @@ export async function printableReceipt(tx: Transaction, eventName: string, event
     (config.logoB64 ? Promise.resolve(config.logoB64) : sharedPrintLogo()).then((b) => (b ? sizePrintLogo(b, size) : b)),
     config.footerText ? Promise.resolve(null) : serverBranding(),
     printedLinkLines(),
-    lineLinkQrs(saleLineLinks(tx)),
+    liveSaleLineLinks(tx).then(lineLinkQrs),
   ]);
   return buildReceiptLines(
     tx,

@@ -1,4 +1,5 @@
 /** Core's shared domain - the catalogue, sales events and the sync outbox. */
+export { registerLineDescriber, refreshLineDetails, lineDetailOf, lineDetails, forgetLineDetails } from './line-details';
 export { openCoreDb, closeCoreDb, deleteCoreDb, coreDbName, type CoreDb, type OutboxOp, type SettingRow, type ImageRec } from './db';
 export {
   loadCatalog,

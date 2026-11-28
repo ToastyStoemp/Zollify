@@ -4,6 +4,7 @@ import { loyaltyUnit, rewardLabel, fmtPrice, type LoyaltySettings } from '@zolli
 import { Icon, QrCode } from '@zollify/ui';
 import { api, errorText, type LedgerRow, type MemberView } from '../api';
 import { sdk } from '../runtime';
+import { forgetMember } from '../line-people';
 
 /**
  * The members: who has a card, where they stand, when they last earned.
@@ -97,6 +98,7 @@ async function erase(m: MemberView): Promise<void> {
   if (!(await sdk().ui.confirm(`${m.name || m.email}'s card, email and ${unit(2)} are deleted. Their past sales stay as sales.`, 'Erase this member?', { confirm: 'Erase' }))) return;
   try {
     await api.erase(m.id);
+    forgetMember(m.id);
     members.value = members.value.filter((x) => x.id !== m.id);
     if (open.value?.member.id === m.id) open.value = null;
   } catch (err) {

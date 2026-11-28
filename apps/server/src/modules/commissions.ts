@@ -106,6 +106,21 @@ export function migrate(db: Database.Database): void {
   migrateCustomerSide(db);
 }
 
+/**
+ * The tracking pages of the commissions a sale's lines pay for, for the
+ * customer's online receipt. Read from the commission itself each time: a
+ * sale never holds the page's token (it could not be taken back out), and an
+ * erased customer's commission points nowhere.
+ */
+export function commissionFollowLinks(db: Database.Database, accountId: string, items: Pick<Transaction['items'][number], 'ref'>[]): { label: string; path: string }[] {
+  const ids = [...new Set(items.flatMap((i) => (i.ref?.moduleId === MODULE_ID && i.ref.kind === COMMISSION_REF_KIND ? [i.ref.id] : [])))];
+  return ids.flatMap((id) => {
+    const row = rowOf(db, accountId, id);
+    if (!row?.token || parse(row).customerErasedAt) return [];
+    return [{ label: 'Follow your commission', path: `${COMMISSION_PUBLIC_PATH}${row.token}` }];
+  });
+}
+
 // ── Storage ─────────────────────────────────────────────────────────────────
 
 interface Row {

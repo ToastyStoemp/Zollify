@@ -79,6 +79,11 @@ function signupsOf(db: Database.Database, accountId: string, workshopId: string)
   );
 }
 
+function signupById(db: Database.Database, accountId: string, id: string): Signup | undefined {
+  const row = db.prepare('SELECT doc FROM consignment_signups WHERE accountId = ? AND id = ?').get(accountId, id) as { doc: string } | undefined;
+  return row ? (JSON.parse(row.doc) as Signup) : undefined;
+}
+
 /**
  * Sign-ups with `paidAtTill` filled in from the till's own records: a sale
  * line that refers to the sign-up and was not reverted. Derived every time,
@@ -431,6 +436,24 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     if (!result) return reply.code(409).send(bad('There are not enough places left.'));
     const emailed = await tellParticipant(ctx.mail, db, who.accountId, w, result, result.status === 'booked' ? 'booked' : 'waitlist', cancelUrl(originOf(req), token));
     return reply.code(201).send({ signup: forStaff(who, result), emailed });
+  });
+
+  /**
+   * Names for sale lines. A sale refers to a booking by id only, so the
+   * seller's screens ask here who a workshop place was for; an erased booking
+   * is simply not in the answer.
+   */
+  app.post('/signups/names', async (req, reply) => {
+    const who = ctx.identity(req);
+    const body = z.object({ ids: z.array(z.string().min(1).max(80)).max(500) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send(bad('Which bookings?'));
+    const names: Record<string, string> = {};
+    for (const id of body.data.ids) {
+      const s = signupById(db, who.accountId, id);
+      const w = s ? get<Workshop>(db, who.accountId, 'workshops', s.workshopId) : undefined;
+      if (s?.name && w && mayUseStore(who, w.storeId)) names[id] = s.name;
+    }
+    return { names };
   });
 
   app.put<{ Params: { id: string } }>('/signups/:id', async (req, reply) => {

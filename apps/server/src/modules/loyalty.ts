@@ -323,6 +323,9 @@ function makeWallet(jwtSecret: string) {
 }
 type Wallet = ReturnType<typeof makeWallet>;
 
+/** Ids of the members a screen wants names for; a page of History at most. */
+const NamesBody = z.object({ ids: z.array(z.string().min(1).max(80)).max(500) });
+
 // ── Schemas ─────────────────────────────────────────────────────────────────
 
 const GoogleBody = z.object({
@@ -558,6 +561,23 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
         const s = settingsOf(db, me.accountId);
         const rows = db.prepare(`SELECT ${MEMBER_COLS} FROM loyalty_members WHERE accountId = ? AND confirmedAt IS NOT NULL ORDER BY COALESCE(lastEarnedAt, confirmedAt) DESC`).all(me.accountId) as MemberRow[];
         return { members: rows.map((m) => view(me.accountId, s, m)) };
+      });
+
+      /**
+       * Names for sale lines. A sale refers to its member by id only, so the
+       * seller's screens ask here whose it was - and an erased member is simply
+       * not in the answer. Staff may ask: it is the name the card shows them.
+       */
+      app.post('/members/names', async (req, reply) => {
+        const me = who(req);
+        const parsed = NamesBody.safeParse(req.body);
+        if (!parsed.success) return reply.code(400).send(bad('Which members?'));
+        const names: Record<string, string> = {};
+        for (const id of parsed.data.ids) {
+          const m = memberById(db, me.accountId, id);
+          if (m?.confirmedAt) names[id] = m.name || m.code.slice(-4);
+        }
+        return { names };
       });
 
       app.get<{ Params: { id: string } }>('/members/:id', async (req, reply) => {

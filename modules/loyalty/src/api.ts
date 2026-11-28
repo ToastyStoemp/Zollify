@@ -56,6 +56,8 @@ export const api = {
   setBalance: (id: string, balance: number, note: string) => sdk().http.post<{ member: Lookup['member'] }>(`members/${encodeURIComponent(id)}/set`, { balance, note }),
   editLedger: (id: string, amount: number, note: string) => sdk().http.put<{ ledger: LedgerRow[]; standing: LoyaltyStanding }>(`ledger/${encodeURIComponent(id)}`, { amount, note }),
   removeLedger: (id: string) => sdk().http.del<{ ledger: LedgerRow[]; standing: LoyaltyStanding }>(`ledger/${encodeURIComponent(id)}`),
+  /** Names for sale lines that refer to members by id; an erased member is simply absent. */
+  names: (ids: string[]) => sdk().http.post<{ names: Record<string, string> }>('members/names', { ids }),
   erase: (id: string) => sdk().http.del<{ ok: boolean }>(`members/${encodeURIComponent(id)}`),
   recount: () => sdk().http.post<{ members: number }>('recount'),
   lookup: (code: string) => sdk().http.get<Lookup>(`lookup?code=${encodeURIComponent(code)}`),

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import type { Signup, Workshop } from '@zollify/shared';
-import { SIGNUP_REF_KIND, fmtPrice, isStore, workshopLineSplit } from '@zollify/shared';
+import { SIGNUP_REF_KIND, fmtPrice, isStore } from '@zollify/shared';
 import { addSignup, errorText, tillWorkshops, today } from '../api';
 import { sdk } from '../runtime';
+import { workshopTillLine } from '../line-people';
 
 /**
  * Over the till: take payment for a workshop. Pick someone who is booked and
@@ -43,14 +44,8 @@ const fmtDay = (d: string): string => (d === now ? 'Today' : new Date(`${d}T00:0
 const unpaid = (w: Row): Signup[] => w.unpaid.filter((s) => !paidHere.value.has(s.id));
 
 function charge(w: Row, s: Signup): void {
-  const added = sdk().till.addLine({
-    key: `signup:${s.id}`,
-    name: `${w.title} · ${s.name}`,
-    qty: s.seats,
-    unitPrice: w.price,
-    ...workshopLineSplit(w),
-    ref: { kind: SIGNUP_REF_KIND, id: s.id },
-  });
+  // The sale says what was sold and refers to the booking; who it is for is the seller's to see only.
+  const added = sdk().till.addLine(workshopTillLine(w, s));
   if (added) emit('close');
 }
 

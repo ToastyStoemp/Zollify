@@ -188,9 +188,28 @@ export interface TillLine {
   commissionPct?: number;
   ref?: { kind: string; id: string };
   /**
+   * Who the line is for, for the seller's eyes only: shown beside the name in
+   * the cart and never written into the sale, the receipt or the customer
+   * display. A sale is kept for years and cannot be erased, so a person is
+   * only ever the `ref` - see `till.describeLines`.
+   */
+  person?: string;
+  /**
    * Printed on the receipt as a QR code with `label` under it, and linked
    * from the online receipt - where the customer follows what they paid for.
    */
+  link?: SaleLineLink;
+}
+
+/**
+ * What the module behind a sale line's `ref` can say about it right now. Read
+ * live and never stored with the sale: once the person is erased, or the page
+ * gone, there is simply nothing to say.
+ */
+export interface SaleLineDetail {
+  /** Who it was for - a member, a participant - for the seller's screen. */
+  person?: string;
+  /** A page for the customer (a commission to follow), for the receipt of the moment. Must not be kept. */
   link?: SaleLineLink;
 }
 
@@ -687,6 +706,14 @@ export interface Sdk {
     onLookup(handler: (code: string) => Promise<TillLookup | TillHandled | null>): Unsubscribe;
     /** The till's side: ask the modules about an unknown code. First answer wins. */
     lookup(code: string): Promise<TillLookup | TillHandled | null>;
+    /**
+     * A module that put lines with a `ref` on sales: say what each of its refs
+     * stands for now, keyed by `ref.id`. Called with this module's refs only.
+     * Leave out what is unknown or erased. Absent on older shells, so call it guarded.
+     */
+    describeLines?(handler: (refs: { kind: string; id: string }[]) => Promise<Record<string, SaleLineDetail>>): Unsubscribe;
+    /** The readers' side (History, a receipt): what the modules say about these lines, by index; null where nothing. Absent on older shells. */
+    lineDetails?(items: { ref?: SaleLineRef }[]): Promise<(SaleLineDetail | null)[]>;
     /** What the sale comes to right now, as charged; null when no till is open. Absent on older shells, so call it guarded. */
     total?(): TillTotal | null;
     /** The till's side: say what the sale comes to. Only one till listens at a time. */

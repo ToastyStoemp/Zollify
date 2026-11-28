@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue';
-import { LOYALTY_MEMBER_LINE_KEY, LOYALTY_MEMBER_REF_KIND, LOYALTY_REWARD_LINE_KEY, LOYALTY_REWARD_REF_KIND, fmtPrice, loyaltyUnit, memberCodeIn, rewardAmount, rewardLabel } from '@zollify/shared';
+import { LOYALTY_MEMBER_LINE_KEY, LOYALTY_REWARD_LINE_KEY, LOYALTY_REWARD_REF_KIND, fmtPrice, loyaltyUnit, memberCodeIn, rewardAmount, rewardLabel } from '@zollify/shared';
 import { api, errorText, type Lookup } from '../api';
 import { sdk } from '../runtime';
+import { memberTillLine } from '../line-people';
 
 /**
  * Over the till: scan or type a customer's card, put the sale on it (a
@@ -79,7 +80,7 @@ async function setBalance(): Promise<void> {
 function attach(): void {
   if (!found.value) return;
   const m = found.value.member;
-  const ok = sdk().till.addLine({ key: LOYALTY_MEMBER_LINE_KEY, name: `${found.value.settings.programme || 'Loyalty card'} · ${m.name || m.code.slice(-4)}`, qty: 1, unitPrice: 0, ref: { kind: LOYALTY_MEMBER_REF_KIND, id: m.id } });
+  const ok = sdk().till.addLine(memberTillLine(found.value.settings.programme, m));
   if (!ok) return void (error.value = 'Open the till with an active event first.');
   sdk().ui.toast(`${m.name || 'The card'} is on this sale.`, { kind: 'success' });
 }

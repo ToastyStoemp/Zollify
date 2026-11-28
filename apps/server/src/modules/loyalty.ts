@@ -5,6 +5,7 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import {
   DEFAULT_LOYALTY_SETTINGS,
+  LOYALTY_MEMBER_REF_KIND,
   LOYALTY_MODULE_ID,
   LOYALTY_PUBLIC_PATH,
   LoyaltySettingsSchema,
@@ -23,6 +24,7 @@ import {
   issueChallenge,
   makeSecretBox,
   reasonOf,
+  redactSaleLines,
   reduceTransactions,
   reportProblem,
   resolveProblem,
@@ -33,7 +35,7 @@ import {
   type ServerModule,
 } from '@zollify/server-core';
 import { code128Svg } from './barcode';
-import { ensureClass, parseServiceAccount, saveLink, upsertObject, WalletError, type FetchFn, type WalletCard, type WalletConfig, type WalletProgramme } from './google-wallet';
+import { ensureClass, expireObject, parseServiceAccount, saveLink, upsertObject, WalletError, type FetchFn, type WalletCard, type WalletConfig, type WalletProgramme } from './google-wallet';
 import { POW_SOLVER_JS } from './pow-client';
 
 /**
@@ -104,6 +106,14 @@ function migrate(db: Database.Database): void {
       PRIMARY KEY (accountId, id)
     );
     CREATE INDEX IF NOT EXISTS loyalty_ledger_member ON loyalty_ledger (accountId, memberId);
+    -- Erased members whose Google Wallet pass is still to be expired (Google may be unreachable at the erase).
+    CREATE TABLE IF NOT EXISTS loyalty_wallet_revocations (
+      accountId TEXT NOT NULL,
+      memberId  TEXT NOT NULL,
+      createdAt INTEGER NOT NULL,
+      attempts  INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (accountId, memberId)
+    );
   `);
   // Who made a hand entry (a stamp given, a balance set), added later; sale rows have none.
   const cols = (db.prepare('PRAGMA table_info(loyalty_ledger)').all() as { name: string }[]).map((c) => c.name);
@@ -291,11 +301,43 @@ function makeWallet(jwtSecret: string) {
   /** Pass updates need a public origin to put in the card's link; without one they wait for the next page view. */
   const originFor = (): string | null => process.env.PUBLIC_ORIGIN?.replace(/\/+$/, '') ?? null;
 
+  /** One erased member's pass expired at Google; true when it is done with (expired, or nothing left to expire it with). */
+  const revokeOne = async (svc: Pick<ModuleServices, 'db' | 'problems'>, accountId: string, memberId: string): Promise<boolean> => {
+    const cfg = configOf(svc.db, accountId);
+    // The account took its Google key away: the pass can no longer be reached from here.
+    if (!cfg) return true;
+    try {
+      await expireObject(cfg, memberId, fetchImpl);
+      return true;
+    } catch (err) {
+      reportProblem(svc, accountId, {
+        kind: 'loyalty.google',
+        severity: 'warning',
+        message: 'Google Wallet is not taking card updates',
+        detail: err instanceof WalletError ? err.message : reasonOf(undefined, err),
+        link: '/settings?panel=loyalty.setup',
+      });
+      return false;
+    }
+  };
+
   return {
     box,
     configOf,
     programmeOf,
     cardOf,
+    /**
+     * Expires the passes of erased members that are still waiting. A pass that
+     * could not be reached stays queued for the next sweep, up to
+     * WALLET_REVOKE_ATTEMPTS tries; nothing about the member is kept but their id.
+     */
+    async revokeErased(svc: Pick<ModuleServices, 'db' | 'problems'>): Promise<void> {
+      const waiting = svc.db.prepare('SELECT accountId, memberId FROM loyalty_wallet_revocations WHERE attempts < ? ORDER BY createdAt').all(WALLET_REVOKE_ATTEMPTS) as { accountId: string; memberId: string }[];
+      for (const w of waiting) {
+        if (await revokeOne(svc, w.accountId, w.memberId)) svc.db.prepare('DELETE FROM loyalty_wallet_revocations WHERE accountId = ? AND memberId = ?').run(w.accountId, w.memberId);
+        else svc.db.prepare('UPDATE loyalty_wallet_revocations SET attempts = attempts + 1 WHERE accountId = ? AND memberId = ?').run(w.accountId, w.memberId);
+      }
+    },
     /** The member's pass on Google's side, made or brought up to date; failures show under Problems. */
     async push(svc: Pick<ModuleServices, 'db' | 'problems'>, accountId: string, memberId: string, origin?: string): Promise<void> {
       const cfg = configOf(svc.db, accountId);
@@ -322,6 +364,13 @@ function makeWallet(jwtSecret: string) {
   };
 }
 type Wallet = ReturnType<typeof makeWallet>;
+
+/** How often an erased member's pass is tried at Google before it is given up on (a sweep apart each). */
+const WALLET_REVOKE_ATTEMPTS = 30;
+/** What a member's line on a past sale reads once they are erased. */
+const MEMBER_REDACTED_LABEL = 'Loyalty card';
+/** How loyaltyMemberLineName starts: a line already written without a name is left as it is. */
+const MEMBER_NEUTRAL_PREFIX = 'Loyalty card - ';
 
 /** Ids of the members a screen wants names for; a page of History at most. */
 const NamesBody = z.object({ ids: z.array(z.string().min(1).max(80)).max(500) });
@@ -426,8 +475,10 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
       if (!months) continue;
       const cutoff = now - months * 30.4375 * 24 * 3600 * 1000;
       const stale = db.prepare('SELECT id FROM loyalty_members WHERE accountId = ? AND confirmedAt IS NOT NULL AND COALESCE(lastEarnedAt, confirmedAt) < ?').all(a.accountId, cutoff) as { id: string }[];
-      for (const m of stale) eraseMember(db, a.accountId, m.id);
+      for (const m of stale) eraseMember(db, a.accountId, m.id, null);
     }
+    // Passes of members erased here or earlier, Google willing.
+    void wallet.revokeErased({ db });
   };
 
   return {
@@ -436,7 +487,7 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
     minRole: 'member',
     migrate,
     onAccountDeleted(db, accountId) {
-      for (const t of ['loyalty_settings', 'loyalty_google', 'loyalty_members', 'loyalty_ledger']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
+      for (const t of ['loyalty_settings', 'loyalty_google', 'loyalty_members', 'loyalty_ledger', 'loyalty_wallet_revocations']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
     },
 
     // Sales as they sync: a member's sale earns, a reverted one gives back. Test sales (test mode) earn nothing - no real card is stamped by a rehearsal.
@@ -646,7 +697,8 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
         const me = who(req);
         if (me.role === 'member') return reply.code(403).send(forbidden);
         if (!memberById(db, me.accountId, req.params.id)) return reply.code(404).send(bad('No such member.'));
-        eraseMember(db, me.accountId, req.params.id);
+        eraseMember(db, me.accountId, req.params.id, me.userId);
+        void wallet.revokeErased(ctx);
         return { ok: true };
       });
 
@@ -785,7 +837,26 @@ ${ctx.mail.enabled ? '' : '<p class="msg err">Sign-up is not possible right now 
   };
 }
 
-function eraseMember(db: Database.Database, accountId: string, id: string): void {
-  db.prepare('DELETE FROM loyalty_ledger WHERE accountId = ? AND memberId = ?').run(accountId, id);
-  db.prepare('DELETE FROM loyalty_members WHERE accountId = ? AND id = ?').run(accountId, id);
+/**
+ * Erases a member: the card, the ledger, and their name on the lines of the
+ * sales they were on - which stay, as the books need them, with every amount
+ * untouched (server-core redaction.ts). Their Google Wallet pass is queued to
+ * be expired. One transaction: all of it or none. `by` is the admin who
+ * asked; null when the retention rule did.
+ */
+function eraseMember(db: Database.Database, accountId: string, id: string, by: string | null): void {
+  const m = memberById(db, accountId, id);
+  db.transaction(() => {
+    redactSaleLines(db, {
+      accountId,
+      what: 'loyalty member',
+      by,
+      targets: [{ moduleId: MODULE_ID, kind: LOYALTY_MEMBER_REF_KIND, refId: id, label: MEMBER_REDACTED_LABEL, keepPrefix: MEMBER_NEUTRAL_PREFIX, personal: m ? [m.name, m.code, m.email] : [] }],
+    });
+    if (db.prepare('SELECT 1 FROM loyalty_google WHERE accountId = ?').get(accountId)) {
+      db.prepare('INSERT OR IGNORE INTO loyalty_wallet_revocations (accountId, memberId, createdAt) VALUES (?, ?, ?)').run(accountId, id, Date.now());
+    }
+    db.prepare('DELETE FROM loyalty_ledger WHERE accountId = ? AND memberId = ?').run(accountId, id);
+    db.prepare('DELETE FROM loyalty_members WHERE accountId = ? AND id = ?').run(accountId, id);
+  })();
 }

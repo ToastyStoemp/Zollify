@@ -4,7 +4,9 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   COMMISSION_PUBLIC_PATH,
+  COMMISSION_REDACTED_LABEL,
   COMMISSION_REF_KIND,
+  commissionLineKey,
   COMMISSION_STATUS_LABEL,
   COMMISSION_TOKEN_RE,
   CommissionCreateSchema,
@@ -31,7 +33,7 @@ import {
   type PublicCommission,
   type Transaction,
 } from '@zollify/shared';
-import { isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule } from '@zollify/server-core';
+import { isEnabled, redactSaleLines, reduceTransactions, type ModuleContext, type PublicModuleContext, type RedactionTarget, type ServerModule } from '@zollify/server-core';
 import { renderCommission, renderNotFound } from './commissions-page';
 import { deleteCustomerSide, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
 
@@ -113,7 +115,7 @@ export function migrate(db: Database.Database): void {
  * erased customer's commission points nowhere.
  */
 export function commissionFollowLinks(db: Database.Database, accountId: string, items: Pick<Transaction['items'][number], 'ref'>[]): { label: string; path: string }[] {
-  const ids = [...new Set(items.flatMap((i) => (i.ref?.moduleId === MODULE_ID && i.ref.kind === COMMISSION_REF_KIND ? [i.ref.id] : [])))];
+  const ids = [...new Set(items.flatMap((i) => (i?.ref?.moduleId === MODULE_ID && i.ref.kind === COMMISSION_REF_KIND ? [i.ref.id] : [])))];
   return ids.flatMap((id) => {
     const row = rowOf(db, accountId, id);
     if (!row?.token || parse(row).customerErasedAt) return [];
@@ -277,12 +279,34 @@ export function migrateCustomers(db: Database.Database, now = Date.now()): numbe
   return made;
 }
 
-/** Erases a customer and clears the personal free text on every commission of theirs. Returns the commissions touched. */
-function eraseCustomer(db: Database.Database, accountId: string, customerId: string, now: number): number {
+/** How commissionLineName starts: a payment line already written without a link or a name is left as it is. */
+const PAYMENT_NEUTRAL_PREFIX = 'Commission ';
+
+/**
+ * The payment lines of a commission on past sales, for the redaction: found
+ * by the line's ref, or by its product id on sales older than refs. Their
+ * link - the tracking page's token - always goes; the label too when it is in
+ * the old form or holds the customer's name.
+ */
+function paymentLinesOf(commissionId: string, personal: string[]): RedactionTarget {
+  return { moduleId: MODULE_ID, kind: COMMISSION_REF_KIND, refId: commissionId, pid: `module:${commissionLineKey(commissionId)}`, label: COMMISSION_REDACTED_LABEL, keepPrefix: PAYMENT_NEUTRAL_PREFIX, personal };
+}
+
+/**
+ * Erases a customer and clears the personal free text on every commission of
+ * theirs - and, in the same transaction, takes the tracking link (and any
+ * name) off the sale lines that paid for them; the sales themselves stay as
+ * the books need them (server-core redaction.ts). Returns the commissions
+ * touched. `by` is the admin who asked; null when the retention rule did.
+ */
+function eraseCustomer(db: Database.Database, accountId: string, customerId: string, now: number, by: string | null = null): number {
   let touched = 0;
   db.transaction(() => {
-    for (const { c } of commissionsOf(db, accountId)) {
-      if (c.customerId !== customerId) continue;
+    const customer = customerRow(db, accountId, customerId);
+    const personal = customer ? [customer.name, customer.email] : [];
+    const theirs = commissionsOf(db, accountId).filter(({ c }) => c.customerId === customerId);
+    redactSaleLines(db, { accountId, what: 'commission customer', by, targets: theirs.map(({ c }) => paymentLinesOf(c.id, personal)) }, now);
+    for (const { c } of theirs) {
       save(db, accountId, eraseCommission(c, now));
       eraseCustomerFiles(db, accountId, c.id);
       touched++;
@@ -790,7 +814,7 @@ export const commissionsServerModule: ServerModule = {
       let erased = 0;
       for (const s of erasureStates(db, who.accountId, now, readSettings(db, who.accountId).keepCustomerDays)) {
         if (s.decision.needed) continue;
-        eraseCustomer(db, who.accountId, s.customer.id, now);
+        eraseCustomer(db, who.accountId, s.customer.id, now, who.userId);
         erased++;
       }
       return { erased };
@@ -804,7 +828,7 @@ export const commissionsServerModule: ServerModule = {
       const state = erasureStates(db, who.accountId, Date.now(), days).find((s) => s.customer.id === req.params.id);
       if (!state) return reply.code(404).send({ error: 'not_found' });
       if (state.decision.needed) return reply.code(409).send(bad('This customer still has an open commission. Collect or cancel it first.'));
-      return { ok: true, commissions: eraseCustomer(db, who.accountId, state.customer.id, Date.now()) };
+      return { ok: true, commissions: eraseCustomer(db, who.accountId, state.customer.id, Date.now(), who.userId) };
     });
 
     app.get('/settings', async (req) => readSettings(db, ctx.identity(req).accountId));

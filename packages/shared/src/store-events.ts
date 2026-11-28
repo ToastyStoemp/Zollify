@@ -151,6 +151,13 @@ export const SIGNUP_REF_KIND = 'workshop-signup';
 export const signupLineKey = (signupId: string): string => `signup:${signupId}`;
 /** A place's sale line. Never the participant's name - the line's `ref` says whose it is while they are on file. */
 export const workshopPlaceLineName = (workshopTitle: string): string => `Workshop place - ${workshopTitle.trim() || 'workshop'}`;
+/**
+ * How long a booking (name, email, note) is kept after the day of its
+ * workshop, before the server erases it by itself. Long enough for a refund,
+ * a complaint or a waitlist follow-up, far shorter than "for ever", which is
+ * what it used to be. The sale that paid for the place stays, without the name.
+ */
+export const WORKSHOP_SIGNUP_KEEP_DAYS = 180;
 /** What such a line reads once the booking was erased, and the workshop with it may be gone. */
 export const WORKSHOP_PLACE_REDACTED_LABEL = 'Workshop place';
 

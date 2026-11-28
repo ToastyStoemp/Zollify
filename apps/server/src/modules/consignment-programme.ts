@@ -7,7 +7,11 @@ import {
   SignupInputSchema,
   RENT_REF_KIND,
   SIGNUP_REF_KIND,
+  WORKSHOP_PLACE_REDACTED_LABEL,
+  WORKSHOP_SIGNUP_KEEP_DAYS,
   WorkshopInputSchema,
+  signupLineKey,
+  workshopPlaceLineName,
   localDay,
   placeSignup,
   promoteFromWaitlist,
@@ -24,7 +28,7 @@ import {
   type StoreFeature,
   type Workshop,
 } from '@zollify/shared';
-import { issueChallenge, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext } from '@zollify/server-core';
+import { issueChallenge, redactSaleLines, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext, type RedactionTarget } from '@zollify/server-core';
 import { accountName, consignorRow, consignorRows, parseDoc, replay } from './consignment';
 import { booksSettings } from './consignment-books';
 import { accountEmail, address, buildIcs, fmtWhen, get, icsSequence, list, put, remove, tellArtist } from './consignment-planner';
@@ -58,12 +62,18 @@ export function migrateProgramme(db: Database.Database): void {
       PRIMARY KEY (accountId, id)
     );
     CREATE INDEX IF NOT EXISTS idx_consignment_signups_workshop ON consignment_signups(accountId, workshopId);
+    -- When the retention rule for bookings came into force on this server (see sweepSignups).
+    CREATE TABLE IF NOT EXISTS consignment_signup_retention (
+      id    INTEGER PRIMARY KEY CHECK (id = 1),
+      since INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS consignment_public (
       accountId TEXT PRIMARY KEY,
       token     TEXT NOT NULL UNIQUE,
       createdAt INTEGER NOT NULL
     );
   `);
+  db.prepare('INSERT OR IGNORE INTO consignment_signup_retention (id, since) VALUES (1, ?)').run(Date.now());
 }
 
 // ── Storage ─────────────────────────────────────────────────────────────────
@@ -98,6 +108,64 @@ function withTillPayments(db: Database.Database, accountId: string, signups: Sig
     for (const item of tx.items) if (item.ref?.moduleId === 'consignment' && item.ref.kind === SIGNUP_REF_KIND) paid.add(item.ref.id);
   }
   return signups.map((s) => ({ ...s, paidAtTill: paid.has(s.id) }));
+}
+
+// ── Erasing bookings ────────────────────────────────────────────────────────
+
+/** How workshopPlaceLineName starts: a line already written without the participant is left as it is. */
+const PLACE_NEUTRAL_PREFIX = 'Workshop place - ';
+const DAY_MS = 24 * 3600 * 1000;
+/** How often bookings of long-past workshops are looked for. */
+const SIGNUP_SWEEP_MS = 24 * 3600 * 1000;
+
+/** A booking's lines on past sales, for the redaction: by the line's ref, or its product id on sales older than refs. */
+function placeLinesOf(s: Signup, workshopTitle: string | undefined): RedactionTarget {
+  return {
+    moduleId: 'consignment',
+    kind: SIGNUP_REF_KIND,
+    refId: s.id,
+    pid: `module:${signupLineKey(s.id)}`,
+    label: workshopTitle ? workshopPlaceLineName(workshopTitle) : WORKSHOP_PLACE_REDACTED_LABEL,
+    keepPrefix: PLACE_NEUTRAL_PREFIX,
+    personal: [s.name, s.email],
+  };
+}
+
+/**
+ * Erases bookings: the name, email and note go, and the participant's name
+ * comes off the lines of the sales that paid for the places - the sales stay,
+ * as the books need them (server-core redaction.ts). One transaction. `by` is
+ * the admin who asked; null when the retention rule did.
+ */
+function eraseSignups(db: Database.Database, accountId: string, signups: Signup[], workshopTitle: string | undefined, by: string | null, now = Date.now()): number {
+  if (!signups.length) return 0;
+  db.transaction(() => {
+    redactSaleLines(db, { accountId, what: 'workshop booking', by, targets: signups.map((s) => placeLinesOf(s, workshopTitle)) }, now);
+    const drop = db.prepare('DELETE FROM consignment_signups WHERE accountId = ? AND id = ?');
+    for (const s of signups) drop.run(accountId, s.id);
+  })();
+  return signups.length;
+}
+
+/**
+ * The retention rule: bookings of a workshop held more than
+ * WORKSHOP_SIGNUP_KEEP_DAYS ago, or of one that no longer exists, are erased.
+ * The period also runs from the day the rule arrived on this server, so
+ * deploying erases nothing: bookings kept for years get the same notice as
+ * new ones. Idempotent - an erased booking is gone. Returns how many were erased.
+ */
+export function sweepSignups(db: Database.Database, now = Date.now()): number {
+  const since = (db.prepare('SELECT since FROM consignment_signup_retention WHERE id = 1').get() as { since: number } | undefined)?.since ?? now;
+  if (now - since < WORKSHOP_SIGNUP_KEEP_DAYS * DAY_MS) return 0;
+  const cutoff = new Date(now - WORKSHOP_SIGNUP_KEEP_DAYS * DAY_MS).toISOString().slice(0, 10);
+  const held = db.prepare('SELECT DISTINCT accountId, workshopId FROM consignment_signups').all() as { accountId: string; workshopId: string }[];
+  let erased = 0;
+  for (const { accountId, workshopId } of held) {
+    const w = get<Workshop>(db, accountId, 'workshops', workshopId);
+    if (w && w.date >= cutoff) continue;
+    erased += eraseSignups(db, accountId, signupsOf(db, accountId, workshopId), w?.title, null, now);
+  }
+  return erased;
 }
 
 function saveSignup(db: Database.Database, accountId: string, s: Signup, tokenHash?: string): void {
@@ -233,6 +301,12 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
   /** Staff see who is coming, not their contact details or notes. */
   const forStaff = <T extends { email?: string; note?: string }>(who: Who, s: T): T => (staff(who) ? { ...s, email: '', note: '' } : s);
 
+  // Bookings of long-past workshops are erased without anyone having to remember to.
+  app.addHook('onReady', async () => void sweepSignups(db));
+  const signupSweep = setInterval(() => sweepSignups(db), SIGNUP_SWEEP_MS);
+  signupSweep.unref();
+  app.addHook('onClose', async () => clearInterval(signupSweep));
+
   app.get('/programme', async (req) => {
     const who = ctx.identity(req);
     return {
@@ -345,12 +419,37 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     return { workshop: withCounts(db, who.accountId, w), told };
   });
 
+  /**
+   * Deletes a workshop, and with it the bookings it holds - nothing of them is
+   * left behind without a workshop to belong to. One that is still to come and
+   * has people on it must be called off first, so they are told.
+   */
   app.delete<{ Params: { id: string } }>('/workshops/:id', async (req, reply) => {
     const who = ctx.identity(req);
-    if (signupsOf(db, who.accountId, req.params.id).length) {
-      return reply.code(409).send(bad('People have signed up - cancel the workshop instead, so they are told.'));
-    }
-    if (!remove(db, who.accountId, 'workshops', req.params.id)) return reply.code(404).send({ error: 'not_found' });
+    const w = get<Workshop>(db, who.accountId, 'workshops', req.params.id);
+    if (!w) return reply.code(404).send({ error: 'not_found' });
+    const signups = signupsOf(db, who.accountId, w.id);
+    const stillExpected = !w.cancelledAt && w.date >= today(db, who.accountId) && signups.some((s) => s.status !== 'cancelled');
+    if (stillExpected) return reply.code(409).send(bad('People have signed up - cancel the workshop instead, so they are told.'));
+    db.transaction(() => {
+      eraseSignups(db, who.accountId, signups, w.title, who.userId);
+      remove(db, who.accountId, 'workshops', w.id);
+    })();
+    return { ok: true, erased: signups.length };
+  });
+
+  /**
+   * Erases one booking for good: the participant's name, email and note, and
+   * their name on the sale that paid for it. Owners and admins only. Not a
+   * cancellation - nobody is told and nobody moves up from the waitlist
+   * because of it; cancel first when the place should go to someone else.
+   */
+  app.delete<{ Params: { id: string } }>('/signups/:id', async (req, reply) => {
+    const who = ctx.identity(req);
+    if (staff(who)) return reply.code(403).send({ error: 'forbidden', message: 'Only owners and admins can erase a booking.' });
+    const s = signupById(db, who.accountId, req.params.id);
+    if (!s) return reply.code(404).send({ error: 'not_found' });
+    eraseSignups(db, who.accountId, [s], get<Workshop>(db, who.accountId, 'workshops', s.workshopId)?.title, who.userId);
     return { ok: true };
   });
 

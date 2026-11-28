@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { REDACTION_MIGRATION } from './redaction';
 
 /**
  * SQLite via better-sqlite3 - synchronous, transactional, zero infra.
@@ -9,6 +10,7 @@ import { join } from 'node:path';
  *   DATA_DIR/images/<acct>/   full-size product images
  *   DATA_DIR/event-files/<acct>/   files attached to events
  */
+
 
 const MIGRATIONS: string[] = [
   // v1 - initial schema
@@ -333,6 +335,9 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE devices ADD COLUMN pushToken TEXT;
   `,
+  // v23 - erased customers taken out of recorded sales: which records, and which sales
+  // were rewritten for them (see redaction.ts). Never the text that was taken out.
+  REDACTION_MIGRATION,
 ];
 
 export function openDb(dataDir: string): Database.Database {

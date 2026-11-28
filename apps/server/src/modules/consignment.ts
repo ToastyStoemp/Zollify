@@ -67,7 +67,7 @@ export const ARTIST_MODULE_ID = 'consignment-artist';
 export type Side = 'store' | 'artist';
 
 /** All a staff account may call: the till's view of workshops, rent and artists' items. */
-const TILL_ROUTES = new Set(['GET /till/workshops', 'GET /till/rent', 'POST /workshops/:id/signups', 'POST /scan']);
+const TILL_ROUTES = new Set(['GET /till/workshops', 'GET /till/rent', 'POST /workshops/:id/signups', 'POST /signups/names', 'POST /scan']);
 const LINK_TTL = 14 * 24 * 3600 * 1000;
 
 function migrate(db: Database.Database): void {

@@ -24,7 +24,26 @@ export const OpTypeSchema = z.enum([
   'tx.test.revert',
   'tx.test.end',
   'tx.test.clear',
+  /**
+   * Written by the server only, never accepted from a device: an erased
+   * customer's label taken off the lines of a sale (see server-core
+   * redaction.ts). Devices rewrite their own copy; a build that predates it
+   * skips it like any op type it does not know.
+   */
+  'tx.redact',
 ]);
+
+/** Op types only the server writes. A push carrying one has it refused, whoever sends it. */
+export const SERVER_ONLY_OP_TYPES: readonly string[] = ['tx.redact'];
+
+/** What `tx.redact` carries: the lines of one sale, by position, and what each now reads. Their links go too. */
+export interface TxRedactPayload {
+  id: string;
+  eventId?: string;
+  redactionId: string;
+  at: number;
+  lines: { index: number; title: string }[];
+}
 
 export const OpSchema = z.object({
   opId: z.string().min(16),

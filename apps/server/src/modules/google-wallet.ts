@@ -175,6 +175,19 @@ export async function upsertObject(cfg: WalletConfig, p: WalletProgramme, card: 
 }
 
 /**
+ * An erased member's pass, taken out of use. Google keeps a pass on the phone
+ * until its holder removes it and the API has no delete, so this is as far as
+ * it goes: the pass is marked expired, which moves it out of the active
+ * passes, and the holder's name on it is blanked. A member who never saved a
+ * pass has none - that is success too.
+ */
+export async function expireObject(cfg: WalletConfig, memberId: string, fetchFn: FetchFn): Promise<void> {
+  const path = `/loyaltyObject/${encodeURIComponent(objectIdFor(cfg.issuerId, memberId))}`;
+  const patched = await call(cfg, fetchFn, 'PATCH', path, { state: 'EXPIRED', accountName: 'Member' });
+  if (patched.status !== 200 && patched.status !== 404) throw failure('Could not expire the card', patched);
+}
+
+/**
  * The "Add to Google Wallet" link: a JWT signed with the service account
  * that carries the whole object, so the pass saves even before the API has
  * seen it. `origin` is where the link is shown, which Google checks.

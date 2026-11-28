@@ -18,6 +18,7 @@ import {
   recentResets,
 } from '../password-reset';
 import { makeSecretBox } from '../secretbox';
+import { tillRefusal } from '../team-rules';
 import { endSessions } from '../sessions';
 import type { Rooms } from '../ws';
 
@@ -105,6 +106,8 @@ export function registerPasswordRoutes(app: FastifyInstance, db: Database.Databa
 
   app.post('/api/auth/password', { preHandler: app.authenticate, ...CHANGE_LIMIT }, async (req, reply) => {
     const claims = req.user as JwtClaims;
+    const till = tillRefusal(claims);
+    if (till) return reply.code(till.code).send({ error: till.error });
     const body = ChangeBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0]?.message ?? 'Invalid request' });
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub) as UserRow;

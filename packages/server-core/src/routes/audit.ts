@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { audit, listAudit } from '../audit-log';
 import type { JwtClaims } from '../auth';
+import { tillRefusal } from '../team-rules';
 
 /**
  * Reading the audit trail (audit-log.ts): owners and admins, their own
@@ -20,6 +21,8 @@ export function registerAuditRoutes(app: FastifyInstance, db: Database.Database)
 
   app.get('/api/team/audit', auth, async (req, reply) => {
     const claims = req.user as JwtClaims;
+    const till = tillRefusal(claims);
+    if (till) return reply.code(till.code).send({ error: till.error });
     if (claims.role === 'member') return reply.code(403).send({ error: 'Admins only' });
     const query = Query.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: 'Invalid request' });

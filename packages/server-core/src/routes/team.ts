@@ -6,7 +6,7 @@ import type { JwtClaims } from '../auth';
 import { audit } from '../audit-log';
 import { groupCode, issueReset } from '../password-reset';
 import { endAccountSessions, endSessions } from '../sessions';
-import { lastOfRankRefusal, manageRefusal, memberOf, type TeamMember } from '../team-rules';
+import { lastOfRankRefusal, manageRefusal, memberOf, tillRefusal, type TeamMember } from '../team-rules';
 import type { Rooms } from '../ws';
 
 /**
@@ -124,6 +124,8 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
    */
   app.post('/api/team/sign-out-all', auth, async (req, reply) => {
     const claims = req.user as JwtClaims;
+    const till = tillRefusal(claims);
+    if (till) return reply.code(till.code).send({ error: till.error });
     if (claims.role === 'member') return reply.code(403).send({ error: 'Admins only' });
     const sessionsEnded = endAccountSessions(db, claims.accountId);
     deps.rooms.recheck(claims.accountId);

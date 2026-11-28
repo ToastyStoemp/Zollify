@@ -44,10 +44,19 @@ export function isPrincipal(db: Database.Database, who: { id: string; accountId:
   return first?.id === who.id;
 }
 
+/**
+ * A person unlocked at a shared till is whoever walked up to it. TILL_DENIED
+ * (auth.ts) already refuses these routes by their path; each route asks again
+ * here, so the rule does not rest on a list of paths alone.
+ */
+export function tillRefusal(claims: JwtClaims): Refusal | null {
+  return claims.till !== undefined ? { code: 403, error: 'Not from a shared till - sign in with your own account for this.' } : null;
+}
+
 /** Why the caller may not manage this person, or null when they may. */
 export function manageRefusal(db: Database.Database, claims: JwtClaims, target: TeamMember): Refusal | null {
-  // A person unlocked at a shared till is whoever walked up to it (see TILL_DENIED, which refuses this earlier).
-  if (claims.till !== undefined) return { code: 403, error: 'Not from a shared till - sign in with your own account for this.' };
+  const till = tillRefusal(claims);
+  if (till) return till;
   if (claims.role === 'member') return { code: 403, error: 'Admins only' };
   if (target.id === claims.sub) return { code: 409, error: 'Not yourself here - use your own security settings.' };
   if (target.role === 'member') return null;

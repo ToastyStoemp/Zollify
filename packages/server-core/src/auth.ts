@@ -24,6 +24,7 @@ import { makeSecretBox } from './secretbox';
 import { parseDevice, lookupGeo, geoEnabled } from './session-info';
 import { touchDevice as touchDeviceRow } from './db';
 import { registerGoogleAuthRoutes } from './google-auth';
+import { sessionEpoch } from './sessions';
 
 const ACCESS_TTL = '15m';
 const DAY = 24 * 3600 * 1000;
@@ -59,6 +60,8 @@ export interface JwtClaims {
   dev?: string;
   /** Issued at, seconds - set by the JWT library. */
   iat?: number;
+  /** The user's session epoch when the token was issued (sessions.ts); absent on tokens from before it existed, which counts as 0. */
+  se?: number;
 }
 
 /**
@@ -69,7 +72,7 @@ export interface JwtClaims {
  * Those need the person's own sign-in.
  */
 const TILL_DENIED: [RegExp, RegExp][] = [
-  [/./, /^\/api\/(invites|tokens|webhooks|problems|admin|link|team|2fa\/(setup|enable|disable)|account\/(delete|wipe)|users\/me\/delete|auth\/(unlock|unlock-badge|link)(\/|$))/],
+  [/./, /^\/api\/(invites|tokens|webhooks|problems|admin|link|team|2fa\/(setup|enable|disable)|account\/(delete|wipe)|users\/me\/delete|auth\/(unlock|unlock-badge|link|password)(\/|$))/],
   [/^(?!GET)/, /^\/api\/(device-users|sessions|devices|users\/[^/]+\/events)(\/|$)/],
   [/./, /^\/api\/modules\/(toggle|reload)$/],
   [/^(?!GET)/, /^\/api\/m\/(tax\/config|peppol-be\/access-point|economic\/grant)(\/|$|\?)/],
@@ -86,8 +89,10 @@ const TILL_DENIED: [RegExp, RegExp][] = [
  * on that device. Returns an error, or null with `claims.role` refreshed.
  */
 export function checkClaims(db: Database.Database, claims: JwtClaims, method: string, url: string): { code: number; error: string } | null {
-  const row = db.prepare('SELECT accountId, role FROM users WHERE id = ?').get(claims.sub) as { accountId: string; role: UserRole } | undefined;
+  const row = db.prepare('SELECT accountId, role, sessionEpoch FROM users WHERE id = ?').get(claims.sub) as { accountId: string; role: UserRole; sessionEpoch: number } | undefined;
   if (!row || row.accountId !== claims.accountId) return { code: 401, error: 'Not authenticated' };
+  // Signed out everywhere since this token was issued (sessions.ts).
+  if ((claims.se ?? 0) !== row.sessionEpoch) return { code: 401, error: 'Signed out - sign in again.' };
   claims.role = row.role;
   if (claims.dev) {
     // The device was removed from the account after this token was issued.
@@ -182,8 +187,18 @@ export function parseProfile(raw: string | null | undefined): AccountProfile {
 
 /** A bare access token, for a person unlocking a shared till: no refresh token, see device-users.ts. */
 export function issueAccessToken(app: FastifyInstance, user: Pick<UserRow, 'id' | 'accountId' | 'role'>, tillDeviceId: string): string {
-  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, till: tillDeviceId };
+  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, till: tillDeviceId, se: sessionEpoch(app.db, user.id) };
   return app.jwt.sign(claims, { expiresIn: ACCESS_TTL });
+}
+
+/**
+ * A fresh access token for the session a request came with, in the user's
+ * current session epoch - for the one device that stays signed in when all
+ * the others are signed out.
+ */
+export function reissueAccessToken(app: FastifyInstance, claims: JwtClaims): string {
+  const next: JwtClaims = { sub: claims.sub, accountId: claims.accountId, role: claims.role, ...(claims.dev ? { dev: claims.dev } : {}), se: sessionEpoch(app.db, claims.sub) };
+  return app.jwt.sign(next, { expiresIn: ACCESS_TTL });
 }
 
 export async function issueTokens(
@@ -192,7 +207,7 @@ export async function issueTokens(
   user: UserRow,
   session: SessionInfo = {},
 ): Promise<TokenResponse> {
-  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, ...(session.deviceId ? { dev: session.deviceId } : {}) };
+  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, ...(session.deviceId ? { dev: session.deviceId } : {}), se: sessionEpoch(db, user.id) };
   const accessToken = app.jwt.sign(claims, { expiresIn: ACCESS_TTL });
   const refreshToken = randomBytes(32).toString('hex');
   const now = Date.now();

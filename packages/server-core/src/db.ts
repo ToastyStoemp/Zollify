@@ -344,6 +344,23 @@ const MIGRATIONS: string[] = [
     queuedAt INTEGER NOT NULL
   );
   `,
+  // v24 - signing out everywhere and password resets. A user's session epoch
+  // is carried by every token; moving it on ends the tokens already out
+  // (sessions.ts). password_resets holds the one-time secrets of "forgot
+  // password", hashed, single-use and minutes-lived (password-reset.ts).
+  `
+  ALTER TABLE users ADD COLUMN sessionEpoch INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN passwordChangedAt INTEGER;
+  CREATE TABLE password_resets (
+    id        TEXT PRIMARY KEY,
+    userId    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tokenHash TEXT NOT NULL UNIQUE,
+    kind      TEXT NOT NULL CHECK (kind IN ('email','code')),
+    createdAt INTEGER NOT NULL,
+    expiresAt INTEGER NOT NULL
+  );
+  CREATE INDEX idx_password_resets_user ON password_resets(userId, kind, createdAt);
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {

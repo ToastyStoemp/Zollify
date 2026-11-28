@@ -25,6 +25,7 @@ import { startAutoEvents } from './auto-events';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerAccountRoutes } from './routes/account';
 import { registerTeamRoutes } from './routes/team';
+import { registerPasswordRoutes } from './routes/password';
 import { registerAdminRoutes } from './routes/admin';
 import { isSandbox, registerSandboxRoute, testMail } from './sandbox';
 import { registerLogRoutes } from './routes/logs';
@@ -113,6 +114,11 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
           'req.headers.authorization',
           'req.headers.cookie',
           'req.body.password',
+          'req.body.currentPassword',
+          'req.body.newPassword',
+          'req.body.token',
+          'req.body.code',
+          'req.body.refreshToken',
           'req.body.totp',
           'req.body.recoveryCode',
           'req.body.apiKey',
@@ -342,6 +348,7 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
   registerDeviceRoutes(app, db, push);
   registerAccountRoutes(app, db, eraser.wipeAccount);
   registerTeamRoutes(app, db, { accountData, rooms });
+  registerPasswordRoutes(app, db, { jwtSecret: opts.jwtSecret, mail, rooms });
   registerNotificationRoutes(app, db);
   registerWebhookRoutes(app, db, webhooks, problems);
   registerProblemRoutes(app, db, problems);

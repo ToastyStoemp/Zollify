@@ -132,6 +132,7 @@ export const CORE_ACCOUNT_TABLES: AccountTable[] = [
   withUser(accountOnly('refresh_tokens', 'Login sessions: device, IP address, rough location', 'staff', BY_USER), ENDS),
   withUser(accountOnly('trusted_devices', 'Devices that may skip the 2FA code', 'staff', BY_USER), ENDS),
   withUser(accountOnly('pin_misses', 'Wrong-PIN counter and lockout per user', 'staff', BY_USER), ENDS),
+  withUser(accountOnly('password_resets', 'Waiting password resets: a hashed one-time secret (minutes-lived)', 'staff', BY_USER), ENDS),
   withUser(accountOnly('device_links', 'Waiting sign-ins by QR code (minutes-lived)', 'staff', BY_USER), ENDS),
   withUser(accountOnly('google_links', 'Waiting Google sign-ins (minutes-lived), by email', 'staff', 'email IN (SELECT email FROM users WHERE accountId = @accountId)'), ENDS, 'email = @email'),
   // An invite for a brand-new account has no accountId but still names the user who made or used it.

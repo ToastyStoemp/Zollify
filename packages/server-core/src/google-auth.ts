@@ -83,7 +83,7 @@ export interface GoogleAuthDeps {
 export const googleConfigured = (): boolean => !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 
 /** PUBLIC_ORIGIN when set; else what Fastify derives, which honours forwarded headers only from a trusted proxy. */
-function publicOrigin(req: FastifyRequest): string {
+export function publicOrigin(req: FastifyRequest): string {
   if (process.env.PUBLIC_ORIGIN) return process.env.PUBLIC_ORIGIN.trim().replace(/\/+$/, '');
   return `${req.protocol}://${req.host}`;
 }

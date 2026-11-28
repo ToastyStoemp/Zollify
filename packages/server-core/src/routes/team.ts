@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { removeUserRows, type AccountData } from '../account-data';
 import type { JwtClaims } from '../auth';
+import { groupCode, issueReset } from '../password-reset';
 import { lastOfRankRefusal, manageRefusal, memberOf, type TeamMember } from '../team-rules';
 import type { Rooms } from '../ws';
 
@@ -81,6 +82,19 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
     const allowedEventIds = events.length ? [...new Set(events)] : null;
     db.prepare('UPDATE users SET role = ?, allowedEventIds = ? WHERE id = ?').run(role, allowedEventIds ? JSON.stringify(allowedEventIds) : null, target.id);
     return { ok: true, role, allowedEventIds };
+  });
+
+  /**
+   * A one-time code that lets a colleague who forgot their password set a new
+   * one (routes/password.ts) - for servers that cannot send email. Shown
+   * once, here; only its hash is kept. It signs nobody in and leaves their
+   * 2FA on, so whoever issues it cannot use it to become them where 2FA is on.
+   */
+  app.post<Params>('/api/team/members/:id/reset-code', auth, async (req, reply) => {
+    const target = managed(req, reply);
+    if (!target) return reply;
+    const { secret, expiresAt } = issueReset(db, target.id, 'code');
+    return { code: groupCode(secret), expiresAt, email: target.email };
   });
 }
 

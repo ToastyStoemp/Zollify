@@ -505,6 +505,33 @@ export async function authFetchAs(userId: string | null, path: string, options: 
 }
 
 /**
+ * An authenticated request whose answer is a file, handed back unread so it
+ * can be saved as it arrives. No time limit: a download takes as long as it
+ * takes. A refusal is thrown like `authFetch` throws it, with the server's
+ * words and its body.
+ */
+export async function authDownload(path: string): Promise<Response> {
+  const userId = activeUserId.value;
+  const personToken = (): string | null | undefined => (userId ? people.get(userId)?.token : null);
+  if (userId && personToken()) {
+    if (Date.now() >= people.get(userId)!.expiresAt - REFRESH_SKEW_MS) await renewPerson(userId);
+  } else if (!tokenIsFresh() && account.value !== null) await refreshAccessToken();
+
+  const send = (): Promise<Response> => {
+    const headers = new Headers(nativeHeaders());
+    const token = personToken() ?? accessToken.value;
+    if (token) headers.set('authorization', `Bearer ${token}`);
+    return fetch(`${apiBase}${path}`, { headers, credentials: 'same-origin' });
+  };
+  let res = await send();
+  if (res.status === 401 && (userId && personToken() ? await renewPerson(userId) : await refreshAccessToken())) res = await send();
+  if (res.ok) return res;
+  const body = await parseBody(res).catch(() => null);
+  const said = typeof body === 'object' && body !== null ? (body as { message?: unknown; error?: unknown }) : {};
+  throw httpError(res.status, body, typeof said.message === 'string' ? said.message : typeof said.error === 'string' ? said.error : `Request failed with ${res.status}`);
+}
+
+/**
  * Makes this account a test account (sandbox) or a real one again. Admins
  * only; refused while it is linked with an account on the other side.
  */

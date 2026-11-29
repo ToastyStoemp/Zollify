@@ -211,6 +211,51 @@ describe('card on a terminal', () => {
     expect(t.toasts).toEqual([]);
   });
 
+  it('a tap while the terminal works starts nothing and never shows "failed" over the live payment', async () => {
+    const t = till({ hasTerminal: true });
+    t.startPayment('card');
+    await tick();
+    expect(t.payment.phase).toBe('terminal');
+    t.startPayment('card');
+    t.startPayment('cash');
+    await tick();
+    expect(h.requests).toHaveLength(1);
+    expect(t.payment).toMatchObject({ phase: 'terminal', method: 'card', error: '' });
+    h.answer!({ approved: true, provider: 'mypos-go2' });
+    await tick();
+    expect(t.paid.map((p) => p.message)).toEqual(['Card approved']);
+  });
+
+  it('the same holds for the run a retry or a sign-in started', async () => {
+    let signedIn = false;
+    const reader: PaymentProvider = { ...terminal, label: 'SumUp', needsLogin: async () => !signedIn, configure: async () => void (signedIn = true) };
+    const t = till({ hasTerminal: true, provider: reader });
+    t.startPayment('card');
+    await tick();
+    await t.connectReader();
+    await tick();
+    t.startPayment('card');
+    await tick();
+    expect(t.payment.phase).toBe('terminal');
+    h.answer!({ approved: false, provider: 'mypos-go2', error: 'Declined' });
+    await tick();
+    await t.retryCard();
+    await tick();
+    t.startPayment('card');
+    await tick();
+    expect(t.payment).toMatchObject({ phase: 'terminal', error: 'Declined' });
+    expect(h.requests).toHaveLength(2);
+  });
+
+  it('once the seller leaves a run, the next payment can start at once', async () => {
+    const t = till({ hasTerminal: true });
+    t.startPayment('card');
+    await tick();
+    void t.cancelPayment();
+    t.startPayment('cash');
+    expect(t.payment).toMatchObject({ phase: 'confirm', method: 'cash' });
+  });
+
   it('shows a decline with its reason, and a retry asks the terminal again', async () => {
     const t = till({ hasTerminal: true });
     t.startPayment('card');

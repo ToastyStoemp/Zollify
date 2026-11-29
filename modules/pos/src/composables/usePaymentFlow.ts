@@ -67,8 +67,8 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
   const givesAway = computed(() => itemCount.value > 0 && Math.abs(total.value) < 0.005);
 
   function startPayment(method: string): void {
-    // A card payment is already on its way to the terminal (see cardStart).
-    if (cardStart.busy) return;
+    // A card payment is on its way to the terminal or on it (see cardStart, liveRun).
+    if (cardStart.busy || liveRun) return;
     if (!itemCount.value) return;
     if (!activeEvent.value) return toast('Pick an active event first (Events).', 'bad');
     if (sellBlocked.value) return toast(`Sell 🔒 - ${lockedBy.value} took this event's leftovers.`, 'bad');
@@ -101,13 +101,29 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
     } catch {
       /* if the check itself fails, let the terminal report it */
     }
-    payment.phase = 'terminal';
-    void runTerminal();
+    startTerminalRun();
   }
   // The sign-in check takes a moment and the pay buttons stay on screen for it.
   // A second tap in that gap would send a second request to the terminal, which
   // refuses it, and the screen would say "failed" over a payment still running.
   const cardStart = singleFlight(beginCardPayment);
+
+  // The same holds for as long as the terminal works on it: the run is guarded
+  // from its start until it is over or the seller leaves it (Cancel, by hand,
+  // retry). Leaving lets go at once, without waiting for a terminal that may
+  // never answer, so the next payment can start straight away.
+  let liveRun: symbol | null = null;
+  function startTerminalRun(): void {
+    const run = Symbol('terminal run');
+    liveRun = run;
+    payment.phase = 'terminal';
+    void runTerminal().finally(() => {
+      if (liveRun === run) liveRun = null;
+    });
+  }
+  function leaveTerminalRun(): void {
+    liveRun = null;
+  }
   async function connectReader(): Promise<void> {
     const p = provider.value;
     if (!p.configure) return;
@@ -118,8 +134,7 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
     }
     if (await p.needsLogin?.()) return toast(`Still not signed in to ${p.label}`, 'bad');
     void refreshTerminalStatus();
-    payment.phase = 'terminal';
-    void runTerminal();
+    startTerminalRun();
   }
 
   // ── Support: send the diagnostic log straight from a failed payment ─────────
@@ -150,15 +165,16 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
   // Leaving a live terminal request behind - for a retry or to record the card
   // by hand - cancels it first, so a late approval can't record a second sale.
   async function retryCard(): Promise<void> {
+    leaveTerminalRun();
     await cancelCheckout();
-    payment.phase = 'terminal';
-    void runTerminal();
+    startTerminalRun();
   }
   // By hand and Cancel give the request up at once (cancelCheckout does that
   // before its first await) and do not wait for the terminal to hear of it:
   // an online terminal is told over the network, and on a stalled connection
   // that would hold the sheet - and the cash sale after it - for half a minute.
   function completeByHand(): void {
+    leaveTerminalRun();
     void cancelCheckout();
     payment.phase = 'confirm';
     payment.method = 'card';
@@ -195,6 +211,7 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
   }
 
   function cancelPayment(): void {
+    leaveTerminalRun();
     void cancelCheckout();
     payment.phase = 'idle';
   }

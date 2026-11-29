@@ -33,7 +33,9 @@ export { default as ZSegmented } from './ZSegmented.vue';
 export { default as ZMenu } from './ZMenu.vue';
 export type { MenuItem } from './ZMenu.vue';
 export { default as ModalShell } from './ModalShell.vue';
-export { default as TypeaheadPicker } from './TypeaheadPicker.vue';
+export { default as ZCombobox } from './ZCombobox.vue';
+/** The ZCombobox under its first name: the app and published modules still import it so. */
+export { default as TypeaheadPicker } from './ZCombobox.vue';
 export type { PickerOption } from './picker';
 export { default as CountryPicker } from './CountryPicker.vue';
 export { default as CurrencyPicker } from './CurrencyPicker.vue';

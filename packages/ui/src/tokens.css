@@ -49,7 +49,7 @@
    * The gaps are room for the ad-hoc values that predate the scale.
    *   nav      the shell's own chrome: top bar, bottom tabs, their menus
    *   modal    ModalShell - an editor or a picker sheet over the page
-   *   popover  a dropdown opened from inside a modal (TypeaheadPicker)
+   *   popover  a dropdown opened from inside a modal (ZCombobox)
    *   confirm  the one shared "are you sure?" - asked from inside a modal
    *   overlay  a full-screen takeover: customer display, after-sale screen
    *   toast    "Saved", "Could not save" - must be readable over all of the above

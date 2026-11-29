@@ -42,7 +42,7 @@ export {
   type RequestIdentity,
   type Role,
 } from './modules/mount';
-export { erased, accountRows, actionFor, collectAccountData, dayToMs, isExported, keptAsBooks, redactedOf, withoutCredentials, type AccountData, type AccountTable, type BooksCsv, type BooksRecords, type ExportRule, type FileColumn, type ServerTable, type DataAction, type Retain, type ErasureMode } from './account-data';
+export { erased, accountRows, actionFor, collectAccountData, dayToMs, isExported, keptAsBooks, redactedOf, withoutCredentials, type AccountData, type AccountTable, type BooksCsv, type BooksRecords, type ExportRule, type ExportView, type FileColumn, type ServerTable, type DataAction, type Retain, type ErasureMode } from './account-data';
 export { exportFileName, safePathPart, CORE_ACCOUNT_FILES, type AccountFiles } from './account-files';
 export { writeAccountExport, exportFileNameFor, EXPORT_SCHEMA_VERSION, type ExportRequest, type ExportSummary } from './account-export';
 export { retentionVerdict, retentionMessage, type RetentionVerdict, type RetentionReason } from './account-retention';

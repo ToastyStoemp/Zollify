@@ -39,6 +39,25 @@ export type ErasureMode = 'delete' | 'wipe';
  */
 export type ExportRule = 'rows' | { omit: string } | { redact: string[]; reason: string };
 
+/**
+ * What a module writes into the export in place of rows it cannot hand over
+ * as they are: a table whose rows are one encrypted blob of settings and
+ * keys says `omit`, and gives a view that reads the blob and returns only
+ * what is safe. Written as `data/<as>.json`.
+ *
+ * A view must build its answer from an allow-list: whatever it does not name
+ * stays on the server. A view that throws (a blob that no longer decrypts)
+ * never fails the export - the manifest says it could not be read.
+ */
+export interface ExportView {
+  /** File name without extension, like a table name. */
+  as: string;
+  /** What the file holds, for the README and the manifest. */
+  holds: string;
+  /** The account's content, or null when it has none. */
+  read(db: Database.Database, accountId: string): unknown;
+}
+
 /** A column whose value is a document of its own (an invoice's bytes, an e-invoice's XML): written to the export as a file. */
 export interface FileColumn {
   column: string;
@@ -96,13 +115,15 @@ export interface AccountTable {
   export: ExportRule;
   /** Exports only the rows this SQL condition picks, where a table mixes records with what must stay (a cache holding sessions). */
   exportWhere?: { sql: string; reason: string };
+  /** A module-made, credential-free rendering of what the rows hold, exported beside (or instead of) them. */
+  exportView?: ExportView;
   /** Columns written to the export as files instead of inside the row. */
   files?: FileColumn[];
   books?: BooksRecords;
 }
 
 /** What a declaration may say beyond the essentials. */
-export type TableExtras = Pick<AccountTable, 'files' | 'books' | 'exportWhere'>;
+export type TableExtras = Pick<AccountTable, 'files' | 'books' | 'exportWhere' | 'exportView'>;
 
 /** A table that belongs to the server as a whole: no row of it is any one account's. */
 export interface ServerTable {
@@ -226,6 +247,7 @@ function exportProblem(t: AccountTable): string | null {
   if (t.books && (blank(t.books.reason) || blank(t.books.recordedAt))) return 'is marked as bookkeeping records without a reason and a date';
   // The merchant must be able to take along whatever the law makes them keep.
   if (t.books && (isOmitted(rule) || t.exportWhere)) return 'holds bookkeeping records and so cannot be left out of the export, in whole or in part';
+  if (t.exportView && (!/^[a-z][a-z0-9_]*$/.test(t.exportView.as) || blank(t.exportView.holds))) return 'has an export view without a plain file name and a word on what it holds';
   if (t.exportWhere && (blank(t.exportWhere.sql) || blank(t.exportWhere.reason))) return 'exports only some rows without a written reason';
   return null;
 }
@@ -254,6 +276,12 @@ export function checkAccountData(data: AccountData): void {
   for (const { table } of [...data.tables, ...data.serverTables]) {
     if (seen.has(table)) throw new Error(`Account data: ${table} is declared twice`);
     seen.add(table);
+  }
+  // A view's file sits beside the tables' files, so it shares their names.
+  for (const t of data.tables) {
+    if (!t.exportView) continue;
+    if (seen.has(t.exportView.as)) throw new Error(`Account data: the export view ${t.exportView.as} of ${t.table} has the name of a table or of another view`);
+    seen.add(t.exportView.as);
   }
 }
 

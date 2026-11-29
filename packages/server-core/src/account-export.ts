@@ -58,6 +58,15 @@ export interface ExportSummary {
   books: BooksFingerprints;
 }
 
+/** What became of a module's export view: written, nothing to write, or its content could not be read. */
+interface ViewResult {
+  table: string;
+  view: string;
+  holds: string;
+  file: string | null;
+  status: 'written' | 'nothing saved' | 'could not be read';
+}
+
 interface FileRef {
   file: string;
   bytes: number;
@@ -81,6 +90,7 @@ interface Run {
   zip: ZipStream;
   taken: Set<string>;
   tables: TableResult[];
+  views: ViewResult[];
   rowsIn: Record<string, number>;
   books: BooksFingerprints;
 }
@@ -196,6 +206,25 @@ async function exportTable(run: Run, t: AccountTable): Promise<void> {
   run.tables.push({ table: t.table, holds: t.holds, personal: t.personal, file: path, rows, redacted: redactedOf(t), ...(t.exportWhere ? { onlyRows: t.exportWhere.reason } : {}), books: !!t.books });
 }
 
+/**
+ * Writes a module's view of a table as `data/<as>.json`. A view that throws
+ * is noted and passed over: settings that cannot be read are no reason to
+ * keep the books from their owner.
+ */
+async function exportView(run: Run, t: AccountTable): Promise<void> {
+  const view = t.exportView!;
+  const result = (file: string | null, status: ViewResult['status']): void => void run.views.push({ table: t.table, view: view.as, holds: view.holds, file, status });
+  let content: unknown;
+  try {
+    content = view.read(run.req.db, run.req.accountId);
+  } catch {
+    return result(null, 'could not be read');
+  }
+  if (content === null || content === undefined) return result(null, 'nothing saved');
+  const entry = await run.zip.add(freePath(run, `data/${view.as}.json`), `${JSON.stringify(content, null, 1)}\n`);
+  result(entry.path, 'written');
+}
+
 // ── The synced log, replayed ────────────────────────────────────────────────
 
 /** The account's ops of some types, oldest first, read a page at a time. */
@@ -301,6 +330,7 @@ const omittedTables = (data: AccountData): { table: string; holds: string; reaso
 
 function readme(req: ExportRequest, accountName: string, at: Date): string {
   const books = req.data.tables.filter((t) => t.books);
+  const views = req.data.tables.flatMap((t) => (t.exportView ? [`  data/${`${t.exportView.as}.json`.padEnd(30)} ${t.exportView.holds}`] : []));
   const sheets = books.flatMap((t) => (t.books!.csv ? [`  books/${t.books!.csv.file.padEnd(26)} ${t.holds}`] : []));
   return [
     'ZOLLIFY - COMPLETE ACCOUNT EXPORT',
@@ -347,6 +377,7 @@ function readme(req: ExportRequest, accountName: string, at: Date): string {
     '{"file": "files/...", "bytes": ..., "sha256": "..."} and the document is at that path.',
     'data/ops.ndjson is the complete log every device synced, in order; data/state/ is that log replayed.',
     '',
+    ...(views.length ? ['SETTINGS IN READABLE FORM', 'Where the server keeps settings and keys in one encrypted record, the settings are written out', 'on their own, without any key (one JSON document each):', ...views, ''] : []),
     'WHAT IS NOT IN HERE, AND WHY',
     'Passwords, sign-in tokens, two-factor secrets and the keys of services you connected (card',
     'terminals, accounting, web shop) are never exported: they open accounts and are no part of your',
@@ -369,6 +400,7 @@ function manifest(run: Run, accountName: string, at: Date): string {
       appVersion: req.appVersion,
       account: { id: req.accountId, name: accountName },
       tables: run.tables,
+      views: run.views,
       omitted: omittedTables(req.data),
       omittedFiles: req.files.flatMap((f) => (f.export === 'files' ? [] : [{ what: f.what, reason: f.export.omit }])),
       books: run.books,
@@ -391,12 +423,14 @@ function accountNameOf(db: Database.Database, accountId: string): string {
  */
 export async function writeAccountExport(req: ExportRequest, out: Writable): Promise<ExportSummary> {
   const at = req.now ?? new Date();
-  const run: Run = { req, zip: new ZipStream(out), taken: new Set(), tables: [], rowsIn: {}, books: {} };
+  const run: Run = { req, zip: new ZipStream(out), taken: new Set(), tables: [], views: [], rowsIn: {}, books: {} };
   const accountName = accountNameOf(req.db, req.accountId);
 
   await run.zip.add(freePath(run, 'README.txt'), readme(req, accountName, at));
   for (const t of req.data.tables) {
-    if (isExported(t) && tableExists(req.db, t.table)) await exportTable(run, t);
+    if (!tableExists(req.db, t.table)) continue;
+    if (isExported(t)) await exportTable(run, t);
+    if (t.exportView) await exportView(run, t);
   }
   await exportState(run);
   await exportDiskFiles(run);

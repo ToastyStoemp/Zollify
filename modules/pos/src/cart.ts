@@ -38,6 +38,8 @@ export interface CartLine extends SaleLine {
    * typed: converting it to base and back loses cents (25 at 11.3 -> 24.97).
    */
   typed?: { unitPrice: number; currency: string };
+  /** Who the line is for, for the seller only (TillLine.person): shown in the cart, never part of the sale. */
+  person?: string;
 }
 
 interface CartState {
@@ -570,6 +572,7 @@ export function addModuleLine(line: Omit<TillLine, 'ref'> & { ref?: SaleLineRef 
     ...(typeof line.commissionPct === 'number' ? { commissionPct: line.commissionPct } : {}),
     ...(line.ref ? { ref: line.ref } : {}),
     ...(line.link ? { link: line.link } : {}),
+    ...(line.person ? { person: line.person } : {}),
   });
   return true;
 }
@@ -685,7 +688,7 @@ export async function checkout(saleId: string, pay: CheckoutPayment): Promise<Ch
       exchangeRate: cart.exchangeRate ?? undefined,
       ...(isConverting.value && marketRateNow() ? { marketRate: marketRateNow()! } : {}),
       // Each line carries the VAT rate actually applied (null when exempt or unknown).
-      lines: priced.map(({ lineId: _l, variantLabel: _vl, type: _t, fixed: _f, key: _k, typed: _ty, ...line }, i) => ({ ...line, taxRate: tax?.rates[i] ?? null })),
+      lines: priced.map(({ lineId: _l, variantLabel: _vl, type: _t, fixed: _f, key: _k, typed: _ty, person: _p, ...line }, i) => ({ ...line, taxRate: tax?.rates[i] ?? null })),
       ...(tax ? { tax } : {}),
       // Minted for every sale, whether or not a QR is shown: a receipt can
       // still be handed over later from the sale's receipt screen.

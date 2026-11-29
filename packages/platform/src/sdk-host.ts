@@ -36,6 +36,7 @@ import { clearTestData, startTestMode, stopTestMode, testState } from './core/te
 import { imageUrl, importProductImage } from './core/images';
 import { onPaymentMessage, realtimeConnected, sendDisplayCart, sendPaymentMessage } from './core/realtime';
 import { deviceId } from './core/device';
+import { forgetLineDetails, lineDetails, registerLineDescriber } from './core/line-details';
 import { fetchHistoricalRates, fetchLatestRate } from './core/exchange-rate';
 import { loadAfterSalePrefs, publicUrlFor, receiptUrlFor } from './core/after-sale';
 import { logDiagnostic, sendDiagnosticLog } from './core/diagnostics';
@@ -233,6 +234,8 @@ let tillReceiver: ((line: Omit<TillLine, 'ref'> & { ref?: SaleLineRef }) => bool
 let tillTotal: (() => { total: number; currency: string }) | null = null;
 /** Modules that can resolve a code the catalogue does not know. */
 let tillLines: TillLineAccess | null = null;
+// What modules said about customers on sale lines never outlives the sign-in it was asked under.
+onAccountChange(() => forgetLineDetails());
 const tillLookups = new Set<(code: string) => Promise<TillLookup | TillHandled | null>>();
 
 export function createModuleHost(moduleId: string, services: HostServices): ModuleHost {
@@ -435,6 +438,16 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
         };
         subscriptions.push(off);
         return off;
+      },
+      describeLines(handler) {
+        guard();
+        const off = registerLineDescriber(moduleId, handler);
+        subscriptions.push(off);
+        return off;
+      },
+      lineDetails(items) {
+        guard();
+        return lineDetails(items);
       },
       onLookup(handler) {
         guard();

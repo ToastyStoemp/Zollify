@@ -1,3 +1,4 @@
+import { describeSignupLines } from './line-people';
 import { defineComponent, h } from 'vue';
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { isStore } from '@zollify/shared';
@@ -112,6 +113,8 @@ export default defineModule({
     // Taking payment for a workshop place, right at the till.
     sdk.till.action({ id: 'workshops', label: 'Workshop', icon: 'calendar', tile: true, component: () => import('./views/TillWorkshops.vue') });
   sdk.till.action({ id: 'rent', label: 'Rent', icon: 'layers', tile: true, component: () => import('./views/TillRent.vue') });
+    // History shows who a workshop place was for while the booking exists; the sale never says.
+    sdk.till.describeLines?.(describeSignupLines);
     sdk.log.info('consignment module ready');
   },
 

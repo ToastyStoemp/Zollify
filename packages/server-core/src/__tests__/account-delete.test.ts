@@ -270,7 +270,7 @@ describe('wiping the account data', () => {
     expect((await wipe(b)).statusCode).toBe(200);
 
     const erasedByWipe = tables.filter((t) => t.onWipe === 'erase').map((t) => t.table);
-    expect(erasedByWipe.sort()).toEqual(['event_files', 'images', 'metrics', 'noter_ledger', 'noter_notes', 'ops']);
+    expect(erasedByWipe.sort()).toEqual(['event_files', 'images', 'metrics', 'noter_ledger', 'noter_notes', 'ops', 'redaction_jobs', 'redaction_sales', 'redactions']);
     const expected = Object.fromEntries(tables.map((t) => [t.table, t.onWipe === 'erase' ? 0 : before[t.table]]));
     // The wipe is itself an entry on the audit trail, which a wipe keeps.
     expect(rows()).toEqual({ ...expected, audit_log: before.audit_log! + 1 });

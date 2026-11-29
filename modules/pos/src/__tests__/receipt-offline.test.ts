@@ -118,3 +118,18 @@ describe('receipt on a second till that never reached the server', () => {
     expect(receipt.text).not.toContain(BRANDING.footer);
   });
 });
+
+describe('receipt for a sale whose line belongs to a module', () => {
+  it('does not wait longer than the shared parts for a module that does not answer', async () => {
+    serverAnswers();
+    // The module behind the line (a commission) is asked for its page, on a connection that never answers.
+    setSdk({ ...fakeSdk(), till: { lineDetails: () => new Promise(() => undefined) } } as unknown as Sdk);
+    const withRef: Transaction = { ...sale, items: [{ ...sale.items[0]!, ref: { moduleId: 'commissions', kind: 'commission', id: 'cm-1' } }] };
+    const start = Date.now();
+    let lines: Awaited<ReturnType<typeof printableReceipt>> | undefined;
+    void printableReceipt(withRef, 'Con').then((l) => (lines = l));
+    while (!lines && Date.now() - start < 2 * REQUEST_TIMEOUT_MS) await vi.advanceTimersByTimeAsync(100);
+    expect(lines).toBeDefined();
+    expect(Date.now() - start).toBeLessThanOrEqual(2500);
+  });
+});

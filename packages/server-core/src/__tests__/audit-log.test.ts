@@ -87,11 +87,11 @@ describe('what is recorded', () => {
     expect(await last('account.delete')).toMatchObject({ actorId: team.owner.id });
   });
 
-  it('the schema is at migration 27: exports (24), sessions and resets (25), the trail (26), sign-in confirmation (27)', async () => {
+  it('the schema is at migration 28: exports (24), sessions and resets (25), the trail (26), sign-in confirmation (27), sale redactions (28)', async () => {
     const db = team.app.zollify.db;
-    expect(db.pragma('user_version', { simple: true })).toBe(27);
+    expect(db.pragma('user_version', { simple: true })).toBe(28);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
-    for (const t of ['account_exports', 'password_resets', 'audit_log']) expect(tables, t).toContain(t);
+    for (const t of ['account_exports', 'password_resets', 'audit_log', 'redactions', 'redaction_sales', 'redaction_jobs']) expect(tables, t).toContain(t);
   });
 
   it('keeps where it came from as a network and a device summary, not a full address', async () => {

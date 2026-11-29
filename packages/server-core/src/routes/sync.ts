@@ -2,7 +2,8 @@ import { gzipSync } from 'node:zlib';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { PushRequestSchema, SYNC_PUSH_MAX_BYTES, isStaffOp, isTeamSetting, type PullResponse, type PushResponse, type ServerOp, type WireOp } from '@zollify/shared';
+import { PushRequestSchema, SERVER_ONLY_OP_TYPES, SYNC_PUSH_MAX_BYTES, isStaffOp, isTeamSetting, type PullResponse, type PushResponse, type ServerOp, type WireOp } from '@zollify/shared';
+import { REDACT_OP_TYPE, appendIncomingRedaction, redactIncomingSale } from '../redaction';
 import type { JwtClaims } from '../auth';
 import { bumpMetric, touchDevice } from '../db';
 import { parseDevice } from '../session-info';
@@ -134,8 +135,10 @@ export function registerSyncRoutes(
     // and team settings (see TEAM_SETTING_PREFIX). The catalogue, prices,
     // discounts, events and other settings are the owner's and admins'. Their
     // screens already hide those; this is the guarantee.
-    const refused: string[] = staff ? rawOps.filter((op) => !isStaffOp(op)).map((op) => op.opId) : [];
-    const ops = (staff ? rawOps.filter(isStaffOp) : rawOps).map((op) => stampSeller(db, op, claims, staff, deviceId));
+    // A redaction is the server's to write (redaction.ts): from a device it is refused, whoever is signed in.
+    const mayPush = (op: WireOp): boolean => !SERVER_ONLY_OP_TYPES.includes(op.type) && (!staff || isStaffOp(op));
+    const refused: string[] = rawOps.filter((op) => !mayPush(op)).map((op) => op.opId);
+    const ops = rawOps.filter(mayPush).map((op) => stampSeller(db, op, claims, staff, deviceId));
 
     let accepted = 0;
     let txCount = 0;
@@ -148,6 +151,8 @@ export function registerSyncRoutes(
           refused.push(op.opId);
           continue;
         }
+        // A sale naming someone erased since (the till was offline, or runs an older build) is stored without them.
+        const incoming = redactIncomingSale(db, claims.accountId, op.type, op.payload);
         const r = insertOp.run(
           claims.accountId,
           seq + 1,
@@ -155,13 +160,19 @@ export function registerSyncRoutes(
           op.deviceId,
           op.ts,
           op.type,
-          JSON.stringify(op.payload ?? null),
+          JSON.stringify(incoming.payload ?? null),
           Date.now(),
         );
         if (r.changes > 0) {
           seq++;
           accepted++;
-          fresh.push(op);
+          // Modules (webhooks, the bell) hear the sale as it was stored, not as it was sent.
+          fresh.push(incoming.redact ? { ...op, payload: incoming.payload } : op);
+          if (incoming.redact) {
+            // The sending device still holds the name: this op makes it rewrite its own copy.
+            appendIncomingRedaction(db, claims.accountId, incoming.redact);
+            seq++;
+          }
           if (op.type === 'tx.create') txCount++;
           if (op.type === 'tx.test.clear') {
             const at = (op.payload as { at?: unknown } | null)?.at;
@@ -249,6 +260,31 @@ export function registerSyncRoutes(
     const response: PullResponse = { ops, latestSeq, epoch, scannedTo, ...(skipDevice && reachedTail ? { caughtUp: true } : {}) };
     return sendJson(req.headers['accept-encoding'], reply, response);
   });
+
+  /**
+   * Every redaction made for the account so far. A device applies them from
+   * its pull like any op - but a build from before redactions skipped them and
+   * moved its cursor on. Once updated it asks here, one time, and catches up.
+   * A helper limited to some events gets only those events' redactions.
+   */
+  app.get('/api/sync/redactions', { preHandler: app.authenticate }, async (req, reply) => {
+    const claims = req.user as JwtClaims;
+    const allowed = restrictionFor(claims.sub);
+    const ops = redactionOps(db, claims.accountId).filter((op) => !allowed || opReadable(claims.accountId, allowed, op));
+    return sendJson(req.headers['accept-encoding'], reply, { ops });
+  });
+}
+
+/** Every redaction of the account, oldest first, as the ops a pull would have carried. */
+function redactionOps(db: Database.Database, accountId: string): ServerOp[] {
+  const rows = db.prepare('SELECT seq, opId, deviceId, ts, payload FROM ops WHERE accountId = ? AND type = ? ORDER BY seq').all(accountId, REDACT_OP_TYPE) as {
+    seq: number;
+    opId: string;
+    deviceId: string;
+    ts: number;
+    payload: string;
+  }[];
+  return rows.map((r) => ({ serverSeq: r.seq, opId: r.opId, deviceId: r.deviceId, ts: r.ts, type: REDACT_OP_TYPE, payload: JSON.parse(r.payload) }));
 }
 
 const emailOf = (db: Database.Database, userId: string): string | null =>

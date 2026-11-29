@@ -4,7 +4,9 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   COMMISSION_PUBLIC_PATH,
+  COMMISSION_REDACTED_LABEL,
   COMMISSION_REF_KIND,
+  commissionLineKey,
   COMMISSION_STATUS_LABEL,
   COMMISSION_TOKEN_RE,
   CommissionCreateSchema,
@@ -32,7 +34,7 @@ import {
   type PublicCommission,
   type Transaction,
 } from '@zollify/shared';
-import { erased, isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule, withoutCredentials, withUser, type RequestIdentity, audit } from '@zollify/server-core';
+import { erased, isEnabled, redactSaleLines, reduceTransactions, runLinkCleanup, type LinkCleanup, type ModuleContext, type PublicModuleContext, type RedactionTarget, type ServerModule, withoutCredentials, withUser, type RequestIdentity, audit } from '@zollify/server-core';
 import { renderCommission, renderNotFound } from './commissions-page';
 import { CUSTOMER_SIDE_ACCOUNT_TABLES, CUSTOMER_SIDE_SERVER_TABLES, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
 
@@ -105,6 +107,21 @@ export function migrate(db: Database.Database): void {
   `);
   migrateCustomers(db);
   migrateCustomerSide(db);
+}
+
+/**
+ * The tracking pages of the commissions a sale's lines pay for, for the
+ * customer's online receipt. Read from the commission itself each time: a
+ * sale never holds the page's token (it could not be taken back out), and an
+ * erased customer's commission points nowhere.
+ */
+export function commissionFollowLinks(db: Database.Database, accountId: string, items: Pick<Transaction['items'][number], 'ref'>[]): { label: string; path: string }[] {
+  const ids = [...new Set(items.flatMap((i) => (i?.ref?.moduleId === MODULE_ID && i.ref.kind === COMMISSION_REF_KIND ? [i.ref.id] : [])))];
+  return ids.flatMap((id) => {
+    const row = rowOf(db, accountId, id);
+    if (!row?.token || parse(row).customerErasedAt) return [];
+    return [{ label: 'Follow your commission', path: `${COMMISSION_PUBLIC_PATH}${row.token}` }];
+  });
 }
 
 // ── Storage ─────────────────────────────────────────────────────────────────
@@ -263,12 +280,55 @@ export function migrateCustomers(db: Database.Database, now = Date.now()): numbe
   return made;
 }
 
-/** Erases a customer and clears the personal free text on every commission of theirs. Returns the commissions touched. */
-function eraseCustomer(db: Database.Database, accountId: string, customerId: string, now: number): number {
+/**
+ * The one-off clean-up of tracking links in sales already recorded.
+ *
+ * Tills used to put a commission's tracking page on its payment line, and
+ * that page's address is the token that opens it. Sales made since refer to
+ * the commission by id; this takes the link off the older ones, for every
+ * account, customer erased or not. Only the link: the line's label is left
+ * as it was written. A label is the kind of payment and the commission's
+ * title, which the shop typed and the commission itself still shows - it is
+ * not the secret, and where it happens to name the customer it goes when the
+ * customer is erased (eraseCustomer), which knows the name to look for. This
+ * job knows no names and does not guess.
+ */
+export const TRACKING_LINK_CLEANUP: LinkCleanup = {
+  name: 'commission-tracking-links-v1',
+  moduleId: MODULE_ID,
+  kind: COMMISSION_REF_KIND,
+  pidPrefix: `module:${commissionLineKey('')}`,
+  what: 'commission tracking link',
+};
+
+/** How commissionLineName starts: a payment line already written without a link or a name is left as it is. */
+const PAYMENT_NEUTRAL_PREFIX = 'Commission ';
+
+/**
+ * The payment lines of a commission on past sales, for the redaction: found
+ * by the line's ref, or by its product id on sales older than refs. Their
+ * link - the tracking page's token - always goes; the label too when it is in
+ * the old form or holds the customer's name.
+ */
+function paymentLinesOf(commissionId: string, personal: string[]): RedactionTarget {
+  return { moduleId: MODULE_ID, kind: COMMISSION_REF_KIND, refId: commissionId, pid: `module:${commissionLineKey(commissionId)}`, label: COMMISSION_REDACTED_LABEL, keepPrefix: PAYMENT_NEUTRAL_PREFIX, personal };
+}
+
+/**
+ * Erases a customer and clears the personal free text on every commission of
+ * theirs - and, in the same transaction, takes the tracking link (and any
+ * name) off the sale lines that paid for them; the sales themselves stay as
+ * the books need them (server-core redaction.ts). Returns the commissions
+ * touched. `by` is the admin who asked; null when the retention rule did.
+ */
+function eraseCustomer(db: Database.Database, accountId: string, customerId: string, now: number, by: string | null = null): number {
   let touched = 0;
   db.transaction(() => {
-    for (const { c } of commissionsOf(db, accountId)) {
-      if (c.customerId !== customerId) continue;
+    const customer = customerRow(db, accountId, customerId);
+    const personal = customer ? [customer.name, customer.email] : [];
+    const theirs = commissionsOf(db, accountId).filter(({ c }) => c.customerId === customerId);
+    redactSaleLines(db, { accountId, what: 'commission customer', by, targets: theirs.map(({ c }) => paymentLinesOf(c.id, personal)) }, now);
+    for (const { c } of theirs) {
       save(db, accountId, eraseCommission(c, now));
       eraseCustomerFiles(db, accountId, c.id);
       touched++;
@@ -605,7 +665,16 @@ export const commissionsServerModule: ServerModule = {
     app.addHook('onReady', async () => sweep());
     const timer = setInterval(sweep, SWEEP_MS);
     timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    // In steps, in the background: a large log must not hold the server's start. Carries on after a restart.
+    let closing = false;
+    // A failure must be seen: the job stops where it failed and tries again at the next start, and a
+    // step that fails every time would otherwise leave links in place with nobody the wiser.
+    const cleanupFailed = (err: unknown): void => app.log.error({ err }, 'Commission tracking-link clean-up stopped; it carries on at the next start');
+    app.addHook('onReady', async () => void runLinkCleanup(db, TRACKING_LINK_CLEANUP, { stop: () => closing }).catch(cleanupFailed));
+    app.addHook('onClose', async () => {
+      closing = true;
+      clearInterval(timer);
+    });
 
     app.get<{ Querystring: { test?: string } }>('/commissions', async (req) => {
       const who = ctx.identity(req);
@@ -819,7 +888,7 @@ export const commissionsServerModule: ServerModule = {
       let erased = 0;
       for (const s of erasureStates(db, who.accountId, now, readSettings(db, who.accountId).keepCustomerDays)) {
         if (s.decision.needed) continue;
-        eraseCustomer(db, who.accountId, s.customer.id, now);
+        eraseCustomer(db, who.accountId, s.customer.id, now, who.userId);
         erased++;
       }
       if (erased) audit(db, req, 'commission.customer_erased', { detail: `${erased} closed customers` });
@@ -834,7 +903,7 @@ export const commissionsServerModule: ServerModule = {
       const state = erasureStates(db, who.accountId, Date.now(), days).find((s) => s.customer.id === req.params.id);
       if (!state) return reply.code(404).send({ error: 'not_found' });
       if (state.decision.needed) return reply.code(409).send(bad('This customer still has an open commission. Collect or cancel it first.'));
-      const commissions = eraseCustomer(db, who.accountId, state.customer.id, Date.now());
+      const commissions = eraseCustomer(db, who.accountId, state.customer.id, Date.now(), who.userId);
       audit(db, req, 'commission.customer_erased', { target: state.customer.id });
       return { ok: true, commissions };
     });

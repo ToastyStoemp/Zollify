@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { REDACTION_MIGRATION } from './redaction';
 
 /**
  * SQLite via better-sqlite3 - synchronous, transactional, zero infra.
@@ -409,6 +410,9 @@ const MIGRATIONS: string[] = [
   ALTER TABLE google_links ADD COLUMN confirmHash TEXT;
   ALTER TABLE device_links ADD COLUMN confirmHash TEXT;
   `,
+  // v28 - erased customers taken out of recorded sales: which records, and which sales
+  // were rewritten for them (see redaction.ts). Never the text that was taken out.
+  REDACTION_MIGRATION,
 ];
 
 export function openDb(dataDir: string): Database.Database {

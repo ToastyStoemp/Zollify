@@ -51,12 +51,25 @@ export { accountFootprint, allTables, columnsOf, dataFiles, misfiledServerTables
 export { audit, listAudit, pruneAudit, summariseIp, AUDIT_ACTIONS, AUDIT_RETENTION_MS, type AuditAction, type AuditEntry, type AuditRow } from './audit-log';
 export { registerModuleRoutes } from './routes/modules';
 export { appendOps, type ServerOpInput } from './routes/sync';
+export {
+  redactSaleLines,
+  redactionLog,
+  runLinkCleanup,
+  linkCleanupStep,
+  ANY_RECORD,
+  LINK_CLEANUP_SPAN,
+  REDACT_OP_TYPE,
+  type LinkCleanup,
+  type RedactionInput,
+  type RedactionResult,
+  type RedactionTarget,
+} from './redaction';
 export { createMailer, isPlainEmail, type Mailer, type MailMessage } from './mailer';
 export { createNotifier, type Notify, type NotificationInput } from './notifications';
 export { createProblems, sanitizeText, reasonOf, decideReport, type Problems, type Problem, type ProblemInput, type ModuleProblems, type Severity } from './problems';
 export { checkDeployStatus, parseDeployStatus, type DeployStatus } from './deploy-status';
 export { reportProblem, resolveProblem } from './modules/mount';
-export { createWebhooks, webhookTargetProblem, type Webhooks, type ReportContributor } from './webhooks';
+export { createWebhooks, saleMessage, webhookTargetProblem, type Webhooks, type ReportContributor } from './webhooks';
 export { registerRefreshCookie, REFRESH_COOKIE, type RefreshCookieOptions } from './refresh-cookie';
 export { loadDotEnv } from './env';
 export { issueChallenge, verifyChallenge, type ChallengePurpose } from './captcha';

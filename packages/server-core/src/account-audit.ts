@@ -81,9 +81,22 @@ function allowedValues(db: Database.Database, table: string): Record<string, str
   return allowed;
 }
 
-function seedValue(column: Column, who: SeedIdentity, table: string, allowed: Record<string, string>): unknown {
+/** A table's foreign keys, by column: the table and column each one points at. */
+function foreignKeys(db: Database.Database, table: string): Record<string, { table: string; to: string }> {
+  const rows = db.prepare(`PRAGMA foreign_key_list(${table})`).all() as { table: string; from: string; to: string | null }[];
+  return Object.fromEntries(rows.map((r) => [r.from, { table: r.table, to: r.to ?? 'rowid' }]));
+}
+
+/** The key of the row last seeded in a table, for a column that must point at it. */
+const lastKeyOf = (db: Database.Database, fk: { table: string; to: string }): unknown =>
+  (db.prepare(`SELECT "${fk.to}" AS k FROM ${fk.table} ORDER BY rowid DESC LIMIT 1`).get() as { k: unknown } | undefined)?.k;
+
+function seedValue(db: Database.Database, column: Column, who: SeedIdentity, table: string, allowed: Record<string, string>): unknown {
   if (column.name === 'accountId') return who.accountId;
   if (USER_COLUMNS.has(column.name)) return who.userId;
+  // Any other column that points at a row (redaction_sales.redactionId, say) points at the one seeded there.
+  const fk = foreignKeys(db, table)[column.name];
+  if (fk && fk.table !== 'accounts' && fk.table !== 'users') return lastKeyOf(db, fk);
   if (column.name === 'email') return who.email;
   if (column.name in allowed) return allowed[column.name];
   if (JSON_COLUMNS.has(column.name)) return JSON.stringify({ seed: table });
@@ -104,7 +117,7 @@ function seedTable(db: Database.Database, table: string, columns: Column[], who:
   const names = columns.map((c) => `"${c.name}"`).join(', ');
   const marks = columns.map(() => '?').join(', ');
   try {
-    db.prepare(`INSERT INTO ${table} (${names}) VALUES (${marks})`).run(...columns.map((c) => seedValue(c, who, table, allowed)));
+    db.prepare(`INSERT INTO ${table} (${names}) VALUES (${marks})`).run(...columns.map((c) => seedValue(db, c, who, table, allowed)));
   } catch (err) {
     const hasRow = rowsMentioning(db, table, [who.accountId, who.userId, who.email]) > 0;
     if (!hasRow) throw new Error(`Could not seed a row in ${table}: ${(err as Error).message}`);
@@ -120,11 +133,14 @@ function seedTable(db: Database.Database, table: string, columns: Column[], who:
  */
 export function seedEveryAccountTable(db: Database.Database, who: SeedIdentity): string[] {
   const seeded: string[] = [];
-  for (const table of allTables(db)) {
-    const columns = columnsOf(db, table);
-    if (table === 'accounts' || !refersToAccount(columns)) continue;
-    seedTable(db, table, columns, who);
-    seeded.push(table);
+  const todo = allTables(db).filter((table) => table !== 'accounts' && refersToAccount(columnsOf(db, table)));
+  // A table whose rows point at another seeded table's rows comes after it.
+  const parentsOf = (table: string): string[] => Object.values(foreignKeys(db, table)).map((fk) => fk.table).filter((t) => t !== table && todo.includes(t));
+  while (todo.length) {
+    const next = todo.find((table) => parentsOf(table).every((p) => seeded.includes(p))) ?? todo[0]!;
+    todo.splice(todo.indexOf(next), 1);
+    seedTable(db, next, columnsOf(db, next), who);
+    seeded.push(next);
   }
   return seeded;
 }

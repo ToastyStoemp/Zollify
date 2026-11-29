@@ -4,7 +4,7 @@ import * as shared from '@zollify/shared';
 import { countryCodeOf, fmtPrice, printableLink, receiptDateTime, receiptFooterLinks, vatIdLabel } from '@zollify/shared';
 import { CarbonPayment, ThermalPrinter, hasNativePlugin } from './native/plugins';
 import { rasterizeReceipt } from './lib/receipt-raster';
-import { lineLinkQrs, receiptQrPng, saleLineLinks } from './lib/after-sale';
+import { lineLinkQrs, liveSaleLineLinks, receiptQrPng, saleLineLinks } from './lib/after-sale';
 import { accountBranding, accountLogo, receiptSocials } from './lib/branding';
 import { sdk } from './runtime';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL } from './lib/given-away';
@@ -401,7 +401,7 @@ export async function printableReceipt(tx: Transaction, eventName: string, event
     (config.logoB64 ? Promise.resolve(config.logoB64) : sharedPrintLogo()).then((b) => (b ? sizePrintLogo(b, size) : b)),
     config.footerText ? Promise.resolve(null) : accountBranding(PRINT_WAIT_MS),
     printedLinkLines(),
-    lineLinkQrs(saleLineLinks(tx)),
+    printedLineLinks(tx).then(lineLinkQrs),
   ]);
   return buildReceiptLines(
     tx,
@@ -438,6 +438,23 @@ function pngBlob(b64: string): Blob {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Blob([bytes], { type: 'image/png' });
+}
+
+/**
+ * The pages the sale's lines point to, as their modules name them now - or,
+ * when a module has not answered within PRINT_WAIT_MS (no connection), the
+ * links the sale itself holds. A print never waits on the network for them.
+ */
+async function printedLineLinks(tx: Transaction): Promise<{ label: string; url: string }[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stored = new Promise<{ label: string; url: string }[]>((done) => {
+    timer = setTimeout(() => done(saleLineLinks(tx)), PRINT_WAIT_MS);
+  });
+  try {
+    return await Promise.race([liveSaleLineLinks(tx).catch(() => saleLineLinks(tx)), stored]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The account's logo as last flattened for the printer, with the logo it was made from. */

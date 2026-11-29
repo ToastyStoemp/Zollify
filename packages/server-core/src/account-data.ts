@@ -212,6 +212,17 @@ export const CORE_ACCOUNT_TABLES: AccountTable[] = [
     'instr(payload, @userId) > 0 OR instr(payload, @email) > 0',
   ),
   erased('images', 'Index of full-size product images on disk (written by older versions)', 'none', 'rows'),
+  // Erased customers taken out of recorded sales (redaction.ts): which module record, which sales, and who asked -
+  // never the text that was taken out. They go with the sales they describe; a wipe erases those sales too.
+  // The sales rewritten for a redaction go before the redaction they point at.
+  erased('redaction_sales', 'Which recorded sales an erasure rewrote, and how many lines', 'none', 'rows'),
+  withUser(
+    erased('redactions', 'Which module records (an erased loyalty member, a commission customer) were taken out of recorded sales, and when', 'staff (the user id of who asked)', 'rows'),
+    { update: 'byUserId = NULL' },
+    'byUserId = @userId',
+  ),
+  // Progress of a one-off clean-up over the account's stored sales (runLinkCleanup): a cursor, no record.
+  erased('redaction_jobs', "How far a server clean-up over the account's recorded sales has got", 'none', { omit: 'Progress of a server maintenance job: a cursor into the op log, not a record of the booth' }),
   erased('event_files', 'Index of files attached to events (tickets, floor plans)', 'merchant', 'rows'),
   erased('metrics', 'Daily usage counters (logins, pushes, sales count)', 'none', 'rows'),
   accountOnly('logs', 'Index of diagnostic logs a device uploaded', 'staff (device names)', 'rows'),

@@ -147,6 +147,21 @@ export function promoteFromWaitlist(
 
 /** What a till sale line for a sign-up refers to (TxItem.ref.kind). */
 export const SIGNUP_REF_KIND = 'workshop-signup';
+/** The cart key of a sign-up's line; the sale line's product id is `module:` plus this. */
+export const signupLineKey = (signupId: string): string => `signup:${signupId}`;
+/** A place's sale line. Never the participant's name - the line's `ref` says whose it is while they are on file. */
+export const workshopPlaceLineName = (workshopTitle: string): string => `Workshop place - ${workshopTitle.trim() || 'workshop'}`;
+/**
+ * How long a booking (name, email, note) is kept after the day of its
+ * workshop, before the server erases it by itself. A year: a shop that holds
+ * a workshop every year invites last year's participants to the next one,
+ * and a refund or a complaint is long settled by then. Far shorter than "for
+ * ever", which is what it used to be. The sale that paid for the place stays,
+ * without the name.
+ */
+export const WORKSHOP_SIGNUP_KEEP_DAYS = 365;
+/** What such a line reads once the booking was erased, and the workshop with it may be gone. */
+export const WORKSHOP_PLACE_REDACTED_LABEL = 'Workshop place';
 
 /** The split a workshop place sold at the till carries: who shares it, and what the store keeps. */
 export function workshopLineSplit(w: Pick<Workshop, 'hostConsignorId' | 'hostSharePct'>): { consignorId?: string; commissionPct?: number } {

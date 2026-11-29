@@ -27,6 +27,7 @@ import { loadSellLockSettings } from './sell-lock';
 import { base64ToBlob } from './images';
 import { logDiagnostic } from './diagnostics';
 import { isSyncedSettingKey } from './synced-settings';
+import { applyRedaction, catchUpRedactions } from './redactions';
 
 /**
  * Offline-first sync.
@@ -146,7 +147,8 @@ async function applyOps(ops: ServerOp[]): Promise<number> {
 
   await db.transaction(
     'rw',
-    [db.products, db.events, db.eventStock, db.transactions, db.discounts, db.inventory, db.images, db.settings],
+    // db.ops only for tx.redact, which also rewrites the sale's own unsent copy in the outbox.
+    [db.products, db.events, db.eventStock, db.transactions, db.discounts, db.inventory, db.images, db.settings, db.ops],
     async () => {
     for (const op of ops) {
       try {
@@ -221,6 +223,10 @@ async function applyOne(db: ReturnType<typeof openCoreDb>, op: ServerOp): Promis
       }
       return 0;
     }
+    // An erased customer's label taken off a sale's lines (redactions.ts). Server-written; a build
+    // from before it falls to `default` below and skips it, and catches up once it is updated.
+    case 'tx.redact':
+      return applyRedaction(db, op.payload);
     // Test mode (test-mode.ts): kept like any sale, but apart from the real ones.
     case 'tx.test.create': {
       const incoming = op.payload as Transaction;
@@ -475,8 +481,15 @@ async function drain(first: PullResponse, since: number, query: string): Promise
   return { applied, cursor };
 }
 
+/** Redactions this device skipped on an older build (redactions.ts). Never fails a sync: it is asked again next time. */
+async function redactionsMissed(firstSync: boolean): Promise<number> {
+  const fetchAll = () => deviceFetch('/sync/redactions', { timeoutMs: PULL_TIMEOUT_MS }) as Promise<{ ops?: ServerOp[] }>;
+  return catchUpRedactions(openCoreDb(requireAccountId()), firstSync, fetchAll).catch(() => 0);
+}
+
 async function pull(): Promise<number> {
   const { since, epoch } = await readCursor();
+  const caughtUp = await redactionsMissed(since === 0);
   // Past the first pull, skip this device's own ops: it made them and has
   // them already. A first pull (since 0) takes everything - a reinstall may
   // be getting back what it sent from this very device id.
@@ -513,7 +526,7 @@ async function pull(): Promise<number> {
 
   const result = await drain(res, since, query);
   await writeCursor(result.cursor, serverEpoch);
-  return result.applied;
+  return result.applied + caughtUp;
 }
 
 /** Failed syncs in a row - logged when it starts failing and when it works again, not on every retry. */

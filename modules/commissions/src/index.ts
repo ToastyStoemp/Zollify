@@ -1,5 +1,6 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
+import { describeCommissionLines } from './line-links';
 
 /**
  * Commissions - custom work for a customer, from request to pickup.
@@ -28,6 +29,8 @@ export default defineModule({
     // Taking a deposit or the final balance, right at the till. A tile beside the
     // products, so it is there with an empty cart - on a phone the cart (and the
     // buttons under it) only opens once something is in it.
+    // The receipt's link to the tracking page is read live - the sale holds no token.
+    sdk.till.describeLines?.(describeCommissionLines);
     sdk.till.action({ id: 'commission', label: 'Commission', icon: 'sparkles', tile: true, component: () => import('./views/TillCommission.vue') });
     sdk.log.info('commissions module ready');
   },

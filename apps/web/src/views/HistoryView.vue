@@ -11,6 +11,8 @@ import {
   currentAccount,
   fetchHistoricalRates,
   getSalesEvent,
+  lineDetailOf,
+  refreshLineDetails,
   recentTransactions,
   revertTransaction,
   testEvent,
@@ -145,6 +147,14 @@ const visible = computed(() => {
       (!q || matchesSearch(tx, q)),
   );
 });
+
+/**
+ * Who a module's line was for (a loyalty member, a workshop participant) is
+ * not in the sale - a sale is never erased. The module is asked, for the
+ * newest sales on screen, and says nothing for someone it has erased.
+ */
+const PEOPLE_FOR_NEWEST = 200;
+watch(visible, (txs) => void refreshLineDetails(txs.slice(0, PEOPLE_FOR_NEWEST).flatMap((tx) => tx.items)), { immediate: true });
 
 // ── Stats ───────────────────────────────────────────────────────────────────
 const stats = computed(() => {
@@ -571,7 +581,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
           <button v-if="canRevert && !tx.revertedAt" type="button" class="quiet danger" @click="revertId = tx.id">Revert</button>
         </div>
         <ul class="lines">
-          <li v-for="(item, i) in tx.items" :key="i"><span>{{ item.qty }}× {{ item.title }}<template v-if="item.variantLabel"> · {{ item.variantLabel }}</template></span><span>{{ money(itemAmountOf(item, tx), currencyOf(tx)) }}</span></li>
+          <li v-for="(item, i) in tx.items" :key="i"><span>{{ item.qty }}× {{ item.title }}<template v-if="item.variantLabel"> · {{ item.variantLabel }}</template><template v-if="lineDetailOf(item)?.person"> · {{ lineDetailOf(item)!.person }}</template></span><span>{{ money(itemAmountOf(item, tx), currencyOf(tx)) }}</span></li>
           <li v-for="(d, i) in tx.discounts" :key="'d' + i" class="good"><span>{{ d.name }}</span><span>− {{ money(discountAmountOf(d, tx), currencyOf(tx)) }}</span></li>
         </ul>
       </li>

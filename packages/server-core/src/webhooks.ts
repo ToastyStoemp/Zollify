@@ -479,7 +479,8 @@ export function createWebhooks(
   };
 }
 
-function saleMessage(tx: Transaction, where: string | null): WebhookMessage {
+/** What a sale reads as on a webhook and under the bell: its lines as the stored sale has them. */
+export function saleMessage(tx: Transaction, where: string | null): WebhookMessage {
   const currency = tx.currency;
   const lines = tx.items.map((i) => `${i.qty} × ${i.title}${i.variantLabel ? ` (${i.variantLabel})` : ''} - ${fmtPrice(i.lineTotal, currency)}`);
   const how = tx.payments?.length ? [...new Set(tx.payments.map((p) => p.kind))].join(' + ') : tx.method;

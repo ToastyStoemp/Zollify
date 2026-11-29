@@ -46,6 +46,14 @@ export function openModuleDb(
   return db;
 }
 
+/** The table of a module's device-local key/value config (`sdk.config`), in its own `<moduleId>-config` database. */
+export const MODULE_CONFIG_TABLE = 'config';
+
+/** A module's `sdk.config` store. */
+export function openModuleConfigDb(accountId: string, moduleId: string): Dexie {
+  return openModuleDb(accountId, `${moduleId}-config`, { [MODULE_CONFIG_TABLE]: 'key' });
+}
+
 /** Closes a module's database without deleting it - used when unloading a module. */
 export function closeModuleDb(accountId: string, moduleId: string): void {
   const name = moduleDbName(accountId, moduleId);

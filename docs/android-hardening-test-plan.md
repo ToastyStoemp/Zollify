@@ -94,6 +94,15 @@ The app writes its own backup zip into a folder the owner picks (Settings -> Bac
 43. Sign out (no unsynced changes) and sign out with unsynced changes kept: in both cases Android Settings -> Apps -> Zollify no longer holds the folder grant (`adb shell dumpsys activity permissions | grep -A2 zollify` / the picker shows it as not granted), Settings shows no folder after signing in again, and every backup file is still in the folder.
 44. Browser build: Settings shows that automatic folder backups need the Android app; the manual export works; after 3 days with changes and no export, Home shows the reminder.
 
+## Module data in backups
+
+Modules add their own data to every backup (`Sdk.backup`, `packages/platform/src/core/module-backup.ts`); in the zip it sits under `modules/<module>/`.
+
+45. With no connection, add two quick expenses, one with a receipt photo, and sell a workshop place with a name at a store's till. Export a backup (and let an automatic one run): the zip holds `modules/tax/files/<id>-<name>.jpg` as a file of its own and `modules/consignment/placeDetails.0.json`; `zollify-backup.json` lists both under `modules`. Nowhere in the zip: the SumUp key, the Bluetooth printer's address, the backup folder or its key.
+46. On a second phone signed in to the same account (or after signing out and in again), restore that backup: the preview lists each module's part; afterwards the two expenses show under Add an expense as waiting with "Restored from a backup", and are only sent after tapping Send; the receipt opens in the ledger once sent. The receipt settings, label size and declarant are back; a value already set on the new phone stays.
+47. Restore the same backup into a different account: core's data comes in as before, the expenses and workshop names do not, and the result says so.
+48. During an automatic backup of a phone with large receipts waiting, put an item in the cart: the backup stops within a second, as with photos.
+
 ## On this phone only (local mode)
 
 "Use on this phone only" on the sign-in screen runs a shop with no account and no server (`packages/platform/src/local-mode.ts`, `apps/web/src/lib/local-gating.ts`). Native part: `DeviceLockPlugin.kt` (the phone's screen lock for the app lock). Numbered L1... so the list above can grow without clashing. Watch the network with a proxy (mitmproxy / Charles with the debug build's user CA) or `adb shell dumpsys netstats detail` before and after.

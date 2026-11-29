@@ -188,13 +188,15 @@ interface Row {
   waiting: boolean;
   problem: string | null;
   mine: boolean;
+  /** Came back from a backup: waits for someone to send it. */
+  held: boolean;
 }
 const me = computed(() => sdk().account()?.userId ?? null);
 const rows = computed<Row[]>(() => {
-  const queued: Row[] = [...waiting.value].reverse().map((q) => ({ id: q.id, vendor: q.body.vendor, category: q.body.category, amount: q.body.amount, currency: q.body.currency, waiting: true, problem: q.problem, mine: q.createdBy === me.value }));
+  const queued: Row[] = [...waiting.value].reverse().map((q) => ({ id: q.id, vendor: q.body.vendor, category: q.body.category, amount: q.body.amount, currency: q.body.currency, waiting: true, problem: q.problem, mine: q.createdBy === me.value, held: !!q.held }));
   const ids = new Set(queued.map((r) => r.id));
   const sent = [...sentHere.value, ...added.value].filter((e, i, all) => !ids.has(e.id) && all.findIndex((x) => x.id === e.id) === i);
-  return [...queued, ...sent.map((e) => ({ id: e.id, vendor: e.vendor, category: e.category, amount: e.amount, currency: e.currency, waiting: false, problem: null, mine: true }))];
+  return [...queued, ...sent.map((e) => ({ id: e.id, vendor: e.vendor, category: e.category, amount: e.amount, currency: e.currency, waiting: false, problem: null, mine: true, held: false }))];
 });
 const removing = ref<string | null>(null);
 /** Takes a waiting expense back before it is sent; one that got there first is in the ledger, for an admin. */
@@ -204,6 +206,16 @@ async function removeWaiting(r: Row): Promise<void> {
   try {
     const outcome = await expenseQueue().remove(r.id);
     if (outcome === 'sent') sdk().ui.toast(isAdmin ? 'It reached the server just now - delete it in the event\'s profit.' : 'It reached the server just now - ask an admin to delete it.', { kind: 'warning' });
+  } finally {
+    removing.value = null;
+  }
+}
+
+/** An expense restored from a backup, checked by the person: it goes now. */
+async function sendHeld(r: Row): Promise<void> {
+  removing.value = r.id;
+  try {
+    await expenseQueue().release(r.id);
   } finally {
     removing.value = null;
   }
@@ -294,7 +306,10 @@ function done(): void {
           </span>
           <span class="muted">{{ labelOf(e.category) }}</span>
           <strong>{{ fmtPrice(e.amount, e.currency) }}</strong>
-          <button v-if="e.waiting && (e.mine || isAdmin)" type="button" class="quiet remove" :disabled="removing === e.id" :aria-label="`Remove ${e.vendor || labelOf(e.category)}`" @click="removeWaiting(e)">Remove</button>
+          <span class="row-actions">
+            <button v-if="e.held && e.mine" type="button" class="quiet remove" :disabled="removing === e.id" :aria-label="`Send ${e.vendor || labelOf(e.category)}`" @click="sendHeld(e)">Send</button>
+            <button v-if="e.waiting && (e.mine || isAdmin)" type="button" class="quiet remove" :disabled="removing === e.id" :aria-label="`Remove ${e.vendor || labelOf(e.category)}`" @click="removeWaiting(e)">Remove</button>
+          </span>
           <small v-if="e.waiting && e.problem" class="why">{{ e.problem }}</small>
         </li>
       </ul>
@@ -332,6 +347,7 @@ header h1 { margin: 0; font-size: 1.3rem; }
 .added .what { display: flex; flex-direction: column; min-width: 0; }
 .added .mark { display: inline-flex; align-items: center; gap: .25rem; width: fit-content; padding: .05rem .45rem; border-radius: 999px; font-size: .72rem; font-weight: 600; background: color-mix(in srgb, var(--zfy-warning, #c08a2e) 16%, transparent); color: var(--zfy-warning-ink, #8a5a1e); }
 .added .why { grid-column: 1 / -1; margin-top: -.3rem; font-size: .74rem; color: var(--zfy-muted, #5a6472); }
+.row-actions { display: flex; gap: .25rem; }
 .added .remove { min-height: 2.2rem; padding: 0 .6rem; font-size: .8rem; }
 .muted { color: var(--zfy-muted, #5a6472); font-size: .78rem; }
 .ledger { font-size: .85rem; }

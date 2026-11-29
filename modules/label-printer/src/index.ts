@@ -3,6 +3,13 @@ import { clearSdk, setSdk } from './runtime';
 import { pendingJobs, queueJob } from './jobs';
 
 /**
+ * The settings a backup carries: the label size and how it prints. Not
+ * `printerDeviceId`, the Bluetooth printer this phone paired with, which a
+ * new phone finds and pairs itself.
+ */
+export const BACKUP_CONFIG_KEYS: readonly string[] = ['labelSize', 'speed', 'density', 'printMode', 'titleScale', 'showSkuText', 'showArtist'];
+
+/**
  * Label Printer - SKU-barcode + product-name labels, printed to a Phomemo
  * M110 over Bluetooth (the Android app's own BLE plugin, or Web Bluetooth on
  * Chrome/Edge as a site - not Safari/iOS). The protocol itself is
@@ -25,6 +32,8 @@ export default defineModule({
     sdk.nav.add({ routeName: 'index', group: 'stock', label: 'Print labels', icon: 'tag', order: 150 });
     // Labels asked for elsewhere - a staff badge from Settings.
     sdk.events.on('label:print', queueJob);
+    // Its settings go into every backup, by name (BACKUP_CONFIG_KEYS).
+    sdk.backup?.({ label: 'label size and print settings', config: BACKUP_CONFIG_KEYS });
     sdk.log.info('label-printer module ready');
   },
 

@@ -75,6 +75,8 @@ export default defineModule({
     sdk.events.on('sale', (sale) => void placesSold(sale).catch(() => undefined));
     // Signing out takes this device's data away: names not handed over yet go first, or the person is told.
     sdk.beforeSignOut?.(signOutWarning);
+    // ...and they go into every backup until then (backup.ts, loaded only when one is made or restored).
+    sdk.backup?.({ label: 'names for workshop places not yet sent', load: () => import('./backup').then((m) => m.default) });
     // Artists' setup times on the home calendar, beside the sales events.
     sdk.calendar.source(async ({ from, to }) => {
       if (sdk.account()?.role === 'member') return [];

@@ -119,6 +119,32 @@ describe('one automatic backup', () => {
     expect(own()).toEqual([]);
   });
 
+  it("a sale in the middle of a module's part stops the backup there, and leaves nothing", async () => {
+    const { registerBackupPart, resetBackupParts } = await import('../core/backup-parts');
+    const controller = new AbortController();
+    registerBackupPart('costs', {
+      label: 'cost batches',
+      load: async () => ({
+        version: 1,
+        async export(out) {
+          await out.rows('batches', [{ id: 'b1' }]);
+          controller.abort(); // someone started selling
+          await out.rows('batches', [{ id: 'b2' }]);
+        },
+        restore: async () => ({ restored: 0 }),
+      }),
+    });
+    try {
+      await pickFolder();
+      const outcome = await runner.runBackup('day-end', { folder: pluginFolder(fake.plugin), conditions: quiet, signal: controller.signal });
+      expect(outcome).toEqual({ kind: 'cancelled' });
+      expect(own()).toEqual([]);
+      expect(fake.log.some((l) => l.startsWith('begin:'))).toBe(false);
+    } finally {
+      resetBackupParts();
+    }
+  });
+
   it('waits for a quiet till, and skips on battery saver', async () => {
     await pickFolder();
     expect(await run('day-end', { conditions: { busy: () => 'cart', battery: async () => null } })).toEqual({ kind: 'skipped', why: 'cart' });
@@ -192,6 +218,36 @@ describe('with a password', () => {
       expect((await runner.loadFolderBackup(name, 's3cret-booth')).raw).toBeTruthy();
     } finally {
       undo();
+    }
+  });
+
+  it("locks a larger zip with the modules' files in it the same way, and it opens whole", async () => {
+    const { registerBackupPart, resetBackupParts } = await import('../core/backup-parts');
+    // A receipt of 2.5 MB: several of the lock's 1 MB pieces.
+    const receipt = new Uint8Array(2_500_000).map((_, i) => (i * 7) % 256);
+    const off = registerBackupPart('tax', {
+      label: 'quick expenses',
+      load: async () => ({
+        version: 1,
+        export: async (out) => out.rows('outbox', [{ id: 'e1', file: await out.file('e1.jpg', receipt) }]),
+        restore: async () => ({ restored: 0 }),
+      }),
+    });
+    try {
+      const key = await deriveBackupKey('s3cret-booth', undefined, 100_000);
+      await saveKey(OWNER.accountId, key);
+      await pickFolder({ encrypted: true });
+      const outcome = await run('day-end');
+      expect(outcome.kind).toBe('done');
+      const name = (outcome as { name: string }).name;
+      const stored = fake.files.get(name)!.bytes;
+      expect(stored.length).toBeGreaterThan(receipt.length);
+      const zip = unzipSync(new Uint8Array(await (await decryptBlob(new Blob([stored as BlobPart]), 's3cret-booth')).arrayBuffer()));
+      expect(same(zip['modules/tax/files/e1.jpg']!, receipt)).toBe(true);
+      expect(JSON.parse(strFromU8(zip['zollify-backup.json']!)).modules.tax.files).toEqual(['modules/tax/files/e1.jpg']);
+    } finally {
+      off();
+      resetBackupParts();
     }
   });
 

@@ -19,6 +19,9 @@ interface TeamUser {
   allowedEventIds: string[] | null;
   createdAt: number;
   lastLoginAt: number | null;
+  /** Their API tokens still working and unused invites they made: both stop when they are removed. */
+  apiTokens?: number;
+  pendingInvites?: number;
 }
 
 interface Invite {
@@ -40,7 +43,8 @@ const newCode = ref<string | null>(null);
 const inviteRole = ref<'member' | 'admin'>('member');
 const inviteEvents = ref<Set<string>>(new Set());
 
-const isOwner = computed(() => account.value?.role === 'owner');
+/** The server owner - the person who runs this server - not a store's lead. */
+const isServerOwner = computed(() => account.value?.role === 'owner');
 
 async function refresh(): Promise<void> {
   try {
@@ -102,10 +106,10 @@ async function setScope(user: TeamUser, eventIds: string[]): Promise<void> {
   }
 }
 
-/** What someone is on the team, in the words the invite form uses: Owner, Admin, Staff or Helper. */
-function scopeLabel(user: Pick<TeamUser, 'role' | 'allowedEventIds'>): string {
-  if (user.role === 'owner') return 'Owner · full access';
-  if (user.role === 'admin') return 'Admin · full access';
+/** What someone is on the team, in the words the invite form uses: Lead admin, Admin, Staff or Helper. */
+function scopeLabel(user: Pick<TeamUser, 'id' | 'role' | 'allowedEventIds'>): string {
+  if (user.role === 'owner') return 'Server owner · runs this server';
+  if (user.role === 'admin') return user.id === leaderId.value ? 'Lead admin · full access' : 'Admin · full access';
   if (!user.allowedEventIds?.length) return 'Staff · sells, counts own cash';
   const names = user.allowedEventIds.map(
     (id) => visibleEvents.value.find((e) => e.id === id)?.name ?? 'removed event',
@@ -139,18 +143,30 @@ function when(ts: number | null): string {
 
 // ── Managing people ─────────────────────────────────────────────────────────
 // The server decides who may do what (team-rules.ts there); this only hides
-// buttons that would be refused. An account without an owner is led by its
-// longest-standing admin.
+// buttons that would be refused. A store is led by its longest-standing admin,
+// its lead admin; in the server owner's own account the server owner leads.
 const myId = computed(() => account.value?.userId ?? '');
 const leaderId = computed(() => {
   if (users.value.some((u) => u.role === 'owner')) return null;
   return [...users.value].filter((u) => u.role === 'admin').sort((a, b) => a.createdAt - b.createdAt)[0]?.id ?? null;
 });
-const iLead = computed(() => isOwner.value || (account.value?.role === 'admin' && leaderId.value === myId.value));
+/** The server says so on every /auth/me; the list is the fallback for an older server. */
+const iLead = computed(() => account.value?.lead ?? (isServerOwner.value || (account.value?.role === 'admin' && leaderId.value === myId.value)));
 function canManage(u: TeamUser): boolean {
   if (u.id === myId.value) return false;
   if (u.role === 'member') return true;
-  return u.role === 'admin' ? iLead.value : isOwner.value;
+  return u.role === 'admin' ? iLead.value : isServerOwner.value;
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** What else stops working when this person goes, counted by the server - said before anyone confirms. */
+function removalNote(u: TeamUser): string {
+  const tokens = u.apiTokens ?? 0;
+  const invites = u.pendingInvites ?? 0;
+  const made = [tokens ? plural(tokens, 'API token', 'API tokens') : '', invites ? plural(invites, 'unused invite', 'unused invites') : ''].filter(Boolean);
+  if (!made.length) return 'They made no API tokens or invites that are still open.';
+  return `${made.join(' and ')} they made will stop working${tokens ? ' - anything that uses those tokens (an accounting bridge, say) needs a new one from you' : ''}.`;
 }
 
 /** The action under way, as `what:userId` - every button is off meanwhile, so a second tap does nothing. */
@@ -180,7 +196,7 @@ const removeUser = (u: TeamUser): Promise<void> =>
   confirmed(
     `remove:${u.id}`,
     `Remove ${u.email}?`,
-    'They can no longer sign in, on any device, from this moment. Their till PIN and badge stop working, and invites and API tokens they made are cancelled. Their sales stay in your books under their name.',
+    `They can no longer sign in, on any device, from this moment. Their till PIN and badge stop working. ${removalNote(u)} Their sales stay in your books under their name.`,
     'Remove',
     async () => {
       await authFetch(`/team/members/${u.id}`, { method: 'DELETE' });
@@ -300,7 +316,7 @@ const whenExactly = (ts: number): string => new Date(ts).toLocaleString(undefine
 
 // Staff badges: an admin prints them for anyone who does not outrank them.
 const badgeFor = ref<TeamUser | null>(null);
-const canBadge = (u: TeamUser): boolean => u.role !== 'owner' || currentAccount.value?.role === 'owner';
+const canBadge = (u: TeamUser): boolean => u.role !== 'owner' || isServerOwner.value;
 
 // Whether staff see sales totals - takings, stats, what the cash box should hold.
 const staffTotals = computed(() => currentAccount.value?.profile.staffSeesTotals === true);
@@ -325,7 +341,9 @@ async function setStaffTotals(on: boolean): Promise<void> {
       Invite someone by sending them a code. <strong>Staff</strong> sell at the till and cash up
       their own drawer - each sale records who made it - but cannot change products, prices,
       discounts, events or settings. Staff limited to specific events are <strong>helpers</strong>:
-      they only see and sync those events. <strong>Admins</strong> run the store with you.
+      they only see and sync those events. <strong>Admins</strong> run the store with you. The
+      longest-standing admin is the <strong>lead admin</strong>: only they add or manage admins, and
+      erase or delete the store.
     </p>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -386,7 +404,7 @@ async function setStaffTotals(on: boolean): Promise<void> {
         <span>Role</span>
         <select v-model="inviteRole">
           <option value="member">Staff</option>
-          <option v-if="isOwner" value="admin">Admin</option>
+          <option v-if="iLead" value="admin">Admin</option>
         </select>
       </label>
 

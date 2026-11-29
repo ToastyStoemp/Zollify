@@ -190,3 +190,27 @@ describe('a removed person', () => {
     expect(back.id).not.toBe(sam.id);
   });
 });
+
+describe('what the Remove dialog is told', () => {
+  const listed = async (p: Person) => ((await team.call(team.owner, 'GET', '/api/users')).json().users as { id: string; apiTokens: number; pendingInvites: number }[]).find((u) => u.id === p.id);
+
+  it('counts the API tokens still working and the unused invites a person made, and both stop with the removal', async () => {
+    const ada = await team.join('ada@team.test', 'admin');
+    const t1 = (await team.call(ada, 'POST', '/api/tokens', { name: 'bridge' })).json() as { id: string; token: string };
+    const t2 = (await team.call(ada, 'POST', '/api/tokens', { name: 'old' })).json() as { id: string };
+    await team.call(ada, 'DELETE', `/api/tokens/${t2.id}`);
+    await team.call(ada, 'POST', '/api/invites', { role: 'member' });
+    await team.call(ada, 'POST', '/api/invites', { role: 'member', allowedEventIds: ['e1'] });
+    const used = (await team.call(ada, 'POST', '/api/invites', { role: 'member' })).json().code as string;
+    await team.app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'kim@team.test', password: PASSWORD, inviteCode: used } });
+    expect(await listed(ada)).toMatchObject({ apiTokens: 1, pendingInvites: 2 });
+    expect(await listed(team.owner)).toMatchObject({ apiTokens: 0, pendingInvites: 0 });
+
+    expect((await remove(team.owner, ada)).statusCode).toBe(200);
+    const db = team.app.zollify.db;
+    expect(db.prepare('SELECT revokedAt IS NOT NULL AS gone FROM api_tokens WHERE id = ?').get(t1.id)).toEqual({ gone: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM invites WHERE usedBy IS NULL').get()).toEqual({ n: 0 });
+    // The token itself is refused from the next request on.
+    expect((await team.app.inject({ method: 'GET', url: '/api/sync/pull?since=0', headers: { authorization: `Bearer ${t1.token}` } })).statusCode).toBe(401);
+  });
+});

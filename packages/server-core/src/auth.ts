@@ -785,18 +785,20 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     return { deleted: info.changes };
   });
 
-  // Members of the caller's account (admins/owner) - for managing helpers.
+  // Members of the caller's account (admins) - for managing helpers.
   app.get('/api/users', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
     if (claims.role === 'member') return reply.code(403).send({ error: 'Admins only' });
     const rows = db
       .prepare('SELECT id, email, role, allowedEventIds, createdAt, lastLoginAt FROM users WHERE accountId = ? ORDER BY createdAt')
       .all(claims.accountId) as { id: string; email: string; role: UserRole; allowedEventIds: string | null; createdAt: number; lastLoginAt: number | null }[];
+    const made = madeBy(db, claims.accountId);
     return {
       users: rows.map((u) => ({
         id: u.id, email: u.email, role: u.role,
         allowedEventIds: parseAllowedEvents(u.allowedEventIds),
         createdAt: u.createdAt, lastLoginAt: u.lastLoginAt,
+        ...(made.get(u.id) ?? { apiTokens: 0, pendingInvites: 0 }),
       })),
     };
   });

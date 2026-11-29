@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The carbon flavour runs on a myPOS Carbon/Ultra terminal and takes its APK
+  through myPOS's own channel: it never installs an update itself
+  (updates.ts returns early for carbon, and the server never serves a carbon
+  APK). So the permission to install packages, declared for the other
+  flavours in src/main, is taken out of this one's merged manifest.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove" />
+
+</manifest>

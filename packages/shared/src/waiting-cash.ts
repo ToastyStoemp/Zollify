@@ -63,7 +63,9 @@ export function writeWaitingCash(accountId: string, list: readonly WaitingCashEx
     // No storage: the cash-up cannot see what waits and says the figure is provisional anyway when offline.
   }
   try {
-    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') window.dispatchEvent(new CustomEvent(WAITING_CASH_EVENT, { detail: { accountId } }));
+    // `window` in a browser; shared code is also compiled for the server, which has none.
+    const target = globalThis as unknown as { dispatchEvent?: (e: Event) => boolean };
+    if (typeof target.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') target.dispatchEvent(new CustomEvent(WAITING_CASH_EVENT, { detail: { accountId } }));
   } catch {
     /* no window */
   }

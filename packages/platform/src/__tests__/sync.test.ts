@@ -103,6 +103,21 @@ describe('sync on a weak connection', () => {
     expect(push.timeoutMs).toBeLessThan(40_000);
   });
 
+  it('tells the listeners when a sync went through - and only then (how the till learns the server is back)', async () => {
+    const heard: number[] = [];
+    const off = sync.onSyncCompleted((done) => heard.push(done.at));
+    await catalog.upsertProduct(product('p1', 'Print', 1));
+    failPush = true;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await sync.syncNow();
+    expect(heard).toHaveLength(0);
+    failPush = false;
+    await sync.syncNow();
+    expect(heard).toHaveLength(1);
+    off();
+    vi.mocked(console.warn).mockRestore();
+  });
+
   it('notes in the log when sync starts failing, and when it works again', async () => {
     const { diagnosticLogText } = await import('../core/diagnostics');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

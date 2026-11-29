@@ -188,7 +188,7 @@ describe('moving a phone-only shop to a sync account', () => {
       // Told once before the first chunk and once after it: then the connection drops.
       if (++calls === 3) dropNextChunk = true;
     });
-    await expect(phone.move.uploadShop(session!, progress)).rejects.toThrow();
+    await expect(phone.move.uploadShop(session!, progress)).rejects.toThrow(/connection dropped/);
     const afterDrop = serverOps(serverAccountId).length;
     expect(afterDrop).toBeGreaterThan(0);
     expect(afterDrop).toBeLessThan(phoneSales);

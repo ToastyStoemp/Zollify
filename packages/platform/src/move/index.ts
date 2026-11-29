@@ -65,8 +65,9 @@ export class MoveError extends Error {
   constructor(
     message: string,
     readonly differences: string[] = [],
+    options?: { cause?: unknown },
   ) {
-    super(message);
+    super(message, options);
     this.name = 'MoveError';
   }
 }
@@ -199,7 +200,14 @@ async function sendPending(session: MoveSession, s: MoveState, step: MoveStep, o
       bytes += size;
     }
     const body = JSON.stringify({ importId: s.importId, deviceId: device, ops: batch.map((r) => r.op) });
-    const answer = await session.call<ImportChunkResponse>('/sync/import', { method: 'POST', body, timeoutMs: pushTimeoutMs(body.length), signal });
+    let answer: ImportChunkResponse;
+    try {
+      answer = await session.call<ImportChunkResponse>('/sync/import', { method: 'POST', body, timeoutMs: pushTimeoutMs(body.length), signal });
+    } catch (err) {
+      if (err instanceof MoveHttpError || signal?.aborted) throw err;
+      // No answer at all: the connection dropped or timed out. What the server confirmed stays marked as sent.
+      throw new MoveError('The connection dropped. Nothing is lost and your shop is unchanged on this phone: the upload goes on where it stopped when you continue.', [], { cause: err });
+    }
     // Accepted, already there, or refused for good (an op only the server writes): none of them is sent again.
     await core.importOps.bulkUpdate(batch.map((r) => ({ key: r.opId, changes: { sent: 1 as const } })));
     if (answer.refused?.length) console.warn(`[zollify] the server refused ${answer.refused.length} op(s) of the move`);

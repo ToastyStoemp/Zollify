@@ -32,7 +32,7 @@ import type { Rooms } from '../ws';
  *   its secret after the `#`, which browsers never send and no log sees; the
  *   app posts it in a body. Setting the password that way signs every device
  *   out, signs nobody in, and leaves 2FA exactly as it was.
- * - Servers without outgoing email: an owner or admin issues a one-time code
+ * - Servers without outgoing email: an admin issues a one-time code
  *   for a colleague (routes/team.ts), spent here together with their email.
  *
  * Nothing here is logged: not a password, a link, a code, or whether an
@@ -85,7 +85,7 @@ export function registerPasswordRoutes(app: FastifyInstance, db: Database.Databa
       to: user.email,
       accountId: user.accountId,
       subject: 'Your Zollify password was changed',
-      text: 'The password of your Zollify login was just changed, and every other device was signed out.\n\nIf that was you, there is nothing to do.\nIf it was not, use "Forgot password?" on the sign-in screen now to set a new one, and tell the owner of your account.',
+      text: 'The password of your Zollify login was just changed, and every other device was signed out.\n\nIf that was you, there is nothing to do.\nIf it was not, use "Forgot password?" on the sign-in screen now to set a new one, and tell your store\'s lead admin.',
     });
   };
 

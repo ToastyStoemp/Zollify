@@ -49,13 +49,26 @@ const eventIdsForExport = computed<string[] | undefined>(() =>
 const wipeGuard = ref<InstanceType<typeof RecordsExport> | null>(null);
 
 /**
- * Owner only: server-side erase plus a local reset; the page reloads into an
+ * Whether this person may start the store over: its lead admin, or the server
+ * owner in their own account. The server decides (team-rules.ts eraseRefusal);
+ * this only hides a button it would refuse.
+ */
+const mayErase = computed(() => currentAccount.value?.lead === true);
+/** The person's own password, asked again in front of the erasure. */
+const wipePassword = ref('');
+
+/**
+ * Lead admin only: server-side erase plus a local reset; the page reloads into an
  * empty booth. Bookkeeping records inside their retention period go only
  * after everything was downloaded - the server checks that itself, so it is
  * asked first and the confirmation says what it answered.
  */
 async function wipe(): Promise<void> {
   error.value = null;
+  if (!wipePassword.value) {
+    error.value = 'Type your password to erase everything.';
+    return;
+  }
   try {
     const verdict = await accountRetention('wipe');
     if (!verdict.allowed) {
@@ -66,7 +79,7 @@ async function wipe(): Promise<void> {
     const ok = await shellConfirm(`Erase every product, event, sale and photo in this account, on the server and on this device?${kept} This cannot be undone.`, 'Erase everything');
     if (!ok) return;
     busy.value = 'wipe';
-    await wipeAccountData();
+    await wipeAccountData(wipePassword.value);
   } catch (err) {
     // Refused after all (a sale synced in meanwhile): the notice says why.
     if (retentionRefusal(err)) await wipeGuard.value?.ask();
@@ -244,7 +257,7 @@ async function confirmRestore(): Promise<void> {
       </div>
     </div>
 
-    <template v-if="currentAccount?.role === 'owner'">
+    <template v-if="mayErase">
       <h2 class="danger-h">Start from scratch</h2>
       <p class="hint">
         Erases every product, event, sale and photo in this account - on the server and on this device.
@@ -253,11 +266,13 @@ async function confirmRestore(): Promise<void> {
       </p>
       <RecordsExport ref="wipeGuard" guard="wipe" />
       <div class="actions">
-        <button type="button" class="danger" :disabled="busy !== null" @click="wipe">
+        <input v-model="wipePassword" type="password" autocomplete="current-password" placeholder="Your password" aria-label="Your password, to erase everything" />
+        <button type="button" class="danger" :disabled="busy !== null || !wipePassword" @click="wipe">
           {{ busy === 'wipe' ? 'Erasing…' : 'Erase everything' }}
         </button>
       </div>
     </template>
+    <p v-else-if="currentAccount?.role === 'admin'" class="hint">Only the store's lead admin - its longest-standing admin - can erase all of its data.</p>
   </section>
 </template>
 

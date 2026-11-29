@@ -65,7 +65,7 @@ async function addProduct(b: Booth): Promise<void> {
 const exportAll = async (b: Booth): Promise<void> => {
   expect((await b.app.inject({ method: 'GET', url: '/api/account/export', headers: b.headers })).statusCode).toBe(200);
 };
-const wipe = (b: Booth, payload: object = { confirm: true }) => b.app.inject({ method: 'POST', url: '/api/account/wipe', headers: b.headers, payload });
+const wipe = (b: Booth, payload: object = { confirm: true }) => b.app.inject({ method: 'POST', url: '/api/account/wipe', headers: b.headers, payload: { password: PASSWORD, ...payload } });
 const deleteAccount = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/delete', headers: b.headers, payload: { password: PASSWORD } });
 const verdictFor = async (b: Booth, mode: 'wipe' | 'delete') => (await b.app.inject({ method: 'GET', url: `/api/account/retention?for=${mode}`, headers: b.headers })).json();
 const opsLeft = (b: Booth): number => (b.app.zollify.db.prepare('SELECT COUNT(*) AS n FROM ops WHERE accountId = ?').get(b.accountId) as { n: number }).n;

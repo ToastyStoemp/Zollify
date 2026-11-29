@@ -6,7 +6,7 @@ import type { JwtClaims } from '../auth';
 import { tillRefusal } from '../team-rules';
 
 /**
- * Reading the audit trail (audit-log.ts): owners and admins, their own
+ * Reading the audit trail (audit-log.ts): admins (and the server owner), their own
  * account only, a page at a time. Under /api/team, so not from a shared till.
  */
 

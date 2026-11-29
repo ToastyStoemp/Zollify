@@ -2,8 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import type Database from 'better-sqlite3';
 import { ProfileUpdateSchema, VatProfileSchema, cleanArtistUpdate, cleanProfileLinks, type AccountProfile } from '@zollify/shared';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { PassThrough } from 'node:stream';
-import { parseProfile, toAuthUser, type JwtClaims, type UserRow } from '../auth';
+import { ownPasswordOk, parseProfile, toAuthUser, type JwtClaims, type UserRow } from '../auth';
+import { eraseRefusal } from '../team-rules';
 import { audit } from '../audit-log';
 import type { AccountData, ErasureMode } from '../account-data';
 import type { AccountFiles } from '../account-files';
@@ -31,6 +33,12 @@ const EXPORT_RATE_LIMIT = { max: Number(process.env.EXPORT_RATE_LIMIT_MAX || 6),
 
 const erasureModeOf = (raw: unknown): ErasureMode => (raw === 'delete' ? 'delete' : 'wipe');
 
+/** A wipe: the caller's own password, and `confirm` once the server said the records are in a download. */
+const WipeBody = z.object({
+  password: z.string().max(1024).optional(),
+  confirm: z.boolean().optional(),
+}).passthrough();
+
 export function registerAccountRoutes(app: FastifyInstance, db: Database.Database, deps: AccountRouteDeps): void {
   /** Accounts with an export being written: a second one would only read the same rows twice. */
   const exporting = new Set<string>();
@@ -43,14 +51,14 @@ export function registerAccountRoutes(app: FastifyInstance, db: Database.Databas
 
   /**
    * Everything the server holds for the account, as one zip (account-export.ts).
-   * Owners and admins, signed in as themselves - never from a shared till
+   * Admins (and the server owner), signed in as themselves - never from a shared till
    * (auth.ts TILL_DENIED). The export is recorded, and counts as made only
    * once the last byte was handed to the connection: that record is what
    * later lets the account's books be erased.
    */
   app.get('/api/account/export', { preHandler: app.authenticate, config: { rateLimit: EXPORT_RATE_LIMIT } }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'forbidden', message: 'Only the owner or an admin can download the account data.' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'forbidden', message: 'Only an admin can download the account data.' });
     const { accountId } = claims;
     if (exporting.has(accountId)) return reply.code(409).send({ error: 'busy', message: 'A download of this account is already being prepared. Wait for it to finish.' });
     exporting.add(accountId);
@@ -101,7 +109,9 @@ export function registerAccountRoutes(app: FastifyInstance, db: Database.Databas
    */
   app.get('/api/account/retention', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'forbidden', message: 'Only the owner or an admin can see this.' });
+    // Asked only by whoever may then go on to erase (team-rules.ts eraseRefusal).
+    const refusal = eraseRefusal(db, claims);
+    if (refusal) return reply.code(refusal.code).send({ error: 'forbidden', message: refusal.error });
     const verdict = await retentionVerdict(db, deps.data, claims.accountId, erasureModeOf((req.query as { for?: unknown }).for));
     return { ...verdict, message: retentionMessage(verdict) };
   });
@@ -117,16 +127,25 @@ export function registerAccountRoutes(app: FastifyInstance, db: Database.Databas
    * complete export holds them as they are now, and the caller says, with
    * `confirm`, that erasing them is meant (account-retention.ts). What the
    * client claims to have saved is not asked.
+   *
+   * Only the store's lead admin, or the server owner in their own account
+   * (team-rules.ts eraseRefusal), signed in as themselves - never from a
+   * shared till - and with their password typed again: whoever finds an
+   * unlocked screen cannot start the booth over.
    */
   app.post('/api/account/wipe', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role !== 'owner') {
-      return reply.code(403).send({ error: 'forbidden', message: 'Only the owner can erase the account data.' });
+    const refusal = eraseRefusal(db, claims);
+    if (refusal) return reply.code(refusal.code).send({ error: 'forbidden', message: refusal.error });
+    const body = WipeBody.safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid', message: 'That request is not valid.' });
+    if (!(await ownPasswordOk(db, claims.sub, body.data.password))) {
+      return reply.code(401).send({ error: 'password', message: 'Password is incorrect.' });
     }
     const verdict = await retentionVerdict(db, deps.data, claims.accountId, 'wipe');
     const message = retentionMessage(verdict);
     if (!verdict.allowed) return reply.code(409).send({ error: 'retention', message, ...verdict });
-    const confirmed = (req.body as { confirm?: unknown } | null)?.confirm === true;
+    const confirmed = body.data.confirm === true;
     if (verdict.reason === 'exported' && !confirmed) {
       return reply.code(409).send({ error: 'retention', message: `${message} Confirm that you want them erased here.`, ...verdict, allowed: false, reason: 'confirm-needed' });
     }

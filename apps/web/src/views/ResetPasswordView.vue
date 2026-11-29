@@ -8,7 +8,7 @@ import { getApiBase } from '@zollify/platform';
  * - arriving from the mailed link (`?token=` - in the address after the `#`,
  *   so it is never sent to a server on its own; it is posted in a body here),
  * - asking for that mail, where the server can send one,
- * - or typing the one-time code an owner or admin read out, where it cannot.
+ * - or typing the one-time code an admin of their store read out, where it cannot.
  *
  * Setting the password signs nobody in: the sign-in screen follows, and
  * still asks for the authenticator code where 2FA is on.
@@ -117,7 +117,7 @@ const setPassword = (): Promise<void> =>
       <form v-else @submit.prevent="setPassword">
         <p class="hint">
           <template v-if="!emailReset">This server does not send email. </template>
-          Ask the owner or an admin of your account for a reset code (Settings, Team, Reset password). It works once, for 30 minutes.
+          Ask your store's lead admin or another admin for a reset code (Settings, Team, Reset password). It works once, for 30 minutes.
         </p>
         <label><span>Email</span><input v-model="email" type="email" autocomplete="username" required /></label>
         <label><span>Reset code</span><input v-model="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X" required /></label>

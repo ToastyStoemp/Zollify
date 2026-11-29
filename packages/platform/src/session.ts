@@ -31,6 +31,7 @@ function toSnapshot(user: TokenResponse['user']): AccountSnapshot {
     role: user.role as Role,
     allowedEventIds: user.allowedEventIds ?? null,
     profile: user.profile ?? emptyProfile(),
+    lead: user.lead === true,
   };
 }
 

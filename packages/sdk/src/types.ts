@@ -31,6 +31,8 @@ export interface AccountSnapshot {
   allowedEventIds: string[] | null;
   /** Account-wide profile shared by every device: who the booth is. */
   profile: AccountProfile;
+  /** Leads the store (its lead admin, or the server owner in their own account): may wipe or delete it. Absent from older servers. */
+  lead?: boolean;
 }
 
 // ── Shell contributions ─────────────────────────────────────────────────────

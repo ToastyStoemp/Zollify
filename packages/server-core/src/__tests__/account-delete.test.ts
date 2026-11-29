@@ -84,7 +84,7 @@ async function login(app: FastifyInstance, deviceId: string): Promise<{ accessTo
 }
 
 const deleteAccount = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/delete', headers: b.headers, payload: { password: PASSWORD } });
-const wipe = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/wipe', headers: b.headers, payload: { confirm: true } });
+const wipe = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/wipe', headers: b.headers, payload: { confirm: true, password: PASSWORD } });
 const accountGone = (b: Booth): boolean => !b.app.zollify.db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(b.accountId);
 
 /** Leaves a file in each place the server keeps files for an account. */

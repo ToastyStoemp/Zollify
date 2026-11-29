@@ -108,7 +108,7 @@ describe('wiping a fully populated account', () => {
     const before = rowsPerTable(app, accountData.tables, owner.accountId);
     expect(Object.entries(before).filter(([, n]) => n === 0)).toEqual([]);
 
-    const res = await app.inject({ method: 'POST', url: '/api/account/wipe', headers: owner.headers, payload: { confirm: true } });
+    const res = await app.inject({ method: 'POST', url: '/api/account/wipe', headers: owner.headers, payload: { confirm: true, password: PASSWORD } });
 
     expect(res.statusCode).toBe(200);
     const expected = Object.fromEntries(accountData.tables.map((t) => [t.table, t.onWipe === 'erase' ? 0 : before[t.table]]));

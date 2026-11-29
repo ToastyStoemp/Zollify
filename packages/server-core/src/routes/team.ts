@@ -119,7 +119,7 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
 
   /**
    * Signs everyone in the account out, the caller included: all sign in
-   * again and every shared till locks. Any owner or admin may: it takes
+   * again and every shared till locks. Any admin may: it takes
    * nothing from anyone that their password does not give back.
    */
   app.post('/api/team/sign-out-all', auth, async (req, reply) => {
@@ -134,7 +134,10 @@ export function registerTeamRoutes(app: FastifyInstance, db: Database.Database, 
   });
 }
 
-/** `owner` is not on offer: the server's owner is made at first start, not handed out. */
+/**
+ * `owner` is not on offer: it is the server owner, who runs this server, made
+ * at first start and never handed out - a store's lead admin is an admin.
+ */
 const RoleBody = z.object({
   role: z.enum(['admin', 'member']),
   allowedEventIds: z.array(z.string().min(1).max(100)).max(500).nullable().optional(),

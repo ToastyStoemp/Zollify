@@ -11,7 +11,7 @@ import { endSessions } from './sessions';
  * Two kinds of reset secret, one table, both stored as a SHA-256 hash (they
  * are random, so a fast hash is enough) and both single-use:
  * - `email`: 32 random bytes, sent as a link to the address on the login.
- * - `code`: issued by an owner or admin for a colleague and shown once, for
+ * - `code`: issued by an admin for a colleague and shown once, for
  *   servers without outgoing email. 26 characters without look-alikes (130
  *   bits), typed by hand, and only accepted together with the person's email.
  */

@@ -57,7 +57,7 @@ describe('what is recorded', () => {
     await team.call(owner, 'DELETE', `/api/tokens/${token.id}`);
     await team.call(owner, 'DELETE', '/api/devices/sams-phone');
     await team.call(owner, 'POST', '/api/audit/export');
-    await team.call(owner, 'POST', '/api/account/wipe', { archived: true });
+    await team.call(owner, 'POST', '/api/account/wipe', { archived: true, password: PASSWORD });
 
     const seen = new Set((await log(owner)).map((r) => r.action));
     for (const action of ['password.changed', 'password.reset_requested', 'sessions.revoked', 'invite.created', 'invite.used', 'token.created', 'token.revoked', 'device.removed', 'data.exported', 'account.wipe', 'signin.ok']) {

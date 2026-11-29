@@ -54,6 +54,12 @@ async function toggleSandbox(): Promise<void> {
   }
 }
 const isAdmin = computed(() => account.value?.role === 'owner' || account.value?.role === 'admin');
+/**
+ * Whether the danger zone deletes the whole store: only its lead admin (its
+ * longest-standing admin), or the server owner in their own account, may. Any
+ * other admin, and staff, delete their own login there. The server decides.
+ */
+const deletesStore = computed(() => account.value?.lead === true);
 const error = ref<string | null>(null);
 
 // ── Two-factor ──────────────────────────────────────────────────────────────
@@ -206,7 +212,7 @@ const deleting = ref(false);
 /** What the server says about the account's bookkeeping records; the account cannot go while they need downloading. */
 const records = ref<RetentionVerdict | null>(null);
 const recordsGuard = ref<InstanceType<typeof RecordsExport> | null>(null);
-const recordsNeeded = computed(() => isAdmin.value && !!records.value && !records.value.allowed);
+const recordsNeeded = computed(() => deletesStore.value && !!records.value && !records.value.allowed);
 async function confirmDelete(): Promise<void> {
   if (confirmText.value.trim() !== 'DELETE') {
     error.value = 'Type DELETE to confirm.';
@@ -215,7 +221,7 @@ async function confirmDelete(): Promise<void> {
   deleting.value = true;
   error.value = null;
   try {
-    await authFetch(isAdmin.value ? '/account/delete' : '/users/me/delete', { method: 'POST', body: JSON.stringify({ password: password.value, code: deleteCode.value.trim() || undefined }) });
+    await authFetch(deletesStore.value ? '/account/delete' : '/users/me/delete', { method: 'POST', body: JSON.stringify({ password: password.value, code: deleteCode.value.trim() || undefined }) });
     await signOut();
     leaveOnPurpose();
     location.reload();
@@ -327,13 +333,13 @@ onMounted(async () => {
     <article class="card danger-zone">
       <h3>Danger zone</h3>
       <p class="hint">
-        <template v-if="isAdmin">Permanently delete this account and <strong>all</strong> of its data - events, products, sales, images and every user. This cannot be undone.</template>
+        <template v-if="deletesStore">Permanently delete this account and <strong>all</strong> of its data - events, products, sales, images and every user. This cannot be undone.</template>
         <template v-else>Permanently delete your own login. The account's shared data stays for the rest of the team.</template>
       </p>
-      <button v-if="!showDanger" type="button" class="danger" @click="showDanger = true">{{ isAdmin ? 'Delete account & all data…' : 'Delete my login…' }}</button>
+      <button v-if="!showDanger" type="button" class="danger" @click="showDanger = true">{{ deletesStore ? 'Delete account & all data…' : 'Delete my login…' }}</button>
       <form v-else class="form" @submit.prevent="confirmDelete">
         <!-- The server's copy of the books goes with the account; keeping them is the business's own duty. -->
-        <div v-if="isAdmin" class="notice">
+        <div v-if="deletesStore" class="notice">
           <p><strong>Save your records first.</strong> Deleting removes your sales and bookkeeping records from Zollify for good - we cannot bring them back.</p>
           <p>Most countries have a business keep its sales records for years after the sale (often 7 to 10). That duty stays with you after the account is gone.</p>
           <p>One download holds all of it - sales, invoices you issued, the expense ledger with its receipts. The account can be deleted once you have it.</p>
@@ -341,10 +347,10 @@ onMounted(async () => {
         </div>
         <p class="hint">Confirm your password and type <code>DELETE</code> to proceed.</p>
         <input v-model="password" type="password" autocomplete="current-password" placeholder="Your password" aria-label="Password" />
-        <input v-if="isAdmin && twofaEnabled" v-model="deleteCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Authenticator code" aria-label="Authenticator code" />
+        <input v-if="deletesStore && twofaEnabled" v-model="deleteCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Authenticator code" aria-label="Authenticator code" />
         <input v-model="confirmText" type="text" placeholder="Type DELETE" aria-label="Confirmation" />
         <div class="row">
-          <button type="submit" class="danger" :disabled="deleting || !password || recordsNeeded">{{ deleting ? 'Deleting…' : isAdmin ? 'Delete everything' : 'Delete my login' }}</button>
+          <button type="submit" class="danger" :disabled="deleting || !password || recordsNeeded">{{ deleting ? 'Deleting…' : deletesStore ? 'Delete everything' : 'Delete my login' }}</button>
           <button type="button" @click="showDanger = false; password = ''; confirmText = ''">Cancel</button>
         </div>
       </form>

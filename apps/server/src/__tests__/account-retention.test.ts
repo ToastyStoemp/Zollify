@@ -16,7 +16,7 @@ async function owner(app: FastifyInstance): Promise<Session> {
   return signIn(app, OWNER_EMAIL, 'owner-till');
 }
 
-const wipe = (app: FastifyInstance, s: Session) => app.inject({ method: 'POST', url: '/api/account/wipe', headers: s.headers, payload: { confirm: true } });
+const wipe = (app: FastifyInstance, s: Session) => app.inject({ method: 'POST', url: '/api/account/wipe', headers: s.headers, payload: { confirm: true, password: PASSWORD } });
 const deleteAccount = (app: FastifyInstance, s: Session) => app.inject({ method: 'POST', url: '/api/account/delete', headers: s.headers, payload: { password: PASSWORD } });
 const count = (app: FastifyInstance, table: string, s: Session): number => (app.zollify.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE accountId = ?`).get(s.accountId) as { n: number }).n;
 const today = (): string => new Date().toISOString().slice(0, 10);

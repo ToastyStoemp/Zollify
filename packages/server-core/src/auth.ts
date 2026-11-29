@@ -26,6 +26,7 @@ import { touchDevice as touchDeviceRow } from './db';
 import { registerGoogleAuthRoutes } from './google-auth';
 import { endAccessTokens, sessionEpoch } from './sessions';
 import { audit } from './audit-log';
+import { eraseRefusal, isPrincipal } from './team-rules';
 
 const ACCESS_TTL = '15m';
 const DAY = 24 * 3600 * 1000;
@@ -149,6 +150,8 @@ export function toAuthUser(db: Database.Database, user: UserRow): AuthUser {
     id: user.id, email: user.email, role: user.role, accountId: user.accountId, accountName: account.name,
     allowedEventIds: parseAllowedEvents(row?.allowedEventIds),
     profile: parseProfile(account.profile),
+    // Read fresh on every /api/auth/me, so the app's controls follow when the lead admin changes.
+    lead: isPrincipal(db, user),
   };
 }
 
@@ -317,6 +320,36 @@ export interface AuthHooks {
    * (account-retention.ts): null to go ahead, or what to tell the caller.
    */
   deleteRefusal(accountId: string): Promise<object | null>;
+}
+
+/**
+ * Per person of the account: the API tokens still working and the invites
+ * nobody used yet that they made - what stops working when they are removed
+ * (account-data.ts revokes the one and deletes the other), so the Remove
+ * dialog can say so before anyone confirms.
+ */
+export function madeBy(db: Database.Database, accountId: string, now = Date.now()): Map<string, { apiTokens: number; pendingInvites: number }> {
+  const out = new Map<string, { apiTokens: number; pendingInvites: number }>();
+  const entry = (id: string) => out.get(id) ?? out.set(id, { apiTokens: 0, pendingInvites: 0 }).get(id)!;
+  const tokens = db.prepare('SELECT createdBy AS id, COUNT(*) AS n FROM api_tokens WHERE accountId = ? AND createdBy IS NOT NULL AND revokedAt IS NULL GROUP BY createdBy').all(accountId) as { id: string; n: number }[];
+  for (const t of tokens) entry(t.id).apiTokens = t.n;
+  // An invite for a new account has no accountId; it still counts for the person in this account who made it.
+  const invites = db
+    .prepare('SELECT i.createdBy AS id, COUNT(*) AS n FROM invites i JOIN users u ON u.id = i.createdBy WHERE u.accountId = ? AND i.usedBy IS NULL AND i.expiresAt > ? GROUP BY i.createdBy')
+    .all(accountId, now) as { id: string; n: number }[];
+  for (const i of invites) entry(i.id).pendingInvites = i.n;
+  return out;
+}
+
+/** Re-verifies a person's own password - the gate in front of irreversible actions (deleting, wiping). */
+export async function ownPasswordOk(db: Database.Database, userId: string, password: unknown): Promise<boolean> {
+  const row = db.prepare('SELECT passwordHash FROM users WHERE id = ?').get(userId) as { passwordHash: string } | undefined;
+  if (!row) return false;
+  try {
+    return await argon2.verify(row.passwordHash, String(password ?? ''));
+  } catch {
+    return false;
+  }
 }
 
 export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, jwtSecret: string, hooks: AuthHooks): void {
@@ -698,18 +731,24 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     // A restricted "helper" invite: a member bound to one or more events.
     const events = Array.isArray(body.allowedEventIds) ? body.allowedEventIds.filter((e) => typeof e === 'string' && e) : [];
     const allowedEventIds = !body.newAccount && events.length ? JSON.stringify(events) : null;
+    // The same rule as making someone an admin (team-rules.ts): only the store's principal adds an admin.
+    // Whatever is asked for, the stored role is admin or member - never owner.
+    const inviteRole: 'admin' | 'member' = !allowedEventIds && body.role === 'admin' ? 'admin' : 'member';
+    if (!body.newAccount && inviteRole === 'admin' && !isPrincipal(db, { id: claims.sub, accountId: claims.accountId, role: claims.role })) {
+      return reply.code(403).send({ error: "Only the store's lead admin can invite an admin." });
+    }
     // 16 characters without look-alikes, about 80 bits: not guessable in an invite's 14 days.
     const code = newInviteCode();
     db.prepare('INSERT INTO invites (code, accountId, role, allowedEventIds, createdBy, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       code,
       body.newAccount ? null : claims.accountId,
-      allowedEventIds ? 'member' : body.role === 'admin' ? 'admin' : 'member',
+      inviteRole,
       allowedEventIds,
       claims.sub,
       Date.now(),
       Date.now() + 14 * 24 * 3600 * 1000,
     );
-    audit(db, req, 'invite.created', { detail: body.newAccount ? 'new account' : allowedEventIds ? 'helper' : body.role === 'admin' ? 'admin' : 'member' });
+    audit(db, req, 'invite.created', { detail: body.newAccount ? 'new account' : allowedEventIds ? 'helper' : inviteRole });
     return { code, expiresInDays: 14 };
   });
 
@@ -781,16 +820,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     return { ok: true, allowedEventIds: events.length ? events : null };
   });
 
-  // Re-verify the caller's own password - a gate for irreversible actions.
-  async function passwordOk(userId: string, password: unknown): Promise<boolean> {
-    const row = db.prepare('SELECT passwordHash FROM users WHERE id = ?').get(userId) as { passwordHash: string } | undefined;
-    if (!row) return false;
-    try {
-      return await argon2.verify(row.passwordHash, String(password ?? ''));
-    } catch {
-      return false;
-    }
-  }
+  const passwordOk = (userId: string, password: unknown): Promise<boolean> => ownPasswordOk(db, userId, password);
 
   // Delete the caller's own user, leaving the shared account/data intact. For
   // members (helpers) leaving, and for admins when another admin remains - the
@@ -822,14 +852,14 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
   });
 
   // Delete the caller's entire account: every user, all sync data, images,
-  // tokens, metrics and logs. Account admins/owner only, password-confirmed,
-  // irreversible. This is a client erasing their own workspace for good.
+  // tokens, metrics and logs. Password-confirmed and irreversible: a store
+  // erasing its own workspace for good. Only its principal may (team-rules.ts):
+  // the store's lead admin, or the server owner in their own account - another
+  // admin cannot end the store under the lead admin's feet.
   app.post('/api/account/delete', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only an account admin can delete the account' });
-    // The server owner's own account goes only by the owner's hand.
-    const hasOwner = db.prepare("SELECT 1 FROM users WHERE accountId = ? AND role = 'owner'").get(claims.accountId);
-    if (hasOwner && claims.role !== 'owner') return reply.code(403).send({ error: 'Only the server owner can delete this account' });
+    const refusal = eraseRefusal(db, claims);
+    if (refusal) return reply.code(refusal.code).send({ error: refusal.error });
     const body = (req.body ?? {}) as { password?: string; code?: string };
     if (!(await passwordOk(claims.sub, body.password))) return reply.code(401).send({ error: 'Password is incorrect' });
     const me = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub) as UserRow;
@@ -839,8 +869,8 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     }
     // Bookkeeping records still inside their retention period go only after a complete export was
     // downloaded. Asked last, right before the erasure, so nothing can be sold in between.
-    const refusal = await hooks.deleteRefusal(claims.accountId);
-    if (refusal) return reply.code(409).send(refusal);
+    const retention = await hooks.deleteRefusal(claims.accountId);
+    if (retention) return reply.code(409).send(retention);
     // Written first, so a deletion that fails leaves the request on record; one that succeeds takes the trail with it.
     audit(db, req, 'account.delete');
     // Which tables and files go is declared in one place (account-data.ts), not listed here.
@@ -849,10 +879,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
   });
 
   // ── Scoped API tokens (machine access, e.g. the ZollTax accounting bridge) ──
-  // Admins/owners mint a read-only token so a config never holds a password.
+  // Admins mint a read-only token so a config never holds a password.
   app.post('/api/tokens', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins or the owner can create tokens' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins can create tokens' });
     const body = (req.body ?? {}) as { name?: string; scopes?: string };
     const scopes = body.scopes?.trim() || 'data:read';
     const token = `zt_${randomBytes(24).toString('hex')}`;
@@ -876,7 +906,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
 
   app.delete('/api/tokens/:id', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins or the owner can revoke tokens' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins can revoke tokens' });
     const { id } = req.params as { id: string };
     const info = db
       .prepare('UPDATE api_tokens SET revokedAt = ? WHERE id = ? AND accountId = ? AND revokedAt IS NULL')
@@ -891,7 +921,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
   // out from under itself by accident.
   app.delete('/api/tokens/:id/purge', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins or the owner can delete tokens' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins can delete tokens' });
     const { id } = req.params as { id: string };
     const info = db
       .prepare('DELETE FROM api_tokens WHERE id = ? AND accountId = ? AND revokedAt IS NOT NULL')

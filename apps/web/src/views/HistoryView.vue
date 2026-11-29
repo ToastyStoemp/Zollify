@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { Transaction, TxDiscount, TxItem } from '@zollify/shared';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL, chargedLineTotals, fmtPrice, localIsoDay, needsRateLookup, round2, seesSalesTotals, toBaseFactor } from '@zollify/shared';
-import { Icon, ModalShell, TypeaheadPicker, ZSegmented, typeColor, type PickerOption } from '@zollify/ui';
+import { Icon, ModalShell, TypeaheadPicker, ZSegmented, ZToggle, typeColor, type PickerOption } from '@zollify/ui';
 import {
   activeEventId,
   allProducts,
@@ -505,7 +505,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
       <article v-else class="card">
         <div class="cardhead">
           <h2>Revenue per day</h2>
-          <button v-if="daily.length > 1" type="button" :class="['toggle', { on: compareDaily }]" @click="compareDaily = !compareDaily">vs. day before</button>
+          <ZToggle v-if="daily.length > 1" v-model:pressed="compareDaily"><button type="button" :class="['toggle', { on: compareDaily }]">vs. day before</button></ZToggle>
         </div>
         <p v-if="!daily.length" class="hint">No sales yet.</p>
         <div v-else class="days daily">
@@ -530,7 +530,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
       <div class="cardhead">
         <h2>{{ allMode ? 'Average revenue per hour' : 'Revenue per hour' }}</h2>
         <span v-if="allMode" class="hint">over {{ daily.length }} selling day{{ daily.length === 1 ? '' : 's' }}</span>
-        <button v-else-if="daily.length > 1" type="button" :class="['toggle', { on: compareHourly }]" @click="compareHourly = !compareHourly">vs. day before</button>
+        <ZToggle v-else-if="daily.length > 1" v-model:pressed="compareHourly"><button type="button" :class="['toggle', { on: compareHourly }]">vs. day before</button></ZToggle>
       </div>
       <p v-if="!hourly.length" class="hint">No sales yet.</p>
       <div v-else class="hours">

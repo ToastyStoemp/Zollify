@@ -25,6 +25,7 @@ export { errorText, useAsyncAction } from './async-action';
 export type { AsyncAction, AsyncActionOptions, AsyncResult } from './async-action';
 export { DialogHeading, DialogLayer, DialogPanel, DialogSummary } from './dialog';
 export { ZSheet } from './sheet';
+export { ZToggle } from './toggle';
 export { ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from './collapsible';
 export { default as ZButton } from './ZButton.vue';
 export { ZTabPanel } from './tabs';

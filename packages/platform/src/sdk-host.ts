@@ -42,6 +42,7 @@ import { noteTillCart } from './auto-backup/activity';
 import { deviceId } from './core/device';
 import { forgetLineDetails, lineDetails, registerLineDescriber } from './core/line-details';
 import { registerSignOutGuard } from './core/sign-out-guards';
+import { registerBackupPart } from './core/backup-parts';
 import { fetchHistoricalRates, fetchLatestRate } from './core/exchange-rate';
 import { loadAfterSalePrefs, publicUrlFor, receiptUrlFor } from './core/after-sale';
 import { logDiagnostic, sendDiagnosticLog } from './core/diagnostics';
@@ -383,6 +384,12 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
     beforeSignOut(signOutGuard) {
       guard();
       const off = registerSignOutGuard(moduleId, signOutGuard);
+      subscriptions.push(off);
+      return off;
+    },
+    backup(hook) {
+      guard();
+      const off = registerBackupPart(moduleId, hook);
       subscriptions.push(off);
       return off;
     },

@@ -14,6 +14,9 @@ import { loadDiscounts, resetDiscountCache } from './discounts';
 import { queueOp } from './outbox';
 import { Zip, ZipDeflate, ZipPassThrough, strFromU8, strToU8, unzipSync } from 'fflate';
 import { base64ToBlob, importProductImage } from './images';
+import type { SettingRow } from './db';
+import { isSyncedSettingKey } from './synced-settings';
+import { restoreModuleParts, writeModuleParts, type ModulePartEntry, type ModuleRestoreReport } from './module-backup';
 
 /**
  * Local backup and restore.
@@ -29,6 +32,15 @@ import { base64ToBlob, importProductImage } from './images';
  * 2: a .zip - the data as `zollify-backup.json`, each photo as its own file
  * under `images/`. 1: one JSON file with the photos base64-encoded in it,
  * still read on restore; it was what made a large export run out of memory.
+ *
+ * The synced settings (`settings`) and the modules' own parts (`modules`,
+ * module-backup.ts) came later without a new number: both are optional
+ * fields and extra files in the zip, which an app that knows only version 2
+ * passes over - it still restores everything core holds from such a file,
+ * which is what someone with an older app on a replacement phone needs. A
+ * number would make that app refuse the whole file. What a module's part
+ * looks like is versioned per module (ModulePartEntry.version), so a part
+ * can change shape without touching this.
  */
 export const BACKUP_VERSION = 2;
 const READABLE_VERSIONS = [1, 2];
@@ -69,6 +81,15 @@ export interface ZollifyBackup {
   discounts?: DiscountRule[];
   /** Product photos - optional so a version-1 backup from before they were added still restores. */
   images?: BackupImage[];
+  /**
+   * The account-wide settings that sync (isSyncedSettingKey), with their
+   * updatedAt - the modules that keep their data there (packing checklist,
+   * storage places, print stories) come back with them. Never a device-only
+   * row: this device's id, sync cursor, receipt counter or backup folder.
+   */
+  settings?: SettingRow[];
+  /** What each module added of its own (Sdk.backup), by module id; its files are under `modules/<id>/` in the zip. */
+  modules?: Record<string, ModulePartEntry>;
 }
 
 export class RestoreError extends Error {}
@@ -82,6 +103,10 @@ export interface BackupOptions {
   transactions?: boolean;
   discounts?: boolean;
   images?: boolean;
+  /** The synced settings. Left out of a backup narrowed to some events: they belong to the whole account. */
+  settings?: boolean;
+  /** The modules' own parts (zip only). Left out of a backup narrowed to some events, like settings. */
+  modules?: boolean;
   /**
    * Restrict to one or more events instead of the whole booth - undefined or
    * empty means every event, same as before this existed. Events, event
@@ -101,6 +126,8 @@ const ALL_INCLUDED: Required<Omit<BackupOptions, 'eventIds'>> = {
   transactions: true,
   discounts: true,
   images: true,
+  settings: true,
+  modules: true,
 };
 
 function requireAccount() {
@@ -125,7 +152,8 @@ async function collectBackup(options?: BackupOptions) {
   const account = requireAccount();
   const db = openCoreDb(account.accountId);
 
-  let [products, events, inventory, eventStock, transactions, discounts, imageRecs] = await Promise.all([
+  const narrowed = !!include.eventIds?.length;
+  let [products, events, inventory, eventStock, transactions, discounts, imageRecs, settingRows] = await Promise.all([
     include.products ? db.products.toArray() : Promise.resolve([]),
     include.events ? db.events.toArray() : Promise.resolve([]),
     include.inventory ? db.inventory.toArray() : Promise.resolve([]),
@@ -133,7 +161,10 @@ async function collectBackup(options?: BackupOptions) {
     include.transactions ? db.transactions.toArray() : Promise.resolve([]),
     include.discounts ? db.discounts.toArray() : Promise.resolve([]),
     include.images ? db.images.toArray() : Promise.resolve([]),
+    include.settings && !narrowed ? db.settings.toArray() : Promise.resolve([] as SettingRow[]),
   ]);
+  // Only what syncs: the rest of the table is this device's own (its id, the cursor, the backup folder and key).
+  const settings = settingRows.filter((row) => isSyncedSettingKey(row.key));
 
   if (include.eventIds && include.eventIds.length) {
     const wanted = new Set(include.eventIds);
@@ -170,8 +201,9 @@ async function collectBackup(options?: BackupOptions) {
     transactions,
     discounts,
     images: [],
+    ...(include.settings && !narrowed ? { settings } : {}),
   };
-  return { backup, imageRecs };
+  return { backup, imageRecs, withModules: include.modules && !narrowed };
 }
 
 /** The data alone, without the photos (those only travel in the zip - createBackupZip). */
@@ -200,7 +232,7 @@ const slug = (text: string): string =>
 export async function createBackupZip(options?: BackupOptions, control: BackupControl = {}): Promise<{ blob: Blob; backup: ZollifyBackup; filename: string }> {
   const { signal } = control;
   stopIfAborted(signal);
-  const { backup, imageRecs } = await collectBackup(options);
+  const { backup, imageRecs, withModules } = await collectBackup(options);
 
   // Who each photo belongs to, for a readable file name.
   const labels = new Map<string, string>();
@@ -216,10 +248,15 @@ export async function createBackupZip(options?: BackupOptions, control: BackupCo
     if (err) failure = err;
     else parts.push(chunk as BlobPart);
   });
-  const store = async (path: string, blob: Blob): Promise<void> => {
+  const store = async (path: string, data: Blob | Uint8Array): Promise<void> => {
     const entry = new ZipPassThrough(path);
     zip.add(entry);
-    entry.push(new Uint8Array(await blob.arrayBuffer()), true);
+    entry.push(data instanceof Uint8Array ? data : new Uint8Array(await data.arrayBuffer()), true);
+  };
+  const storeJson = (path: string, text: string): void => {
+    const entry = new ZipDeflate(path, { level: 6 });
+    zip.add(entry);
+    entry.push(strToU8(text), true);
   };
 
   const used = new Set<string>();
@@ -237,19 +274,20 @@ export async function createBackupZip(options?: BackupOptions, control: BackupCo
     backup.images!.push({ id: rec.id, productId: rec.productId, updatedAt: rec.updatedAt, fullType: rec.full.type, thumbType: rec.thumb.type, file, thumbFile });
   }
 
+  // The modules' own data, one module and one chunk at a time - each write can be where a cancel stops it.
+  if (withModules) backup.modules = await writeModuleParts({ json: storeJson, file: store }, control);
+
   stopIfAborted(signal);
-  const data = new ZipDeflate(BACKUP_DATA_FILE, { level: 6 });
-  zip.add(data);
-  data.push(strToU8(JSON.stringify(backup, null, 2)), true);
+  storeJson(BACKUP_DATA_FILE, JSON.stringify(backup, null, 2));
   zip.end();
   if (failure) throw failure;
   return { blob: new Blob(parts, { type: 'application/zip' }), backup, filename: backupFilename(backup) };
 }
 
-/** For a backup made in the background (auto-backup/): stop when asked, give way between photos. */
+/** For a backup made in the background (auto-backup/): stop when asked, give way between photos and module chunks. */
 export interface BackupControl {
   signal?: AbortSignal;
-  /** Awaited between photos, so a long backup never holds the page for more than one photo at a time. */
+  /** Awaited between photos and module chunks, so a long backup never holds the page for more than one of them at a time. */
   yieldBetween?: () => Promise<void>;
 }
 
@@ -300,6 +338,9 @@ export interface BackupSummary {
   transactions: number;
   discounts: number;
   images: number;
+  settings: number;
+  /** Each module's part: what it holds, and whether it could be included at all. */
+  modules: { moduleId: string; label: string; rows: number; files: number; failed?: string }[];
 }
 
 /**
@@ -336,6 +377,17 @@ export function inspectBackup(raw: unknown): BackupSummary {
     transactions: file.transactions?.length ?? 0,
     discounts: file.discounts?.length ?? 0,
     images: file.images?.length ?? 0,
+    settings: Array.isArray(file.settings) ? file.settings.length : 0,
+    modules: Object.entries(file.modules && typeof file.modules === 'object' ? file.modules : {})
+      .filter(([, p]) => !!p && typeof p === 'object')
+      .map(([moduleId, p]) => ({
+        moduleId,
+        label: String(p.label ?? moduleId),
+        rows: Number(p.rows) || 0,
+        files: Array.isArray(p.files) ? p.files.length : 0,
+        ...(p.failed ? { failed: String(p.failed) } : {}),
+      }))
+      .sort((a, b) => a.moduleId.localeCompare(b.moduleId)),
   };
 }
 
@@ -347,6 +399,9 @@ export interface RestoreResult {
   transactions: number;
   discounts: number;
   images: number;
+  /** Synced settings written back (those newer here were kept). */
+  settings: number;
+  modules: ModuleRestoreReport[];
 }
 
 /**
@@ -369,8 +424,13 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
   const inventory = (file.inventory ?? []).map((i) => toPlain({ ...i, variantId: i.variantId ?? '' }));
   const transactions = (file.transactions ?? []).map(toPlain);
   const discounts = (file.discounts ?? []).map(toPlain);
+  // Only keys that sync: a file cannot write this device's id, cursor or receipt counter.
+  const incomingSettings = (Array.isArray(file.settings) ? file.settings : [])
+    .filter((row) => row && isSyncedSettingKey(row.key))
+    .map((row) => toPlain({ key: row.key, value: row.value, updatedAt: Number(row.updatedAt) || 0 }));
+  const settings: SettingRow[] = [];
 
-  await db.transaction('rw', [db.products, db.events, db.eventStock, db.transactions, db.inventory, db.discounts], async () => {
+  await db.transaction('rw', [db.products, db.events, db.eventStock, db.transactions, db.inventory, db.discounts, db.settings], async () => {
     if (products.length) await db.products.bulkPut(products);
     if (events.length) await db.events.bulkPut(events);
     if (inventory.length) await db.inventory.bulkPut(inventory);
@@ -379,6 +439,13 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
     // Sales are immutable, so an existing row always wins over the file's copy.
     for (const tx of transactions) {
       if (!(await db.transactions.get(tx.id))) await db.transactions.put(tx);
+    }
+    // Last write wins, as in sync: a setting changed here since the backup stays.
+    for (const row of incomingSettings) {
+      const here = await db.settings.get(row.key);
+      if (here && (here.updatedAt ?? 0) >= (row.updatedAt ?? 0)) continue;
+      await db.settings.put(row);
+      settings.push(row);
     }
   });
 
@@ -391,6 +458,8 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
   for (const rule of discounts) await queueOp({ type: 'discount.upsert', payload: rule });
   // A test sale goes back as one, so a restore never turns it into takings.
   for (const tx of transactions) await queueOp({ type: tx.testRun ? 'tx.test.create' : 'tx.create', payload: tx });
+  // With the backup's updatedAt, so another device that changed the setting since keeps its newer value.
+  for (const row of settings) await queueOp({ type: 'setting.upsert', payload: row });
 
   // Images go through the same path a fresh photo does, one at a time - each
   // one queues its own thumbnail op, and there is no bulk equivalent worth
@@ -420,6 +489,9 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
   resetDiscountCache();
   await Promise.all([loadCatalog(), loadSalesEvents(), loadTransactions(), loadInventory(), loadDiscounts()]);
 
+  // Last, so a module's rows find the products and events they point at already in place.
+  const modules = await restoreModuleParts(file.modules, files, { sameAccount: summary.sameAccount, exportedAt: summary.exportedAt });
+
   return {
     products: summary.products,
     events: summary.events,
@@ -428,6 +500,8 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
     transactions: summary.transactions,
     discounts: summary.discounts,
     images: restoredImages,
+    settings: settings.length,
+    modules,
   };
 }
 

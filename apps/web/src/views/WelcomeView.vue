@@ -754,7 +754,7 @@ async function finish(to: { name: string; query?: Record<string, string> } = { n
           <a :href="androidApp.url" class="btn" download>Download</a>
           <QrCode :value="androidApp.url" :size="120" label="Android app download QR code" class="qr" />
         </li>
-        <li>
+        <li v-if="!localMode">
           <strong>Invite helpers</strong>
           <span>{{ runsStores ? "Give staff the till without handing over the whole account - they ring up sales, you see the totals." : "Give someone the till for one event without handing over the whole account." }}</span>
           <button type="button" :disabled="busy" @click="finish({ name: 'settings', query: { panel: 'core.team' } })">Open Team</button>

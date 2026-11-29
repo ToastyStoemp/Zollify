@@ -41,6 +41,7 @@ export const AUDIT_ACTIONS = [
   'account.wipe',
   'account.delete',
   'commission.customer_erased',
+  'commission.helper_access_changed',
   'loyalty.member_erased',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

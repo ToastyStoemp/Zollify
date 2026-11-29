@@ -25,6 +25,7 @@ import {
   owedByCurrency,
   type Commission,
   type CommissionPayment,
+  type CommissionHelperAccess,
   type CommissionSettings,
   type CommissionTotals,
   type BriefPicture,
@@ -551,13 +552,25 @@ export const commissionsServerModule: ServerModule = {
     const adminOnly = (role: string) => role === 'member';
     const forbidden = { error: 'forbidden', message: 'Only an admin can do that.' };
 
-    // A helper tied to events is at one booth for a weekend, not the shop's staff. They can
-    // still take and hand over a commission (title, status, what is owed, the customer's name
-    // to hand it to the right person), but the customer book is not theirs to read: no list,
-    // no search, no record, and no email or phone on a commission.
+    // A helper tied to events is at one booth for a weekend, not the shop's staff. What they
+    // see of commissions is the admins' call (settings `helperAccess`): nothing, the customer's
+    // name to hand the work to the right person (the default), or name, email and phone on the
+    // commissions they open, for a helper asked to reach out. Never the customer book itself:
+    // no list, no search, no record, no picking from it - whatever the setting.
     const isHelper = (who: RequestIdentity): boolean => who.allowedEventIds !== null;
-    const notForHelpers = { error: 'forbidden', message: 'Customer details are not available to helpers tied to an event.' };
-    const contactSeenBy = <T extends Contact>(who: RequestIdentity, contact: T | null): T | null => (contact && isHelper(who) ? { ...contact, email: '', phone: '' } : contact);
+    const notForHelpers = { error: 'forbidden', message: 'The customer book is not available to helpers tied to an event.' };
+    const closedToHelpers = { error: 'helpers_closed', message: 'Commissions are not open to helpers at this store - an admin decides this in the commission settings.' };
+    /** What this caller sees of commissions: everything for staff and admins, else what the admins set for helpers. */
+    const accessOf = (who: RequestIdentity): CommissionHelperAccess | 'all' => (isHelper(who) ? readSettings(db, who.accountId).helperAccess : 'all');
+    const contactSeenBy = <T extends Contact>(who: RequestIdentity, contact: T | null): T | null => (contact && accessOf(who) === 'name' ? { ...contact, email: '', phone: '' } : contact);
+
+    // A helper the admins closed commissions to is refused everything here but the settings,
+    // which say why (and hold no customer). One hook, so a route added later cannot forget it.
+    app.addHook('preHandler', async (req, reply) => {
+      if (req.method === 'GET' && req.routeOptions.url?.endsWith('/settings')) return undefined;
+      if (accessOf(ctx.identity(req)) === 'none') return reply.code(403).send(closedToHelpers);
+      return undefined;
+    });
 
     const contactOfCommission = (accountId: string, c: Commission): Contact | null => {
       const row = c.customerId ? customerRow(db, accountId, c.customerId) : undefined;
@@ -820,7 +833,10 @@ export const commissionsServerModule: ServerModule = {
       if (adminOnly(who.role)) return reply.code(403).send(forbidden);
       const body = CommissionSettingsSchema.safeParse(req.body);
       if (!body.success) return reply.code(400).send(bad(body.error.issues[0]?.message ?? 'Those settings are not valid.'));
+      const before = readSettings(db, who.accountId).helperAccess;
       db.prepare('INSERT INTO commissions_settings (accountId, doc) VALUES (?, ?) ON CONFLICT(accountId) DO UPDATE SET doc = excluded.doc').run(who.accountId, JSON.stringify(body.data));
+      // Who may see customers' contact details is access, so it goes on the audit trail.
+      if (before !== body.data.helperAccess) audit(db, req, 'commission.helper_access_changed', { detail: `${before} -> ${body.data.helperAccess}` });
       return body.data;
     });
   },

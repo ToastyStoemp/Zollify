@@ -286,6 +286,7 @@ const ACTION_LABEL: Record<string, string> = {
   'account.wipe': 'erased the account data',
   'account.delete': 'asked to delete the account',
   'commission.customer_erased': 'erased a commission customer',
+  'commission.helper_access_changed': "changed what helpers see of commissions",
   'loyalty.member_erased': 'erased a loyalty member',
 };
 const activity = ref<AuditRow[]>([]);

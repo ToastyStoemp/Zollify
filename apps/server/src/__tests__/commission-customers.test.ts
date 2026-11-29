@@ -164,6 +164,107 @@ describe('a helper tied to an event', () => {
   });
 });
 
+describe('what the admins let helpers see', () => {
+  /** Sets the store's helper access the way the settings screen does: the whole settings back, one field changed. */
+  async function letHelpersSee(level: 'none' | 'name' | 'contact', by = owner) {
+    const current = (await call(by, 'GET', '/settings')).json();
+    return call(by, 'PUT', '/settings', { ...current, helperAccess: level });
+  }
+  const auditOf = () => app.zollify.db.prepare("SELECT detail FROM audit_log WHERE accountId = ? AND action = 'commission.helper_access_changed' ORDER BY id").all(accountId) as { detail: string }[];
+  /** Every route a helper reaches commissions through, with what each should never carry. */
+  const commissionRoutes = (id: string): [string, string, Record<string, unknown>?][] => [
+    ['GET', '/commissions'],
+    ['GET', `/commissions/${id}`],
+    ['POST', '/commissions', { ...PIECE, customer: { name: 'Typed In', email: '', phone: '' }, forceNewCustomer: true }],
+    ['PUT', `/commissions/${id}`, { ...PIECE, title: 'Heron, larger' }],
+    ['POST', `/commissions/${id}/updates`, { message: 'Nearly there' }],
+    ['POST', `/commissions/${id}/email-link`],
+    ['GET', '/request-page'],
+  ];
+
+  it('is the name only until an admin says otherwise', async () => {
+    expect((await call(owner, 'GET', '/settings')).json().helperAccess).toBe('name');
+  });
+
+  it('none: a helper cannot open commissions at all, and is told why; the settings still answer', async () => {
+    const helper = await helperToken('helper-none@example.test');
+    const made = await make({ customer: { name: 'Nora Vliet', email: 'nora.vliet@example.test', phone: '+41 79 881 00 49' }, forceNewCustomer: true });
+    expect((await letHelpersSee('none')).statusCode).toBe(200);
+    try {
+      // The pictures route is the customer side's (commissions-customer.ts): a 403 there, not a 404, shows the one hook covers it.
+      for (const [method, url, payload] of [...commissionRoutes(made.id), ['GET', `/commissions/${made.id}/pictures/none`], ['GET', '/customers'], ['GET', '/customers/search?q=nora']] as const) {
+        const res = await call(helper, method as 'GET', url, payload as Record<string, unknown> | undefined);
+        expect(res.statusCode, `${method} ${url}`).toBe(403);
+        expect(res.body).not.toContain('Nora');
+        expect(res.body).not.toContain('nora.vliet@example.test');
+      }
+      expect((await call(helper, 'GET', '/commissions')).json()).toMatchObject({ error: 'helpers_closed' });
+      expect((await call(helper, 'GET', '/settings')).json().helperAccess).toBe('none');
+      // Staff of the shop are not helpers: nothing changes for them.
+      expect((await call(staff, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Nora Vliet', email: 'nora.vliet@example.test' });
+    } finally {
+      await letHelpersSee('name');
+    }
+  });
+
+  it('name: the name on the commissions a helper opens, never the email or phone', async () => {
+    const helper = await helperToken('helper-name@example.test');
+    const made = await make({ customer: { name: 'Pia Hart', email: 'pia.hart@example.test', phone: '+41 79 991 00 59' }, forceNewCustomer: true });
+    for (const [method, url, payload] of commissionRoutes(made.id).slice(0, 5)) {
+      const res = await call(helper, method as 'GET', url, payload);
+      expect(res.statusCode, `${method} ${url}`).toBeLessThan(300);
+      expect(res.body, `${method} ${url}`).not.toContain('pia.hart@example.test');
+      expect(res.body, `${method} ${url}`).not.toContain('991 00 59');
+    }
+    expect((await call(helper, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Pia Hart', email: '', phone: '' });
+  });
+
+  it('contact: name, email and phone on the commissions, still never the customer book', async () => {
+    const helper = await helperToken('helper-contact@example.test');
+    const made = await make({ customer: { name: 'Rui Sol', email: 'rui.sol@example.test', phone: '+41 79 101 00 69' }, forceNewCustomer: true });
+    const other = await make({ customer: { name: 'Sanne Bos', email: 'sanne.bos@example.test', phone: '+41 79 202 00 79' }, forceNewCustomer: true });
+    expect((await letHelpersSee('contact')).statusCode).toBe(200);
+    try {
+      expect((await call(helper, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Rui Sol', email: 'rui.sol@example.test', phone: '+41 79 101 00 69' });
+      const list = (await call(helper, 'GET', '/commissions')).json().commissions as { id: string; email: string }[];
+      expect(list.find((c) => c.id === made.id)?.email).toBe('rui.sol@example.test');
+      // The book stays closed: no list, no search, no record, no edit, no picking, no matches offered, no erasure.
+      for (const [method, url, payload] of [
+        ['GET', '/customers'],
+        ['GET', '/customers/search?q=sanne'],
+        ['GET', `/customers/${other.customerId}`],
+        ['PUT', `/customers/${other.customerId}`, { name: 'X', email: 'x@example.test', phone: '' }],
+        ['POST', `/customers/${other.customerId}/erase`],
+        ['POST', '/customers/erase-closed'],
+        ['POST', '/commissions', { ...PIECE, customerId: other.customerId }],
+      ] as const) {
+        const res = await call(helper, method, url, payload as Record<string, unknown> | undefined);
+        expect(res.statusCode, `${method} ${url}`).toBe(403);
+        expect(res.body).not.toContain('sanne.bos@example.test');
+      }
+      const probe = await call(helper, 'POST', '/commissions', { ...PIECE, customer: { name: 'Someone', email: '', phone: '+41 79 202 00 79' } });
+      expect(probe.statusCode).toBe(409);
+      expect(probe.json().matches).toEqual([]);
+      // The account export is an admin's.
+      expect((await app.inject({ method: 'GET', url: '/api/account/export', headers: auth(helper) })).statusCode).toBe(403);
+    } finally {
+      await letHelpersSee('name');
+    }
+  });
+
+  it('is set by an admin only, refuses a level it does not know, and every change is on the audit trail', async () => {
+    const before = auditOf().length;
+    const current = (await call(owner, 'GET', '/settings')).json();
+    expect((await call(staff, 'PUT', '/settings', { ...current, helperAccess: 'contact' })).statusCode).toBe(403);
+    expect((await call(owner, 'PUT', '/settings', { ...current, helperAccess: 'everything' })).statusCode).toBe(400);
+    expect((await letHelpersSee('contact')).statusCode).toBe(200);
+    // Saving other settings without changing it writes no entry.
+    expect((await letHelpersSee('contact')).statusCode).toBe(200);
+    expect((await letHelpersSee('name')).statusCode).toBe(200);
+    expect(auditOf().slice(before).map((r) => r.detail)).toEqual(['name -> contact', 'contact -> name']);
+  });
+});
+
 afterAll(async () => {
   await app.close();
   rmSync(dataDir, { recursive: true, force: true });

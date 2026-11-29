@@ -496,12 +496,15 @@ summary { cursor: pointer; font-size: .82rem; font-weight: 600; }
 .form { display: flex; flex-direction: column; gap: .7rem; }
 .form label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
 .form label.check, label.check { flex-direction: row; align-items: center; gap: .4rem; font-size: .84rem; }
-fieldset { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .45rem; }
+/* A fieldset is as wide as its content by default (min-width: min-content): at phone width that pushed the form past the screen. */
+fieldset { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
 legend { font-size: .8rem; font-weight: 600; padding: 0 .3rem; }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .6rem; }
+.two > *, .inline input { min-width: 0; }
 .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .6rem; }
 .inline { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-.inline .seats { width: 4.5rem; }
+.inline .seats { width: 4.5rem; flex: 0 0 4.5rem; }
+.inline .grow { flex: 1 1 8rem; }
 .inline button { min-height: 2.2rem; }
 .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .people li { display: flex; align-items: center; gap: .6rem; padding: .45rem 0; border-bottom: 1px solid var(--zfy-line, #d6dde4); flex-wrap: wrap; }

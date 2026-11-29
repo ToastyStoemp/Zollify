@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { DeviceNotificationsSchema, isTimeZone, type DeviceSummary } from '@zollify/shared';
 import type { JwtClaims } from '../auth';
 import type { Push } from '../push';
+import { audit } from '../audit-log';
 
 /**
  * The account's known devices - backs pickers like "which Carbon terminal
@@ -92,6 +93,7 @@ export function registerDeviceRoutes(app: FastifyInstance, db: Database.Database
       db.prepare('INSERT INTO device_revocations (accountId, deviceId, revokedAt) VALUES (?, ?, ?) ON CONFLICT (accountId, deviceId) DO UPDATE SET revokedAt = excluded.revokedAt').run(claims.accountId, id, now);
       return sessions;
     })();
+    audit(db, req, 'device.removed', { target: id });
     return { ok: true, sessionsRevoked: revoked };
   });
 }

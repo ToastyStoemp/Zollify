@@ -129,6 +129,67 @@ export async function saveFile(filename: string, content: string | Blob, mimeTyp
   downloadBlob(filename, typeof content === 'string' ? new Blob([content], { type: mimeType }) : content);
 }
 
+/** Somewhere a file is written to piece by piece, as it arrives. */
+export interface FileSink {
+  write(bytes: Uint8Array): Promise<void>;
+  /** The file is complete: keep it. */
+  close(): Promise<void>;
+  /** Something failed: leave no half file behind. */
+  abort(): Promise<void>;
+}
+
+/** In the app: pieces go straight to the file the user picked, so the whole never sits in the WebView's memory. */
+function deviceSink(share: NonNullable<ReturnType<typeof nativePlugin>>): FileSink {
+  let held: Uint8Array[] = [];
+  let heldBytes = 0;
+  // One bridge call per SAVE_CHUNK, not per network packet.
+  const flush = async (): Promise<void> => {
+    if (!heldBytes) return;
+    const blob = new Blob(held as BlobPart[]);
+    held = [];
+    heldBytes = 0;
+    for (let at = 0; at < blob.size; at += SAVE_CHUNK) await share.writeChunk!({ data: await toBase64(blob.slice(at, at + SAVE_CHUNK)) });
+  };
+  return {
+    write: async (bytes) => {
+      held.push(bytes);
+      heldBytes += bytes.length;
+      if (heldBytes >= SAVE_CHUNK) await flush();
+    },
+    close: async () => {
+      await flush();
+      await share.endSave!();
+    },
+    abort: async () => void (await share.abortSave?.().catch(() => undefined)),
+  };
+}
+
+/** In a browser, and in an app without chunked saving: the pieces are gathered and handed over as one file. */
+function gatheringSink(filename: string, mimeType: string): FileSink {
+  const parts: Uint8Array[] = [];
+  return {
+    write: async (bytes) => void parts.push(bytes),
+    close: () => saveFile(filename, new Blob(parts as BlobPart[], { type: mimeType }), mimeType),
+    abort: async () => void parts.splice(0),
+  };
+}
+
+/**
+ * Opens a file to save a download into while it arrives. In the app the save
+ * dialog comes first; null means the user cancelled it.
+ */
+export async function openFileSink(filename: string, mimeType: string): Promise<FileSink | null> {
+  const share = nativePlugin('FileShare');
+  if (!share?.beginSave || !share.writeChunk || !share.endSave) return gatheringSink(filename, mimeType);
+  let opened: { opened?: boolean };
+  try {
+    opened = (await share.beginSave({ filename, mimeType })) as { opened?: boolean };
+  } catch {
+    return gatheringSink(filename, mimeType); // an app without chunked saving
+  }
+  return opened.opened ? deviceSink(share) : null;
+}
+
 /**
  * Opens a document for reading or printing: a new tab on the web, the
  * device's own viewer in the app. Returns false when the web tab was blocked

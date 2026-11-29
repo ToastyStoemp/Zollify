@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import { api } from '../api';
+import { sdk } from '../runtime';
 import { choiceOf, emptyChoice, retentionLine, type CustomerChoice, type CustomerContact } from '../customer-form';
 
 /**
@@ -12,6 +13,8 @@ import { choiceOf, emptyChoice, retentionLine, type CustomerChoice, type Custome
 const props = defineProps<{ modelValue: CustomerChoice; keepDays: number; duplicates: CustomerContact[] }>();
 const emit = defineEmits<{ 'update:modelValue': [CustomerChoice]; 'use-duplicate': [CustomerContact]; 'add-anyway': [] }>();
 
+/** A helper tied to events never searches the customer book (the server refuses it): they type the customer in. */
+const isHelper = computed(() => (sdk().account()?.allowedEventIds?.length ?? 0) > 0);
 const query = ref('');
 const results = ref<CustomerContact[]>([]);
 const searching = ref(false);
@@ -65,6 +68,7 @@ const change = (): void => emit('update:modelValue', emptyChoice());
     </div>
 
     <template v-else>
+      <template v-if="!isHelper">
       <label class="find">Find a customer <small>name, email or phone</small>
         <input v-model="query" type="search" autocomplete="off" placeholder="Start typing to find someone on file" @input="onSearch" />
       </label>
@@ -76,6 +80,7 @@ const change = (): void => emit('update:modelValue', emptyChoice());
       <p v-else-if="query.trim().length >= 2 && !searching" class="hint">Nobody found. Fill in the details below to add them.</p>
 
       <p class="or">or a new customer</p>
+      </template>
       <label>Name <input :value="modelValue.name" type="text" maxlength="120" required autocomplete="off" @input="set({ name: field($event) })" /></label>
       <div class="two">
         <label>Email <input :value="modelValue.email" type="email" maxlength="254" autocomplete="off" @input="set({ email: field($event) })" /></label>

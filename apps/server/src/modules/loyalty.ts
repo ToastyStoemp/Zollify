@@ -17,21 +17,7 @@ import {
   type LoyaltyStanding,
   type Transaction,
 } from '@zollify/shared';
-import {
-  isPlainEmail,
-  isSandbox,
-  issueChallenge,
-  makeSecretBox,
-  reasonOf,
-  reduceTransactions,
-  reportProblem,
-  resolveProblem,
-  verifyChallenge,
-  type ModuleContext,
-  type ModuleServices,
-  type PublicModuleContext,
-  type ServerModule,
-} from '@zollify/server-core';
+import { isPlainEmail, isSandbox, issueChallenge, makeSecretBox, reasonOf, reduceTransactions, reportProblem, resolveProblem, verifyChallenge, erased, type ModuleContext, type ModuleServices, type PublicModuleContext, type ServerModule, withoutCredentials, withUser, audit } from '@zollify/server-core';
 import { code128Svg } from './barcode';
 import { ensureClass, parseServiceAccount, saveLink, upsertObject, WalletError, type FetchFn, type WalletCard, type WalletConfig, type WalletProgramme } from './google-wallet';
 import { POW_SOLVER_JS } from './pow-client';
@@ -432,9 +418,12 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
     // Staff read a card at the till; the programme, the members and Google's key are the admins'.
     minRole: 'member',
     migrate,
-    onAccountDeleted(db, accountId) {
-      for (const t of ['loyalty_settings', 'loyalty_google', 'loyalty_members', 'loyalty_ledger']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
-    },
+    accountData: [
+      erased('loyalty_settings', 'The loyalty programme and the token of its public join page', 'merchant', withoutCredentials('joinToken')),
+      erased('loyalty_google', "Google Wallet issuer and the booth's encrypted service-account key", 'merchant', withoutCredentials('serviceAccount')),
+      withUser(erased('loyalty_members', 'Loyalty members: card code, email, name', 'customers', withoutCredentials('confirmHash')), { retain: { reason: "The email here is a customer's, not a login's: a customer record is not staff access and follows the customer retention rules", period: 'until the member is erased or the account deleted' } }, 'email = @email'),
+      erased('loyalty_ledger', 'Points earned and spent per member, with the sale and the staff member', 'customers, staff', 'rows'),
+    ],
 
     // Sales as they sync: a member's sale earns, a reverted one gives back. Test sales (test mode) earn nothing - no real card is stamped by a rehearsal.
     onOps: (svc, accountId, ops) => {
@@ -627,6 +616,7 @@ export function loyaltyServerModule(jwtSecret: string): ServerModule {
         if (me.role === 'member') return reply.code(403).send(forbidden);
         if (!memberById(db, me.accountId, req.params.id)) return reply.code(404).send(bad('No such member.'));
         eraseMember(db, me.accountId, req.params.id);
+        audit(db, req, 'loyalty.member_erased', { target: req.params.id });
         return { ok: true };
       });
 

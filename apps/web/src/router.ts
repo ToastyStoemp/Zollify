@@ -13,6 +13,7 @@ export const router: Router = createRouter({
   routes: [
     { path: '/', redirect: '/home' },
     { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/reset-password', name: 'reset-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
     { path: '/home', name: 'home', component: () => import('./views/HomeView.vue') },
     { path: '/welcome', name: 'welcome', component: () => import('./views/WelcomeView.vue'), meta: { minRole: 'admin' } },
     { path: '/events', name: 'events', component: () => import('./views/EventsView.vue'), props: { mode: 'events' } },

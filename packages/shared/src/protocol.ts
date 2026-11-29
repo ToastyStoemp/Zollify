@@ -244,6 +244,11 @@ export interface AuthUser {
   /** Event ids a restricted "helper" is limited to; null/absent = full access. */
   allowedEventIds?: string[] | null;
   profile?: AccountProfile;
+  /**
+   * Whether this person leads the store: its longest-standing admin, or the
+   * server owner in their own account. Only they may wipe or delete it.
+   */
+  lead?: boolean;
 }
 
 export interface TokenResponse {

@@ -23,20 +23,9 @@ import {
   type InventoryItem,
   type SalesEvent,
   type Transaction,
+  type ArtistInvoice,
 } from '@zollify/shared';
-import {
-  isEnabled,
-  isSandbox,
-  sameWorld,
-  setEnabled,
-  parseProfile,
-  reduceEvents,
-  reduceMerges,
-  reduceProducts,
-  reduceTransactions,
-  type ModuleContext,
-  type ServerModule,
-} from '@zollify/server-core';
+import { isEnabled, isSandbox, sameWorld, setEnabled, parseProfile, reduceEvents, reduceMerges, reduceProducts, reduceTransactions, erased, type AccountTable, type ModuleContext, type ServerModule, withoutCredentials, type BooksRecords, dayToMs } from '@zollify/server-core';
 import { migratePlanner, plannerForArtist, registerPlanner, rentalsOf } from './consignment-planner';
 import { migrateProgramme, programmeForArtist, registerProgramme, registerProgrammePublic } from './consignment-programme';
 import { followArtistChanges, migrateSharing, registerSharing, syncShared } from './consignment-sharing';
@@ -118,21 +107,67 @@ export interface ConsignorRow {
   updatedAt: number;
 }
 
+const docOf = (r: Record<string, unknown>): Record<string, unknown> => (r.doc && typeof r.doc === 'object' ? (r.doc as Record<string, unknown>) : {});
+
+const PAYOUT_BOOKS: BooksRecords = {
+  reason: 'Money paid out to artists: the other half of every invoice issued to them',
+  recordedAt: `COALESCE(${dayToMs("json_extract(doc, '$.date')")}, createdAt)`,
+  csv: {
+    file: 'consignment-payouts.csv',
+    header: ['Date', 'Artist id', 'Store id', 'Amount', 'Currency', 'Note', 'Payout id'],
+    row: (r) => {
+      const d = docOf(r);
+      return [d.date, r.consignorId, d.storeId ?? '', d.amount, d.currency, d.note ?? '', r.id];
+    },
+  },
+};
+
+const INVOICE_BOOKS: BooksRecords = {
+  reason: 'Invoices issued to artists, numbered without gaps',
+  recordedAt: `COALESCE(${dayToMs("json_extract(doc, '$.date')")}, ${dayToMs("year || '-12-31'")})`,
+  csv: {
+    file: 'consignment-invoices.csv',
+    header: ['Number', 'Date', 'Period from', 'Period to', 'Artist', 'Artist VAT number', 'Currency', 'Total', 'Lines', 'Artist id'],
+    row: (r) => {
+      const d = docOf(r) as Partial<ArtistInvoice>;
+      const lines = (d.lines ?? []).map((l) => `${l.text}: ${l.amount}`).join(' | ');
+      return [r.number, d.date ?? '', d.period?.from ?? r.periodFrom, d.period?.to ?? '', d.consignorName ?? '', d.consignorVatId ?? '', r.currency, d.total ?? '', lines, r.consignorId];
+    },
+  },
+};
+
 /** Every table the consignment modules keep per account (store side and artist side share them). */
-const CONSIGNMENT_TABLES = [
-  'consignors',
-  'consignment_payouts',
-  'consignment_planner',
-  'consignment_signups',
-  'consignment_public',
-  'consignment_shares',
-  'consignment_pricing',
-  'consignment_shared_images',
-  'consignment_shipments',
-  'consignment_stock_log',
-  'consignment_fees',
-  'consignment_settings',
-  'consignment_reports_sent',
+const CONSIGNMENT_TABLES: AccountTable[] = [
+  erased('consignors', 'The artists a store sells for: name, contact, VAT number, bank details, terms', 'artists (consignors)', withoutCredentials('linkCodeHash', 'inviteCode')),
+  erased('consignment_payouts', 'Payouts made to artists', 'artists (consignors)', 'rows', { books: PAYOUT_BOOKS }),
+  erased('consignment_planner', 'Shelf plan, workshops and setups per artist', 'artists (consignors)', 'rows'),
+  erased('consignment_signups', 'People signed up for a workshop on the public page: name, email', 'customers (workshop visitors)', withoutCredentials('tokenHash')),
+  erased('consignment_public', 'The token of the public workshop page', 'none', { omit: 'Only the token of a public page: a link that stops working with the account, not a record' }),
+  erased('consignment_shares', "Which of an artist's products a store may sell", 'none', 'rows'),
+  erased('consignment_pricing', 'Price agreements per artist', 'none', 'rows'),
+  erased('consignment_shared_images', 'Which product images are shared with a store', 'none', 'rows'),
+  erased('consignment_shipments', 'Stock an artist sent to a store', 'artists (consignors)', 'rows'),
+  erased('consignment_stock_log', 'Stock movements per artist', 'none', 'rows'),
+  erased('consignment_fees', 'Fees a store charged an artist', 'artists (consignors)', 'rows', { books: { reason: 'Fees charged to an artist: they are lines on the invoices issued', recordedAt: 'createdAt' } }),
+  erased('consignment_settings', "The store's books settings: time zone, invoice prefix, accounts", 'merchant', 'rows'),
+  erased('consignment_reports_sent', 'Which period reports were already emailed', 'none', 'rows'),
+  {
+    table: 'consignment_invoices',
+    holds: 'Invoices issued to artists: numbered from a gap-free sequence per year and never rewritten',
+    personal: 'artists (consignors): name, VAT number',
+    // With the account gone nobody can read them: the store takes its invoices along (the account export) before it deletes.
+    onDelete: 'erase',
+    export: 'rows',
+    books: INVOICE_BOOKS,
+    // A wipe never removed these. Kept on purpose now: a store that goes on must not hand out an
+    // invoice number twice, and an issued invoice is a bookkeeping record the backup does not carry.
+    onWipe: {
+      retain: {
+        reason: 'Issued invoices are bookkeeping records and their numbers must stay unique and gap-free for a store that continues; the backup export does not include them',
+        period: 'the bookkeeping retention period (10 years is the longest in the EU countries served), or until the account is deleted',
+      },
+    },
+  },
 ];
 /** Rent is charged by the store's calendar day (its books time zone). */
 const today = (db: Database.Database, accountId: string): string => localDay(Date.now(), booksSettings(db, accountId).timeZone);
@@ -259,8 +294,8 @@ export const consignmentServerModule: ServerModule = {
     migrateStock(db);
     migrateBooks(db);
   },
+  accountData: CONSIGNMENT_TABLES,
   onAccountDeleted: (db, accountId) => {
-    for (const t of CONSIGNMENT_TABLES) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
     // Stores that had this account as a linked (or invited) artist keep the consignor, unlinked.
     db.prepare('UPDATE consignors SET linkedAccountId = NULL WHERE linkedAccountId = ?').run(accountId);
     db.prepare('UPDATE consignors SET offerAccountId = NULL WHERE offerAccountId = ?').run(accountId);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { saveFile } from '../native';
+import { openFileSink, saveFile } from '../native';
 
 /** A large file goes to Android in pieces, never as one base64 string the app may not have room for. */
 const calls: { name: string; arg?: unknown }[] = [];
@@ -44,5 +44,43 @@ describe('saving a file in the app', () => {
     fakeApp({ beginSave: async () => Promise.reject(new Error('not implemented')), saveToDevice: async () => ({ saved: true }) });
     await saveFile('b.zip', big, 'application/zip');
     expect(calls.map((c) => c.name)).toEqual(['beginSave', 'saveToDevice']);
+  });
+});
+
+/** A download saved while it arrives (the account export): the app never holds the whole file. */
+describe('saving a download as it arrives', () => {
+  const piece = (n: number, fill: number): Uint8Array => new Uint8Array(n).fill(fill);
+
+  it('writes the pieces to the picked file in order and ends the save', async () => {
+    const written: number[] = [];
+    fakeApp({
+      beginSave: async () => ({ opened: true }),
+      writeChunk: async (arg) => {
+        for (const c of atob((arg as { data: string }).data)) written.push(c.charCodeAt(0));
+      },
+      endSave: async () => ({ saved: true }),
+    });
+    const sink = (await openFileSink('export.zip', 'application/zip'))!;
+    await sink.write(piece(500_000, 1));
+    await sink.write(piece(500_000, 2));
+    expect(written.length).toBeGreaterThan(0); // already on its way before the download ends
+    await sink.write(piece(10, 3));
+    await sink.close();
+    expect(written.length).toBe(1_000_010);
+    expect([written[0], written[499_999], written[500_000], written.at(-1)]).toEqual([1, 1, 2, 3]);
+    expect(calls.at(-1)!.name).toBe('endSave');
+  });
+
+  it('leaves no half file when the download breaks off', async () => {
+    fakeApp({ beginSave: async () => ({ opened: true }), writeChunk: async () => ({}), endSave: async () => ({}), abortSave: async () => ({}) });
+    const sink = (await openFileSink('export.zip', 'application/zip'))!;
+    await sink.write(piece(10, 1));
+    await sink.abort();
+    expect(calls.map((c) => c.name)).toEqual(['beginSave', 'abortSave']);
+  });
+
+  it('is nothing when the save dialog is cancelled', async () => {
+    fakeApp({ beginSave: async () => ({ opened: false }), writeChunk: async () => ({}), endSave: async () => ({}) });
+    expect(await openFileSink('export.zip', 'application/zip')).toBeNull();
   });
 });

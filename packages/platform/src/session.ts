@@ -31,6 +31,7 @@ function toSnapshot(user: TokenResponse['user']): AccountSnapshot {
     role: user.role as Role,
     allowedEventIds: user.allowedEventIds ?? null,
     profile: user.profile ?? emptyProfile(),
+    lead: user.lead === true,
   };
 }
 
@@ -239,6 +240,23 @@ export function clearSession(): void {
   activeUserId.value = null;
   setAccount(null);
   remember(null);
+}
+
+/**
+ * Changes the signed-in person's password. The server signs every other
+ * device out and keeps this one: it is told which session is this device's
+ * (the cookie on the web, the stored token in the Android app) and answers
+ * with an access token that is still good. Returns how many sessions ended.
+ */
+export async function changePassword(currentPassword: string, newPassword: string, code?: string): Promise<number> {
+  const refreshToken = isNative() ? getStoredRefreshToken() : null;
+  const res = (await deviceFetch('/auth/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword, ...(code ? { code } : {}), ...(refreshToken ? { refreshToken } : {}) }),
+  })) as { accessToken: string; sessionsEnded: number };
+  accessToken.value = res.accessToken;
+  expiresAt.value = expiryFromJwt(res.accessToken) || Date.now() + 60_000;
+  return res.sessionsEnded;
 }
 
 /**
@@ -502,6 +520,33 @@ export async function authFetchAs(userId: string | null, path: string, options: 
     throw httpError(res.status, body, message);
   }
   return body;
+}
+
+/**
+ * An authenticated request whose answer is a file, handed back unread so it
+ * can be saved as it arrives. No time limit: a download takes as long as it
+ * takes. A refusal is thrown like `authFetch` throws it, with the server's
+ * words and its body.
+ */
+export async function authDownload(path: string): Promise<Response> {
+  const userId = activeUserId.value;
+  const personToken = (): string | null | undefined => (userId ? people.get(userId)?.token : null);
+  if (userId && personToken()) {
+    if (Date.now() >= people.get(userId)!.expiresAt - REFRESH_SKEW_MS) await renewPerson(userId);
+  } else if (!tokenIsFresh() && account.value !== null) await refreshAccessToken();
+
+  const send = (): Promise<Response> => {
+    const headers = new Headers(nativeHeaders());
+    const token = personToken() ?? accessToken.value;
+    if (token) headers.set('authorization', `Bearer ${token}`);
+    return fetch(`${apiBase}${path}`, { headers, credentials: 'same-origin' });
+  };
+  let res = await send();
+  if (res.status === 401 && (userId && personToken() ? await renewPerson(userId) : await refreshAccessToken())) res = await send();
+  if (res.ok) return res;
+  const body = await parseBody(res).catch(() => null);
+  const said = typeof body === 'object' && body !== null ? (body as { message?: unknown; error?: unknown }) : {};
+  throw httpError(res.status, body, typeof said.message === 'string' ? said.message : typeof said.error === 'string' ? said.error : `Request failed with ${res.status}`);
 }
 
 /**

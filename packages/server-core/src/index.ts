@@ -42,6 +42,13 @@ export {
   type RequestIdentity,
   type Role,
 } from './modules/mount';
+export { erased, withUser, userLinkedTables, removeUserRows, accountRows, actionFor, collectAccountData, dayToMs, isExported, keptAsBooks, redactedOf, withoutCredentials, type AccountData, type AccountTable, type BooksCsv, type BooksRecords, type ExportRule, type ExportView, type FileColumn, type ServerTable, type DataAction, type Retain, type ErasureMode, type UserAction, type UserLink } from './account-data';
+export { exportFileName, safePathPart, CORE_ACCOUNT_FILES, type AccountFiles } from './account-files';
+export { writeAccountExport, exportFileNameFor, EXPORT_SCHEMA_VERSION, type ExportRequest, type ExportSummary } from './account-export';
+export { retentionVerdict, retentionMessage, type RetentionVerdict, type RetentionReason } from './account-retention';
+export { fingerprintOf, type Fingerprint } from './account-rows';
+export { accountFootprint, allTables, columnsOf, dataFiles, misfiledServerTables, needlesOf, seedEveryAccountTable, undeclaredTables, type AccountNeedles, type SeedIdentity } from './account-audit';
+export { audit, listAudit, pruneAudit, summariseIp, AUDIT_ACTIONS, AUDIT_RETENTION_MS, type AuditAction, type AuditEntry, type AuditRow } from './audit-log';
 export { registerModuleRoutes } from './routes/modules';
 export { appendOps, type ServerOpInput } from './routes/sync';
 export { createMailer, isPlainEmail, type Mailer, type MailMessage } from './mailer';

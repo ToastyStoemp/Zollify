@@ -2,8 +2,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type Database from 'better-sqlite3';
 import argon2 from 'argon2';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   ArtistDetailsSchema,
   VatProfileSchema,
@@ -26,6 +24,9 @@ import { makeSecretBox } from './secretbox';
 import { parseDevice, lookupGeo, geoEnabled } from './session-info';
 import { touchDevice as touchDeviceRow } from './db';
 import { registerGoogleAuthRoutes } from './google-auth';
+import { endAccessTokens, sessionEpoch } from './sessions';
+import { audit } from './audit-log';
+import { eraseRefusal, isPrincipal } from './team-rules';
 
 const ACCESS_TTL = '15m';
 const DAY = 24 * 3600 * 1000;
@@ -61,6 +62,8 @@ export interface JwtClaims {
   dev?: string;
   /** Issued at, seconds - set by the JWT library. */
   iat?: number;
+  /** The user's session epoch when the token was issued (sessions.ts); absent on tokens from before it existed, which counts as 0. */
+  se?: number;
 }
 
 /**
@@ -71,7 +74,7 @@ export interface JwtClaims {
  * Those need the person's own sign-in.
  */
 const TILL_DENIED: [RegExp, RegExp][] = [
-  [/./, /^\/api\/(invites|tokens|webhooks|problems|admin|link|2fa\/(setup|enable|disable)|account\/(delete|wipe)|users\/me\/delete|auth\/(unlock|unlock-badge|link)(\/|$))/],
+  [/./, /^\/api\/(invites|tokens|webhooks|problems|admin|link|team|2fa\/(setup|enable|disable)|account\/(delete|wipe|export)|users\/me\/delete|auth\/(unlock|unlock-badge|link|password)(\/|$))/],
   [/^(?!GET)/, /^\/api\/(device-users|sessions|devices|users\/[^/]+\/events)(\/|$)/],
   [/./, /^\/api\/modules\/(toggle|reload)$/],
   [/^(?!GET)/, /^\/api\/m\/(tax\/config|peppol-be\/access-point|economic\/grant)(\/|$|\?)/],
@@ -110,8 +113,10 @@ function tillPaths(url: string, routePattern?: string): string[] {
  * on that device. Returns an error, or null with `claims.role` refreshed.
  */
 export function checkClaims(db: Database.Database, claims: JwtClaims, method: string, url: string, routePattern?: string): { code: number; error: string } | null {
-  const row = db.prepare('SELECT accountId, role FROM users WHERE id = ?').get(claims.sub) as { accountId: string; role: UserRole } | undefined;
+  const row = db.prepare('SELECT accountId, role, sessionEpoch FROM users WHERE id = ?').get(claims.sub) as { accountId: string; role: UserRole; sessionEpoch: number } | undefined;
   if (!row || row.accountId !== claims.accountId) return { code: 401, error: 'Not authenticated' };
+  // Signed out everywhere since this token was issued (sessions.ts).
+  if ((claims.se ?? 0) !== row.sessionEpoch) return { code: 401, error: 'Signed out - sign in again.' };
   claims.role = row.role;
   if (claims.dev) {
     // The device was removed from the account after this token was issued.
@@ -166,6 +171,8 @@ export function toAuthUser(db: Database.Database, user: UserRow): AuthUser {
     id: user.id, email: user.email, role: user.role, accountId: user.accountId, accountName: account.name,
     allowedEventIds: parseAllowedEvents(row?.allowedEventIds),
     profile: parseProfile(account.profile),
+    // Read fresh on every /api/auth/me, so the app's controls follow when the lead admin changes.
+    lead: isPrincipal(db, user),
   };
 }
 
@@ -205,8 +212,18 @@ export function parseProfile(raw: string | null | undefined): AccountProfile {
 
 /** A bare access token, for a person unlocking a shared till: no refresh token, see device-users.ts. */
 export function issueAccessToken(app: FastifyInstance, user: Pick<UserRow, 'id' | 'accountId' | 'role'>, tillDeviceId: string): string {
-  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, till: tillDeviceId };
+  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, till: tillDeviceId, se: sessionEpoch(app.db, user.id) };
   return app.jwt.sign(claims, { expiresIn: ACCESS_TTL });
+}
+
+/**
+ * A fresh access token for the session a request came with, in the user's
+ * current session epoch - for the one device that stays signed in when all
+ * the others are signed out.
+ */
+export function reissueAccessToken(app: FastifyInstance, claims: JwtClaims): string {
+  const next: JwtClaims = { sub: claims.sub, accountId: claims.accountId, role: claims.role, ...(claims.dev ? { dev: claims.dev } : {}), se: sessionEpoch(app.db, claims.sub) };
+  return app.jwt.sign(next, { expiresIn: ACCESS_TTL });
 }
 
 export async function issueTokens(
@@ -215,7 +232,7 @@ export async function issueTokens(
   user: UserRow,
   session: SessionInfo = {},
 ): Promise<TokenResponse> {
-  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, ...(session.deviceId ? { dev: session.deviceId } : {}) };
+  const claims: JwtClaims = { sub: user.id, accountId: user.accountId, role: user.role, ...(session.deviceId ? { dev: session.deviceId } : {}), se: sessionEpoch(db, user.id) };
   const accessToken = app.jwt.sign(claims, { expiresIn: ACCESS_TTL });
   const refreshToken = randomBytes(32).toString('hex');
   const now = Date.now();
@@ -314,11 +331,49 @@ export interface AuthHooks {
   /** A new account was created with an invite code (not on joining an existing one). */
   /** A new account (not a user joining an existing one). `inviteCode` is set when an invite created it. */
   accountCreated?(e: { accountId: string; userId: string; inviteCode?: string }): void;
-  /** An account is being deleted; runs inside the deleting transaction so modules drop their rows with it. */
-  accountDeleted?(accountId: string): void;
+  /**
+   * Erases the account: every row and file kept for it, in one transaction
+   * (account-erasure.ts). The route only decides who may ask.
+   */
+  deleteAccount(accountId: string): void;
+  /**
+   * Whether the account's bookkeeping records allow deleting it now
+   * (account-retention.ts): null to go ahead, or what to tell the caller.
+   */
+  deleteRefusal(accountId: string): Promise<object | null>;
 }
 
-export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, jwtSecret: string, dataDir: string, hooks: AuthHooks = {}): void {
+/**
+ * Per person of the account: the API tokens still working and the invites
+ * nobody used yet that they made - what stops working when they are removed
+ * (account-data.ts revokes the one and deletes the other), so the Remove
+ * dialog can say so before anyone confirms.
+ */
+export function madeBy(db: Database.Database, accountId: string, now = Date.now()): Map<string, { apiTokens: number; pendingInvites: number }> {
+  const out = new Map<string, { apiTokens: number; pendingInvites: number }>();
+  const entry = (id: string) => out.get(id) ?? out.set(id, { apiTokens: 0, pendingInvites: 0 }).get(id)!;
+  const tokens = db.prepare('SELECT createdBy AS id, COUNT(*) AS n FROM api_tokens WHERE accountId = ? AND createdBy IS NOT NULL AND revokedAt IS NULL GROUP BY createdBy').all(accountId) as { id: string; n: number }[];
+  for (const t of tokens) entry(t.id).apiTokens = t.n;
+  // An invite for a new account has no accountId; it still counts for the person in this account who made it.
+  const invites = db
+    .prepare('SELECT i.createdBy AS id, COUNT(*) AS n FROM invites i JOIN users u ON u.id = i.createdBy WHERE u.accountId = ? AND i.usedBy IS NULL AND i.expiresAt > ? GROUP BY i.createdBy')
+    .all(accountId, now) as { id: string; n: number }[];
+  for (const i of invites) entry(i.id).pendingInvites = i.n;
+  return out;
+}
+
+/** Re-verifies a person's own password - the gate in front of irreversible actions (deleting, wiping). */
+export async function ownPasswordOk(db: Database.Database, userId: string, password: unknown): Promise<boolean> {
+  const row = db.prepare('SELECT passwordHash FROM users WHERE id = ?').get(userId) as { passwordHash: string } | undefined;
+  if (!row) return false;
+  try {
+    return await argon2.verify(row.passwordHash, String(password ?? ''));
+  } catch {
+    return false;
+  }
+}
+
+export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, jwtSecret: string, hooks: AuthHooks): void {
   const box = makeSecretBox(jwtSecret); // encrypts TOTP secrets at rest
   const requireCaptcha = process.env.REQUIRE_CAPTCHA !== '0';
   const has2fa = (u: UserRow): boolean => !!u.totpEnabled;
@@ -425,6 +480,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
           }
         }
       })();
+      if (invite?.accountId) audit(db, req, 'invite.used', { accountId: invite.accountId, actorId: userId, detail: invite.role });
     } catch (e) {
       if (e instanceof Error && e.message === 'INVITE_USED') return { ok: false, code: 409, error: 'This invite code has already been used' };
       if (e instanceof Error && e.message === 'NOT_FIRST') return { ok: false, code: 403, error: 'This server already has an owner - ask them for an invite code.' };
@@ -494,6 +550,8 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     // email takes the same time as a wrong password (no user-enumeration oracle).
     const ok = await argon2.verify(user?.passwordHash ?? DUMMY_HASH, password).catch(() => false);
     if (!user || !ok) {
+      // Only against a real login: an address nobody has belongs to no account, and is not kept.
+      if (user) audit(db, req, 'signin.failed', { accountId: user.accountId, actorId: user.id, detail: 'password' });
       return reply.code(401).send({ error: 'Wrong email or password' });
     }
 
@@ -502,9 +560,13 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     if (has2fa(user) && !deviceTrusted(db, user.id, deviceId, b.trustToken)) {
       const second = checkSecondFactor(db, box, user, b.code);
       if (second === 'missing') return reply.code(401).send({ error: 'Authenticator code required.', needs2fa: true });
-      if (second === 'invalid') return reply.code(401).send({ error: 'Invalid authenticator code.', needs2fa: true });
+      if (second === 'invalid') {
+        audit(db, req, 'signin.failed', { accountId: user.accountId, actorId: user.id, detail: '2fa' });
+        return reply.code(401).send({ error: 'Invalid authenticator code.', needs2fa: true });
+      }
       usedRecovery = second === 'recovery';
     }
+    audit(db, req, 'signin.ok', { accountId: user.accountId, actorId: user.id, detail: usedRecovery ? 'password, recovery code' : 'password' });
 
     db.prepare('UPDATE users SET lastLoginAt = ? WHERE id = ?').run(Date.now(), user.id);
     touchDevice(db, user.accountId, user.id, deviceId, deviceName, parseDevice(req.headers['user-agent']), b.flavor ?? null);
@@ -612,6 +674,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     }
     const codes = generateRecoveryCodes(10);
     db.prepare('UPDATE users SET totpEnabled = 1, recoveryCodes = ? WHERE id = ?').run(JSON.stringify(codes.map(hashRecovery)), claims.sub);
+    audit(db, req, '2fa.enabled', { target: claims.sub });
     return { enabled: true, recovery: codes };
   });
   app.post('/api/2fa/disable', { preHandler: app.authenticate }, async (req, reply) => {
@@ -624,6 +687,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     if (!ok) return reply.code(400).send({ error: 'Enter a valid authenticator or recovery code to disable 2FA.' });
     db.prepare('UPDATE users SET totpSecret = NULL, totpEnabled = 0, recoveryCodes = NULL WHERE id = ?').run(claims.sub);
     clearDeviceTrust(db, claims.sub);
+    audit(db, req, '2fa.disabled', { target: claims.sub });
     return { enabled: false };
   });
 
@@ -646,6 +710,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     const { id } = req.params as { id: string };
     const info = db.prepare('DELETE FROM refresh_tokens WHERE id = ? AND userId = ?').run(id, claims.sub);
     if (!info.changes) return reply.code(404).send({ error: 'Session not found' });
+    audit(db, req, 'sessions.revoked', { target: claims.sub, detail: 'one session' });
     return { ok: true };
   });
   // Log out everywhere except the current device (identified by its deviceId).
@@ -655,7 +720,11 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     const info = keep
       ? db.prepare('DELETE FROM refresh_tokens WHERE userId = ? AND (deviceId IS NULL OR deviceId != ?)').run(claims.sub, keep)
       : db.prepare('DELETE FROM refresh_tokens WHERE userId = ?').run(claims.sub);
-    return { revoked: info.changes };
+    // Without this the other devices kept working for up to 15 minutes, and a shared till unlocked
+    // as this person for the rest of the shift. The device that is kept refreshes once and carries on.
+    endAccessTokens(db, claims.sub);
+    audit(db, req, 'sessions.revoked', { target: claims.sub, detail: 'own other devices' });
+    return { revoked: info.changes, accessToken: reissueAccessToken(app, claims) };
   });
 
   // Current user (with up-to-date role + allowedEventIds) - the client polls this
@@ -683,17 +752,24 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     // A restricted "helper" invite: a member bound to one or more events.
     const events = Array.isArray(body.allowedEventIds) ? body.allowedEventIds.filter((e) => typeof e === 'string' && e) : [];
     const allowedEventIds = !body.newAccount && events.length ? JSON.stringify(events) : null;
+    // The same rule as making someone an admin (team-rules.ts): only the store's principal adds an admin.
+    // Whatever is asked for, the stored role is admin or member - never owner.
+    const inviteRole: 'admin' | 'member' = !allowedEventIds && body.role === 'admin' ? 'admin' : 'member';
+    if (!body.newAccount && inviteRole === 'admin' && !isPrincipal(db, { id: claims.sub, accountId: claims.accountId, role: claims.role })) {
+      return reply.code(403).send({ error: "Only the store's lead admin can invite an admin." });
+    }
     // 16 characters without look-alikes, about 80 bits: not guessable in an invite's 14 days.
     const code = newInviteCode();
     db.prepare('INSERT INTO invites (code, accountId, role, allowedEventIds, createdBy, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       code,
       body.newAccount ? null : claims.accountId,
-      allowedEventIds ? 'member' : body.role === 'admin' ? 'admin' : 'member',
+      inviteRole,
       allowedEventIds,
       claims.sub,
       Date.now(),
       Date.now() + 14 * 24 * 3600 * 1000,
     );
+    audit(db, req, 'invite.created', { detail: body.newAccount ? 'new account' : allowedEventIds ? 'helper' : inviteRole });
     return { code, expiresInDays: 14 };
   });
 
@@ -730,18 +806,20 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     return { deleted: info.changes };
   });
 
-  // Members of the caller's account (admins/owner) - for managing helpers.
+  // Members of the caller's account (admins) - for managing helpers.
   app.get('/api/users', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
     if (claims.role === 'member') return reply.code(403).send({ error: 'Admins only' });
     const rows = db
       .prepare('SELECT id, email, role, allowedEventIds, createdAt, lastLoginAt FROM users WHERE accountId = ? ORDER BY createdAt')
       .all(claims.accountId) as { id: string; email: string; role: UserRole; allowedEventIds: string | null; createdAt: number; lastLoginAt: number | null }[];
+    const made = madeBy(db, claims.accountId);
     return {
       users: rows.map((u) => ({
         id: u.id, email: u.email, role: u.role,
         allowedEventIds: parseAllowedEvents(u.allowedEventIds),
         createdAt: u.createdAt, lastLoginAt: u.lastLoginAt,
+        ...(made.get(u.id) ?? { apiTokens: 0, pendingInvites: 0 }),
       })),
     };
   });
@@ -761,19 +839,11 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     const events = Array.isArray(body.allowedEventIds) ? body.allowedEventIds.filter((e) => typeof e === 'string' && e) : [];
     const value = events.length ? JSON.stringify(events) : null;
     db.prepare('UPDATE users SET allowedEventIds = ? WHERE id = ?').run(value, id);
+    audit(db, req, 'user.role_changed', { target: id, detail: events.length ? `events: ${events.length}` : 'events: all' });
     return { ok: true, allowedEventIds: events.length ? events : null };
   });
 
-  // Re-verify the caller's own password - a gate for irreversible actions.
-  async function passwordOk(userId: string, password: unknown): Promise<boolean> {
-    const row = db.prepare('SELECT passwordHash FROM users WHERE id = ?').get(userId) as { passwordHash: string } | undefined;
-    if (!row) return false;
-    try {
-      return await argon2.verify(row.passwordHash, String(password ?? ''));
-    } catch {
-      return false;
-    }
-  }
+  const passwordOk = (userId: string, password: unknown): Promise<boolean> => ownPasswordOk(db, userId, password);
 
   // Delete the caller's own user, leaving the shared account/data intact. For
   // members (helpers) leaving, and for admins when another admin remains - the
@@ -793,24 +863,26 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     db.transaction(() => {
       db.prepare('DELETE FROM refresh_tokens WHERE userId = ?').run(claims.sub);
       db.prepare('DELETE FROM trusted_devices WHERE userId = ?').run(claims.sub);
+      db.prepare('DELETE FROM pin_misses WHERE userId = ?').run(claims.sub);
       db.prepare('DELETE FROM devices WHERE userId = ?').run(claims.sub);
       // Clear FK references to this user before removing it.
       db.prepare('DELETE FROM invites WHERE usedBy = ? OR createdBy = ?').run(claims.sub, claims.sub);
       db.prepare('UPDATE api_tokens SET createdBy = NULL WHERE createdBy = ?').run(claims.sub);
       db.prepare('DELETE FROM users WHERE id = ?').run(claims.sub);
     })();
+    audit(db, req, 'user.removed', { target: claims.sub, detail: 'left' });
     return { ok: true };
   });
 
   // Delete the caller's entire account: every user, all sync data, images,
-  // tokens, metrics and logs. Account admins/owner only, password-confirmed,
-  // irreversible. This is a client erasing their own workspace for good.
+  // tokens, metrics and logs. Password-confirmed and irreversible: a store
+  // erasing its own workspace for good. Only its principal may (team-rules.ts):
+  // the store's lead admin, or the server owner in their own account - another
+  // admin cannot end the store under the lead admin's feet.
   app.post('/api/account/delete', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only an account admin can delete the account' });
-    // The server owner's own account goes only by the owner's hand.
-    const hasOwner = db.prepare("SELECT 1 FROM users WHERE accountId = ? AND role = 'owner'").get(claims.accountId);
-    if (hasOwner && claims.role !== 'owner') return reply.code(403).send({ error: 'Only the server owner can delete this account' });
+    const refusal = eraseRefusal(db, claims);
+    if (refusal) return reply.code(refusal.code).send({ error: refusal.error });
     const body = (req.body ?? {}) as { password?: string; code?: string };
     if (!(await passwordOk(claims.sub, body.password))) return reply.code(401).send({ error: 'Password is incorrect' });
     const me = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub) as UserRow;
@@ -818,42 +890,22 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       const second = checkSecondFactor(db, box, me, body.code);
       if (second === 'missing' || second === 'invalid') return reply.code(403).send({ error: 'Authenticator code required.', needs2fa: true });
     }
-    const accountId = claims.accountId;
-    db.transaction(() => {
-      const userIds = (db.prepare('SELECT id FROM users WHERE accountId = ?').all(accountId) as { id: string }[]).map((u) => u.id);
-      const delTokens = db.prepare('DELETE FROM refresh_tokens WHERE userId = ?');
-      const delTrust = db.prepare('DELETE FROM trusted_devices WHERE userId = ?');
-      for (const uid of userIds) {
-        delTokens.run(uid);
-        delTrust.run(uid);
-      }
-      // Invites can reference this account's users via createdBy/usedBy even when
-      // the invite itself is for a new account (accountId NULL) - clear all of them.
-      db.prepare(
-        'DELETE FROM invites WHERE accountId = ? OR createdBy IN (SELECT id FROM users WHERE accountId = ?) OR usedBy IN (SELECT id FROM users WHERE accountId = ?)',
-      ).run(accountId, accountId, accountId);
-      for (const table of ['ops', 'images', 'event_files', 'metrics', 'logs', 'feedback', 'api_tokens', 'devices', 'notifications', 'webhooks']) {
-        db.prepare(`DELETE FROM ${table} WHERE accountId = ?`).run(accountId);
-      }
-      hooks.accountDeleted?.(accountId);
-      db.prepare('DELETE FROM users WHERE accountId = ?').run(accountId);
-      db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId);
-    })();
-    // Full-size images live on disk per account - remove that tree too.
-    try {
-      rmSync(join(dataDir, 'images', accountId), { recursive: true, force: true });
-      rmSync(join(dataDir, 'event-files', accountId), { recursive: true, force: true });
-    } catch {
-      /* best-effort: the DB rows are already gone */
-    }
+    // Bookkeeping records still inside their retention period go only after a complete export was
+    // downloaded. Asked last, right before the erasure, so nothing can be sold in between.
+    const retention = await hooks.deleteRefusal(claims.accountId);
+    if (retention) return reply.code(409).send(retention);
+    // Written first, so a deletion that fails leaves the request on record; one that succeeds takes the trail with it.
+    audit(db, req, 'account.delete');
+    // Which tables and files go is declared in one place (account-data.ts), not listed here.
+    hooks.deleteAccount(claims.accountId);
     return { ok: true };
   });
 
   // ── Scoped API tokens (machine access, e.g. the ZollTax accounting bridge) ──
-  // Admins/owners mint a read-only token so a config never holds a password.
+  // Admins mint a read-only token so a config never holds a password.
   app.post('/api/tokens', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins or the owner can create tokens' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins can create tokens' });
     const body = (req.body ?? {}) as { name?: string; scopes?: string };
     const scopes = body.scopes?.trim() || 'data:read';
     const token = `zt_${randomBytes(24).toString('hex')}`;
@@ -861,6 +913,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
     db.prepare(
       'INSERT INTO api_tokens (id, accountId, name, tokenHash, scopes, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ).run(id, claims.accountId, body.name?.trim() || 'API token', sha256(token), scopes, claims.sub, Date.now());
+    audit(db, req, 'token.created', { target: id, detail: scopes });
     // The plaintext token is shown exactly once - only its hash is stored.
     return { id, token, name: body.name?.trim() || 'API token', scopes };
   });
@@ -876,12 +929,13 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
 
   app.delete('/api/tokens/:id', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins or the owner can revoke tokens' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins can revoke tokens' });
     const { id } = req.params as { id: string };
     const info = db
       .prepare('UPDATE api_tokens SET revokedAt = ? WHERE id = ? AND accountId = ? AND revokedAt IS NULL')
       .run(Date.now(), id, claims.accountId);
     if (!info.changes) return reply.code(404).send({ error: 'Token not found' });
+    audit(db, req, 'token.revoked', { target: id });
     return { revoked: true };
   });
 
@@ -890,7 +944,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
   // out from under itself by accident.
   app.delete('/api/tokens/:id/purge', { preHandler: app.authenticate }, async (req, reply) => {
     const claims = req.user as JwtClaims;
-    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins or the owner can delete tokens' });
+    if (claims.role === 'member') return reply.code(403).send({ error: 'Only admins can delete tokens' });
     const { id } = req.params as { id: string };
     const info = db
       .prepare('DELETE FROM api_tokens WHERE id = ? AND accountId = ? AND revokedAt IS NOT NULL')

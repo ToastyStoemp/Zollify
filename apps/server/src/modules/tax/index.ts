@@ -4,20 +4,8 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
 import { RATES_KEY, addDuePerDiems, eventsFor as eventsOf, kvFor, opsFor as opsForAccount, readRates as readRatesOf } from './auto-perdiem';
-import {
-  checkQuota,
-  decodeUpload,
-  makeSecretBox,
-  reduceMerges,
-  reduceTransactions,
-  reasonOf,
-  reportProblem,
-  resolveProblem,
-  sendRefusal,
-  type ModuleContext,
-  type ServerModule,
-} from '@zollify/server-core';
-import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, redactConfig, type TaxConfig } from './config';
+import { checkQuota, decodeUpload, makeSecretBox, reduceMerges, reduceTransactions, reasonOf, reportProblem, resolveProblem, sendRefusal, erased, type ModuleContext, type ServerModule, exportFileName, type BooksRecords, dayToMs, withUser } from '@zollify/server-core';
+import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, exportedSettings, redactConfig, type TaxConfig } from './config';
 import { MyposClient, loadMyposConfig, summarize } from './mypos';
 import { SumupClient, loadSumupConfig } from './sumup';
 import { ShopifyOrdersClient, loadShopifyConfig } from './shopify';
@@ -79,6 +67,32 @@ const STAFF_ROUTES = new Set([
   'POST /card-payments/:id/add',
   'DELETE /card-payments/:id',
 ]);
+
+const categoryLabel = (id: unknown): string => EXPENSE_CATEGORIES.find((c) => c.id === id)?.label ?? String(id ?? '');
+const dayOf = (ms: unknown): string => (typeof ms === 'number' ? new Date(ms).toISOString().slice(0, 10) : '');
+
+/** An attached invoice in the export, named so it sorts by date and says who it is from. */
+const invoiceFileName = (r: Record<string, unknown>): string => exportFileName(String(r.invoiceName ?? 'invoice.pdf'), '', `${String(r.date)}_${String(r.vendor)}_${String(r.id).slice(0, 8)}`);
+
+const EXPENSE_BOOKS: BooksRecords = {
+  reason: 'The expense ledger, with the invoice or receipt behind each cost',
+  recordedAt: `COALESCE(${dayToMs('date')}, createdAt)`,
+  csv: {
+    file: 'expenses.csv',
+    header: ['Date', 'Category', 'Vendor', 'Note', 'Amount', 'Currency', 'Event id', 'Invoice file', 'Booked voucher', 'Paid with', 'Expense id'],
+    row: (r, files) => [r.date, categoryLabel(r.category), r.vendor, r.note, Number(r.amountMinor) / 100, r.currency, r.eventId, files.invoiceBytes ?? '', r.bookedVoucherId ?? '', r.paidFrom ?? '', r.id],
+  },
+};
+
+const CARD_PAYMENT_BOOKS: BooksRecords = {
+  reason: 'Card payments the business made, as seen on the phone: the proof of payment behind an expense',
+  recordedAt: 'at',
+  csv: {
+    file: 'card-payments.csv',
+    header: ['Date', 'Merchant paid', 'Amount', 'Currency', 'Card (last four)', 'Expense id', 'Payment id'],
+    row: (r) => [dayOf(r.at), r.merchant, Number(r.amountMinor) / 100, r.currency, r.last4, r.addedExpenseId ?? '', r.id],
+  },
+};
 
 function migrate(db: Database.Database): void {
   db.exec(`
@@ -239,9 +253,36 @@ export function taxServerModule(jwtSecret: string): ServerModule {
     // Staff only get to add an expense (see STAFF_ROUTES); the books are the admins'.
     minRole: 'member',
     migrate,
-    onAccountDeleted: (db, accountId) => {
-      for (const t of ['tax_config', 'tax_cache', 'tax_expenses', 'tax_bookings', 'tax_ai_usage']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
-    },
+    accountData: [
+      erased(
+        'tax_config',
+        'Bookkeeping settings and the encrypted keys of connected services',
+        'merchant',
+        { omit: 'One encrypted record holding the keys of connected services (accounting, card terminals, web shop, AI) beside their settings. The settings are exported on their own, without any key: data/tax_settings.json' },
+        {
+          exportView: {
+            as: 'tax_settings',
+            holds: 'Bookkeeping connections: per service whether it is on, its settings (voucher texts, VAT rate, shop, merchant code) - no keys',
+            // A record that no longer decrypts (a changed server secret) throws: the export notes it and goes on.
+            read: (db, accountId) => {
+              const row = db.prepare('SELECT blob FROM tax_config WHERE accountId = ?').get(accountId) as { blob: string } | undefined;
+              return row ? exportedSettings(box.decrypt<TaxConfig>(row.blob)) : null;
+            },
+          },
+        },
+      ),
+      { ...erased('tax_cache', 'Cached answers from connected services', 'none', 'rows'), exportWhere: { sql: "key LIKE 'ledger.%'", reason: 'The rest are cached answers and sessions of connected services: re-fetched, and a session is a credential' } },
+      withUser(
+        erased('tax_expenses', 'The expense ledger: vendor, amount, note and the invoice file itself', 'merchant, staff (who added it); vendors named on invoices', 'rows', { files: [{ column: 'invoiceBytes', name: invoiceFileName }], books: EXPENSE_BOOKS }),
+        { retain: { reason: "The expense ledger is the merchant's bookkeeping and keeps who entered each expense", period: 'as long as the account keeps its ledger (wipe or deletion)' } },
+        'createdBy = @userId',
+      ),
+      erased('tax_bookings', 'Which vouchers were booked to the accounting system', 'none', 'rows', { books: { reason: 'Which vouchers were booked to the accounting system, and under which number', recordedAt: 'bookedAt' } }),
+      erased('tax_ai_usage', "The day's count of invoice-reading calls", 'none', 'rows'),
+      erased('tax_cards', 'Payment cards seen on the phone: last four digits and a label', 'merchant, staff', 'rows'),
+      // Payments a removed person's phone reported are the business card's; only the link to the person goes.
+      withUser(erased('tax_card_payments', 'Card payments seen on the phone: merchant paid, amount, last four digits', 'merchant, staff', 'rows', { books: CARD_PAYMENT_BOOKS }), { update: 'createdBy = NULL' }, 'createdBy = @userId'),
+    ],
 
     // An event closing, with the automatic per diems on, gets its per diem.
     onOps: (svc, accountId, ops) => {

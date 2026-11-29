@@ -534,6 +534,7 @@ async function register(): Promise<void> {
           <label class="inline"><input v-model="remember" type="checkbox" /> <span>Remember this device</span></label>
         </template>
         <button type="submit" class="primary" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+        <router-link :to="{ name: 'reset-password' }" class="forgot">Forgot password?</router-link>
         <button type="button" class="quiet" :disabled="busy" @click="startQr">Sign in with another device</button>
         <button v-if="providers.google" type="button" class="google" :disabled="busy" @click="startGoogle"><GoogleMark /> Continue with Google</button>
       </template>
@@ -563,6 +564,7 @@ h1 .mark { width: 2rem; height: 2rem; border-radius: 8px; }
 h1 span { color: var(--zfy-accent, #0e7c66); }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
 label.inline { flex-direction: row; align-items: center; gap: .4rem; }
+.forgot { align-self: center; font-size: .82rem; color: var(--zfy-muted, #5a6472); }
 .hint { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .78rem; }
 .setup { color: var(--zfy-accent-ink, #0a5a4a); font-size: .85rem; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; font-size: .875rem; }

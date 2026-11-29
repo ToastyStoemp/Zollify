@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
+  COMMISSION_HELPER_ACCESS,
   COMMISSION_STATUSES,
   COMMISSION_STATUS_LABEL,
   CommissionCreateSchema,
@@ -12,6 +13,7 @@ import {
   isOverdue,
   nextCommissionPayment,
   nextStatuses,
+  type CommissionHelperAccess,
   type CommissionSettings,
   type CommissionStatus,
 } from '@zollify/shared';
@@ -56,10 +58,19 @@ function tillLabel(c: CommissionView): string {
   return next.kind === 'Payment' ? 'Take a payment at the till' : `Take the ${next.kind.toLowerCase()} at the till`;
 }
 const isAdmin = computed(() => sdk().account()?.role !== 'member');
+/**
+ * Staff tied to some events. The customer book is never theirs (the server
+ * refuses it), so its tab and links are not offered; what they see on a
+ * commission is what the admins set (`helperAccess`).
+ */
+const isHelper = computed(() => (sdk().account()?.allowedEventIds?.length ?? 0) > 0);
+/** The admins closed commissions to helpers: the page says so instead of an error. */
+const closedToHelpers = ref(false);
 const today = localToday();
 
 async function load(): Promise<void> {
   error.value = null;
+  closedToHelpers.value = false;
   try {
     const res = await api.list();
     items.value = res.commissions;
@@ -67,12 +78,20 @@ async function load(): Promise<void> {
     Object.assign(pickup, res.settings);
     emailEnabled.value = res.emailEnabled;
   } catch (err) {
-    error.value = errorText(err, 'Could not load commissions - this needs a connection.');
+    if ((err as { body?: { error?: string } } | null)?.body?.error === 'helpers_closed') closedToHelpers.value = true;
+    else error.value = errorText(err, 'Could not load commissions - this needs a connection.');
   } finally {
     loaded.value = true;
   }
 }
 onMounted(load);
+
+/** One sentence per level, as the admin chooses it. */
+const HELPER_ACCESS_TEXT: Record<CommissionHelperAccess, string> = {
+  none: 'Nothing: helpers cannot open commissions. At the till they can still take a payment for one, without seeing who it is for.',
+  name: 'The name only: helpers see the commissions with the customer\'s name, to hand the work to the right person.',
+  contact: 'Name, email and phone: helpers see how to reach the customer on the commissions they open - still never the customer list.',
+};
 
 function flash(msg: string): void {
   notice.value = msg;
@@ -296,10 +315,11 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
   <div class="comm">
     <header class="top">
       <h1>Commissions</h1>
-      <button type="button" class="primary" @click="startNew()">New commission</button>
+      <button v-if="!closedToHelpers" type="button" class="primary" @click="startNew()">New commission</button>
     </header>
+    <p v-if="closedToHelpers" class="hint" role="status">Commissions are not open to helpers at this store. If you need them for this event, ask an admin - they choose what helpers see in the commission settings.</p>
     <p v-if="testing" class="testnote">Test mode - these are the test commissions. Only test sales pay them, and clearing test data removes them. Switch test mode off to see the real ones.</p>
-    <div class="chips tabs" role="tablist" aria-label="View">
+    <div v-if="!isHelper" class="chips tabs" role="tablist" aria-label="View">
       <button type="button" class="chip" role="tab" :class="{ on: tab === 'commissions' }" :aria-selected="tab === 'commissions'" @click="tab = 'commissions'">Commissions</button>
       <button type="button" class="chip" role="tab" :class="{ on: tab === 'customers' }" :aria-selected="tab === 'customers'" @click="customerFocus = null; tab = 'customers'">Customers</button>
     </div>
@@ -307,8 +327,9 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
     <p v-if="notice" class="ok" role="status">{{ notice }}</p>
     <p v-if="overdueCount" class="warn">{{ overdueCount }} overdue - past the due date and not finished.</p>
 
+    <template v-if="closedToHelpers" />
     <CustomersPanel
-      v-if="tab === 'customers'"
+      v-else-if="tab === 'customers' && !isHelper"
       :is-admin="isAdmin"
       :currency="settings.currency"
       :keep-days="settings.keepCustomerDays"
@@ -346,6 +367,11 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
             <label class="inline"><input v-model="pickup.paymentMode" type="radio" value="full" /> The full price at once</label>
           </div>
           <p class="hint">{{ pickup.paymentMode === 'full' ? 'No deposit field on new commissions; the till takes the whole price in one payment. A commission that already has a deposit set keeps it.' : 'New commissions have a deposit field; the till asks for the deposit first, then the balance. Without a deposit it asks the full price.' }}</p>
+          <h3>Helpers</h3>
+          <p class="hint">What staff tied to an event see of commissions. The customer list stays with your other staff and admins either way.</p>
+          <div class="choices" role="radiogroup" aria-label="What helpers see">
+            <label v-for="level in COMMISSION_HELPER_ACCESS" :key="level" class="inline"><input v-model="pickup.helperAccess" type="radio" :value="level" /> {{ HELPER_ACCESS_TEXT[level] }}</label>
+          </div>
           <h3>Customer page</h3>
           <label>Shop name <small>(blank: your account name)</small><input v-model="pickup.shopName" type="text" maxlength="80" /></label>
           <label>Collect from <input v-model="pickup.pickupName" type="text" maxlength="120" placeholder="Store or event name" /></label>
@@ -369,7 +395,7 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
         <form v-if="creating || editing" class="card" @submit.prevent="submit()">
           <h2>{{ creating ? 'New commission' : 'Edit commission' }}</h2>
           <CustomerPicker v-if="creating" v-model="choice" :keep-days="settings.keepCustomerDays" :duplicates="duplicates" @use-duplicate="useDuplicate" @add-anyway="submit(true)" />
-          <p v-else class="hint">For {{ current?.customerName }}. Change their details under Customers.</p>
+          <p v-else class="hint">For {{ current?.customerName }}.<template v-if="!isHelper"> Change their details under Customers.</template></p>
           <label>Title <small>the customer sees this</small><input v-model="form.title" type="text" maxlength="120" required /></label>
           <label>Details <small>private to you and staff</small><textarea v-model="form.description" rows="3" maxlength="4000" /></label>
           <div class="two">
@@ -389,7 +415,7 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
             <div>
               <h2>{{ current.title }}</h2>
               <p class="hint">{{ current.customerName }}<template v-if="current.email"> · {{ current.email }}</template><template v-if="current.phone"> · {{ current.phone }}</template></p>
-              <button v-if="current.customerId" type="button" class="link" @click="showCustomer(current)">All commissions of this customer</button>
+              <button v-if="current.customerId && !isHelper" type="button" class="link" @click="showCustomer(current)">All commissions of this customer</button>
             </div>
             <span class="badge" :class="current.status">{{ COMMISSION_STATUS_LABEL[current.status] }}</span>
           </header>

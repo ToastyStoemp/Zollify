@@ -15,7 +15,7 @@ import {
   type TradeDetails,
   type WholesaleOrder,
 } from '@zollify/shared';
-import type { ModuleContext, ServerModule } from '@zollify/server-core';
+import { erased, type ModuleContext, type ServerModule, keptAsBooks, type BooksRecords } from '@zollify/server-core';
 
 /**
  * Wholesale - the server half: what each product is to the trade, the
@@ -105,14 +105,33 @@ const nextNumber = (db: Database.Database, accountId: string): number =>
 const IdParam = z.string().min(1).max(80);
 const StatusBody = z.object({ status: z.enum(ORDER_STATUSES), saleId: z.string().max(80).nullable().optional() });
 
+const ORDER_BOOKS: BooksRecords = {
+  reason: 'Orders taken from trade customers, numbered: what was agreed, at what price',
+  recordedAt: 'createdAt',
+  csv: {
+    file: 'wholesale-orders.csv',
+    header: ['Number', 'Created (UTC)', 'Status', 'Customer id', 'Currency', 'Total', 'Lines', 'Note', 'Order id'],
+    row: (r) => {
+      const o = (r.doc ?? {}) as Partial<WholesaleOrder>;
+      const lines = o.lines ?? [];
+      const total = Math.round(lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0) * 100) / 100;
+      const text = lines.map((l) => `${l.qty} x ${l.title}${l.variantLabel ? ` (${l.variantLabel})` : ''} @ ${l.unitPrice}`).join(' | ');
+      return [r.number, new Date(Number(r.createdAt)).toISOString(), r.status, o.customerId ?? '', o.currency ?? '', total, text, o.note ?? '', r.id];
+    },
+  },
+};
+
 export const wholesaleServerModule: ServerModule = {
   id: MODULE_ID,
   // Prices to the trade, customers and orders are the account holder's business.
   minRole: 'admin',
   migrate,
-  onAccountDeleted: (db, accountId) => {
-    for (const t of ['wholesale_products', 'wholesale_customers', 'wholesale_orders']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
-  },
+  accountData: [
+    erased('wholesale_products', 'Trade prices and terms per product', 'none', 'rows'),
+    // An order names its customer by id only, so the orders a wipe keeps would not say who they were for without these.
+    { ...erased('wholesale_customers', 'Trade customers: shop name, contact, address, VAT number', 'customers (business contacts)', 'rows'), onWipe: keptAsBooks('The trade orders a wipe keeps name their customer by id: without the customer an order no longer says who it was for') },
+    { ...erased('wholesale_orders', 'Trade orders, numbered, with the customer and the lines', 'customers (business contacts)', 'rows', { books: ORDER_BOOKS }), onWipe: keptAsBooks('Trade orders are numbered in sequence and a wipe must never hand a number out twice; a confirmed order is a bookkeeping record') },
+  ],
 
   routes: (ctx: ModuleContext) => async (app) => {
     const { db } = ctx;

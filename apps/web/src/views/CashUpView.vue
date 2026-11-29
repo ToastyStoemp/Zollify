@@ -10,6 +10,7 @@ import {
   testEvent,
   visibleEvents,
 } from '@zollify/platform';
+import { expensesOf, isProvisional, loadCashSpent, type CashSpent } from '../lib/cash-spent';
 
 /**
  * Cash up.
@@ -123,29 +124,26 @@ const countedTotal = computed(() =>
  * on): what the box should hold is less that. A helper sees only the cash they paid; the owner
  * sees all of it, or the one whose drawer is being counted.
  */
-const spent = ref<{ id: string; amount: number; currency: string; createdBy: string | null; vendor: string; category: string }[]>([]);
-async function loadSpent(id: string): Promise<typeof spent.value> {
-  try {
-    return ((await authFetch(`/m/tax/ledger/cash-spent?eventId=${encodeURIComponent(id)}`)) as { expenses: typeof spent.value }).expenses;
-  } catch {
-    // The tax module off, or no server: nothing to take off.
-    return [];
-  }
-}
+const spent = ref<CashSpent | null>(null);
 watch(
   eventId,
   async (id) => {
-    const next = id ? await loadSpent(id) : [];
+    spent.value = null;
+    const accountId = currentAccount.value?.accountId;
+    const next: CashSpent = id && accountId ? await loadCashSpent(authFetch, accountId, id) : { kind: 'off' };
     // Switching events while this loads must not leave the last event's expenses on this one.
     if (id === eventId.value) spent.value = next;
   },
   { immediate: true },
 );
 const cashSpent = computed(() => {
-  const mine = spent.value.filter((e) => !seller.value || e.createdBy === seller.value);
+  const mine = expensesOf(spent.value ?? { kind: 'off' }).filter((e) => !seller.value || e.createdBy === seller.value);
   const sameCurrency = mine.filter((e) => e.currency === currency.value);
   return { total: round2(sameCurrency.reduce((n, e) => n + e.amount, 0)), items: sameCurrency, otherCurrency: mine.length - sameCurrency.length };
 });
+/** The expected amount rests on an old expense figure, or on none: shown as provisional, never as a firm number. */
+const provisional = computed(() => spent.value === null || isProvisional(spent.value));
+const spentAsOf = computed(() => (spent.value?.kind === 'stale' ? new Date(spent.value.at).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : ''));
 
 /** What should be in the box: the float you started with, plus the cash taken, less the cash paid out for expenses. */
 const expected = computed(() => round2(float.value + takings.value.cash - cashSpent.value.total));
@@ -225,10 +223,20 @@ function isCoin(value: number): boolean {
           <span class="label">Reverted</span>
           <strong class="bad">{{ fmtPrice(reverted, currency) }}</strong>
         </li>
-        <li v-if="cashSpent.items.length">
+        <li v-if="spent === null">
+          <span class="label">Cash spent on expenses</span>
+          <strong class="pending">Checking…</strong>
+        </li>
+        <li v-else-if="spent.kind === 'unknown'" class="provisional">
+          <span class="label">Cash spent on expenses</span>
+          <strong class="pending">Unknown</strong>
+          <span class="sub">unknown without a connection - not taken off the expected amount</span>
+        </li>
+        <li v-else-if="cashSpent.items.length || spent.kind === 'stale'" :class="{ provisional: spent.kind === 'stale' }">
           <span class="label">Cash spent on expenses</span>
           <strong class="bad">−{{ fmtPrice(cashSpent.total, currency) }}</strong>
           <span class="sub">{{ cashSpent.items.map((e) => `${e.vendor || e.category} ${fmtPrice(e.amount, currency)}`).join(' · ') }}<template v-if="cashSpent.otherCurrency"> · {{ cashSpent.otherCurrency }} in another currency not taken off</template></span>
+          <span v-if="spent.kind === 'stale'" class="sub stale">as of {{ spentAsOf }} - not updated, no connection</span>
         </li>
       </ul>
 
@@ -258,7 +266,7 @@ function isCoin(value: number): boolean {
 
           <template v-if="!blind">
           <dt>Expected</dt>
-          <dd>{{ fmtPrice(expected, currency) }}</dd>
+          <dd :class="{ provisional }">{{ fmtPrice(expected, currency) }}<template v-if="provisional && spent !== null"> · provisional - cash spent {{ spent.kind === 'unknown' ? 'unknown' : `as of ${spentAsOf}` }}</template></dd>
 
           <dt>Difference</dt>
           <!-- Shown signed, never as an absolute: over and short are different
@@ -269,6 +277,7 @@ function isCoin(value: number): boolean {
             <template v-if="variance === 0"> · balanced</template>
             <template v-else-if="variance > 0"> · over</template>
             <template v-else> · short</template>
+            <template v-if="provisional"> (provisional)</template>
           </dd>
           </template>
         </dl>
@@ -304,4 +313,6 @@ h2 { margin: 0; font-size: 1.05rem; }
 .result dd { margin: 0; font-weight: 600; }
 .bad { color: var(--zfy-danger, #c6512f); }
 .good { color: var(--zfy-accent-ink, #0a5a4a); }
+.totals li.provisional { border-style: dashed; }
+.totals .stale, dd.provisional { color: var(--zfy-warning-ink, #8a5a00); }
 </style>

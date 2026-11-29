@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { onScopeDispose, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import type { SaleEvent } from '@zollify/sdk';
 import { sdk } from '../runtime';
@@ -26,5 +26,6 @@ export function useLastSale(toast: Toast) {
   function receipt(): void {
     if (lastSale.value) void router.push({ name: 'pos:receipt', params: { saleId: lastSale.value.id } });
   }
+  onScopeDispose(() => clearTimeout(lastSaleTimer));
   return { lastSale, showLastSale, undoLast, receipt };
 }

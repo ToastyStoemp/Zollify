@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import { fmtPrice } from '@zollify/shared';
 import type { TillAction } from '@zollify/sdk';
 import { Icon } from '@zollify/ui';
 import { GIVEN_AWAY, appliedDiscounts, baseTotal, cardInBase, cart, chargeTotals, clear, customDiscountCharged, isConverting, itemCount, setQty, total } from '../cart';
+import { useArmed } from '../composables/useArmed';
 import { useCartLines } from '../composables/useCartLines';
 import { useTillMoney } from '../composables/useTillMoney';
 import { allocateDiscounts } from '../discounts';
@@ -57,19 +58,8 @@ const cartVat = computed(() => {
     .map(([rate, grossMinor]) => ({ rate, vat: Math.round((grossMinor * rate) / (100 + rate)) / 100 }));
 });
 
-const clearArmed = ref(false);
-let clearTimer: ReturnType<typeof setTimeout> | undefined;
-function tapClear(): void {
-  if (!clearArmed.value) {
-    clearArmed.value = true;
-    clearTimeout(clearTimer);
-    clearTimer = setTimeout(() => (clearArmed.value = false), 3000);
-    return;
-  }
-  clearTimeout(clearTimer);
-  clearArmed.value = false;
-  clear();
-}
+// Clear asks "Really clear?" first; a second tap within 3 s empties the cart.
+const { armed: clearArmed, tap: tapClear } = useArmed(3000, clear);
 </script>
 
 <template>

@@ -9,6 +9,8 @@
  *   - "download" means the Android save/share sheet, via the FileShare plugin.
  */
 
+import { getSecret, setSecret } from './secure-store';
+
 interface CapacitorGlobal {
   Capacitor?: {
     isNativePlatform?: () => boolean;
@@ -54,26 +56,19 @@ export function setServerUrl(url: string): void {
 }
 
 // ── Refresh token on the device ─────────────────────────────────────────────
-// ponytail: localStorage; move to @capacitor/preferences (Keystore-backed) if
-// a device audit ever asks for it. The token is only ever used from this app.
+// Kept by secure-store.ts: Keystore-encrypted in an app from 6.0, localStorage
+// on the web (where it is never set - the web uses an httpOnly cookie) and in
+// an older APK. Reads are synchronous from the store's in-memory copy; callers
+// that need the stored token await secretsReady() first (see session.ts).
 
 const REFRESH_KEY = 'zollify.refreshToken';
 
 export function getStoredRefreshToken(): string | null {
-  try {
-    return localStorage.getItem(REFRESH_KEY);
-  } catch {
-    return null;
-  }
+  return getSecret(REFRESH_KEY);
 }
 
 export function storeRefreshToken(token: string | null): void {
-  try {
-    if (token) localStorage.setItem(REFRESH_KEY, token);
-    else localStorage.removeItem(REFRESH_KEY);
-  } catch {
-    /* no storage */
-  }
+  setSecret(REFRESH_KEY, token || null);
 }
 
 // ── Files ───────────────────────────────────────────────────────────────────

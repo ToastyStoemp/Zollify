@@ -65,8 +65,12 @@ export {
   isAuthenticated,
   resumeOffline,
   signedInOffline,
+  onSessionEnded,
+  isRemovalAnswer,
+  type SessionEnd,
   type LoginResult,
 } from './session';
+export { secretsReady, secureStoreMode, type SecureMode } from './secure-store';
 export { createShellUi, toasts, pendingConfirm, shellConfirm, type Toast, type ConfirmRequest } from './shell-ui';
 export { guardUnsyncedOnClose, leaveOnPurpose, shouldGuardLeave, resetLeaveGuard } from './leave-guard';
 export { theme, setTheme, applyStoredTheme, type Theme } from './theme';

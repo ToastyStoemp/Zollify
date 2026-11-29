@@ -88,7 +88,7 @@ onMounted(load);
 
 /** One sentence per level, as the admin chooses it. */
 const HELPER_ACCESS_TEXT: Record<CommissionHelperAccess, string> = {
-  none: 'Nothing: helpers cannot open commissions or take a commission payment.',
+  none: 'Nothing: helpers cannot open commissions. At the till they can still take a payment for one, without seeing who it is for.',
   name: 'The name only: helpers see the commissions with the customer\'s name, to hand the work to the right person.',
   contact: 'Name, email and phone: helpers see how to reach the customer on the commissions they open - still never the customer list.',
 };

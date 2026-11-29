@@ -192,13 +192,26 @@ describe('what the admins let helpers see', () => {
     expect((await letHelpersSee('none')).statusCode).toBe(200);
     try {
       // The pictures route is the customer side's (commissions-customer.ts): a 403 there, not a 404, shows the one hook covers it.
-      for (const [method, url, payload] of [...commissionRoutes(made.id), ['GET', `/commissions/${made.id}/pictures/none`], ['GET', '/customers'], ['GET', '/customers/search?q=nora']] as const) {
+      // The list stays open for the till's commission sheet (below); every other route is closed.
+      for (const [method, url, payload] of [...commissionRoutes(made.id).slice(1), ['GET', `/commissions/${made.id}/pictures/none`], ['GET', '/customers'], ['GET', '/customers/search?q=nora']] as const) {
         const res = await call(helper, method as 'GET', url, payload as Record<string, unknown> | undefined);
         expect(res.statusCode, `${method} ${url}`).toBe(403);
         expect(res.body).not.toContain('Nora');
         expect(res.body).not.toContain('nora.vliet@example.test');
       }
-      expect((await call(helper, 'GET', '/commissions')).json()).toMatchObject({ error: 'helpers_closed' });
+      expect((await call(helper, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ error: 'helpers_closed' });
+      // The till can still take a payment: the list answers, with nothing about the customer.
+      const tillList = await call(helper, 'GET', '/commissions');
+      expect(tillList.statusCode).toBe(200);
+      expect(tillList.body).not.toContain('Nora');
+      expect(tillList.body).not.toContain('nora.vliet@example.test');
+      expect(tillList.body).not.toContain('881 00 49');
+      // What was written about the piece or the customer stays out too: the description, the notes.
+      expect(tillList.body).not.toContain('daughter Lea');
+      expect(tillList.body).not.toContain('allergic');
+      const seen = (tillList.json().commissions as { id: string; title: string; price: number; publicPath: string; customerName: string }[]).find((c) => c.id === made.id);
+      expect(seen).toMatchObject({ title: PIECE.title, price: PIECE.price, customerName: '' });
+      expect(seen?.publicPath).toBeTruthy();
       expect((await call(helper, 'GET', '/settings')).json().helperAccess).toBe('none');
       // Staff of the shop are not helpers: nothing changes for them.
       expect((await call(staff, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Nora Vliet', email: 'nora.vliet@example.test' });

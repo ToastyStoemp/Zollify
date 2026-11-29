@@ -437,6 +437,15 @@ function ownerView(req: FastifyRequest, c: Commission, token: string, totals: Co
   };
 }
 
+/**
+ * A commission as a helper closed out of commissions sees it: enough to take
+ * a payment at the till - what it is, its price, what is paid, its link for
+ * the receipt - and nothing about the customer or what was said with them.
+ */
+function tillOnly<T extends ReturnType<typeof ownerView>>(view: T): T {
+  return { ...view, customerName: '', email: '', phone: '', description: '', brief: null, notes: '', updates: [], pictures: [], pushDevices: 0 };
+}
+
 /** The single place that decides what the customer's page may know. */
 export function publicView(c: Commission, totals: CommissionTotals, settings: CommissionSettings, shop: string, pictures: BriefPicture[] = [], hasEmail = false, mailEnabled = false): PublicCommission {
   const pickup = { name: settings.pickupName, address: settings.pickupAddress, note: settings.pickupNote };
@@ -565,9 +574,12 @@ export const commissionsServerModule: ServerModule = {
     const contactSeenBy = <T extends Contact>(who: RequestIdentity, contact: T | null): T | null => (contact && accessOf(who) === 'name' ? { ...contact, email: '', phone: '' } : contact);
 
     // A helper the admins closed commissions to is refused everything here but the settings,
-    // which say why (and hold no customer). One hook, so a route added later cannot forget it.
+    // which say why (and hold no customer), and the list the till's commission sheet reads -
+    // a payment is still taken at the booth, without anything about who it is for
+    // (tillOnly below). One hook, so a route added later cannot forget it.
     app.addHook('preHandler', async (req, reply) => {
       if (req.method === 'GET' && req.routeOptions.url?.endsWith('/settings')) return undefined;
+      if (req.method === 'GET' && req.routeOptions.url?.endsWith('/commissions')) return undefined;
       if (accessOf(ctx.identity(req)) === 'none') return reply.code(403).send(closedToHelpers);
       return undefined;
     });
@@ -602,8 +614,9 @@ export const commissionsServerModule: ServerModule = {
       const rows = commissionsOf(db, who.accountId).filter((r) => !!r.c.test === test);
       const totals = totalsFor(db, who.accountId, rows.map((r) => r.c));
       const customers = customerMap(db, who.accountId);
+      const view = (r: (typeof rows)[number]) => ownerView(req, r.c, r.token, totals.get(r.c.id)!, contactSeenBy(who, contactFor(r.c, customers)), db, who.accountId);
       return {
-        commissions: rows.map((r) => ownerView(req, r.c, r.token, totals.get(r.c.id)!, contactSeenBy(who, contactFor(r.c, customers)), db, who.accountId)),
+        commissions: rows.map((r) => (accessOf(who) === 'none' ? tillOnly(view(r)) : view(r))),
         settings: readSettings(db, who.accountId),
         emailEnabled: ctx.mail.enabled,
       };

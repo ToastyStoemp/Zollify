@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import { Icon } from '@zollify/ui';
+import { DialogLayer, DialogPanel, Icon } from '@zollify/ui';
 import { AfterSalePanel, type PrintState } from '../lib/after-sale';
 import { loadLogoSize, type LogoSize } from '../receipt';
 
@@ -40,8 +40,11 @@ onMounted(() => void loadLogoSize().then((s) => (logoSize.value = s)).catch(() =
 </script>
 
 <template>
-  <div class="after-sale" role="dialog" aria-modal="true" :aria-label="ariaLabel" @click.self="$emit('close')">
-    <div class="after-sale-card">
+  <!-- A modal dialog (Reka's, via @zollify/ui): focus moves in and stays, Escape or a press on the backdrop closes. -->
+  <DialogLayer @close="$emit('close')">
+  <div class="after-sale">
+    <DialogPanel>
+    <div class="after-sale-card" aria-modal="true" :aria-label="ariaLabel" tabindex="-1">
       <p v-if="caption" class="caption">{{ caption }}</p>
       <component :is="AfterSalePanel" v-if="AfterSalePanel" :thank-you="thankYou" :total="total" :receipt-url="receiptUrl" :logo="logo" :logo-size="logoSize" :qr-size="240" />
       <p v-else class="fallback-total">{{ total }}</p>
@@ -56,13 +59,15 @@ onMounted(() => void loadLogoSize().then((s) => (logoSize.value = s)).catch(() =
       </div>
       <button v-if="secondaryLabel" type="button" class="quiet secondary" @click="$emit('secondary')">{{ secondaryLabel }}</button>
     </div>
+    </DialogPanel>
   </div>
+  </DialogLayer>
 </template>
 
 <style scoped>
 .after-sale { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: max(.5rem, env(safe-area-inset-top)) .75rem max(.5rem, env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--zfy-ink, #1a2230) 45%, transparent); }
 /* Bounded by the screen: the panel inside shrinks its QR to fit rather than the card scrolling. */
-.after-sale-card { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: clamp(.5rem, 2.2vh, 1.25rem); padding: clamp(1rem, 3.5vh, 2rem) clamp(1.25rem, 5vw, 2.5rem); border-radius: 18px; background: var(--zfy-surface, #fff); box-shadow: 0 20px 50px rgb(0 0 0 / .25); max-width: 100%; max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 0; overflow: hidden; }
+.after-sale-card { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: clamp(.5rem, 2.2vh, 1.25rem); padding: clamp(1rem, 3.5vh, 2rem) clamp(1.25rem, 5vw, 2.5rem); border-radius: 18px; background: var(--zfy-surface, #fff); box-shadow: 0 20px 50px rgb(0 0 0 / .25); max-width: 100%; outline: none; max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 0; overflow: hidden; }
 .after-sale-card > * { flex: none; }
 .after-sale-card > :deep(.zfy-after-sale) { flex: 0 1 auto; }
 .after-sale-card .primary { min-width: 10rem; }

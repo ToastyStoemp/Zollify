@@ -71,6 +71,7 @@ export {
   type LoginResult,
 } from './session';
 export { secretsReady, secureStoreMode, type SecureMode } from './secure-store';
+export { normaliseServerUrl, cleartextPermitted, isLocalHost, upgradeStoredServerUrl, storedServerUrlWarning, type ServerAddress } from './server-url';
 export { createShellUi, toasts, pendingConfirm, shellConfirm, type Toast, type ConfirmRequest } from './shell-ui';
 export { guardUnsyncedOnClose, leaveOnPurpose, shouldGuardLeave, resetLeaveGuard } from './leave-guard';
 export { theme, setTheme, applyStoredTheme, type Theme } from './theme';

@@ -38,6 +38,7 @@ import { getTransaction, importTransactions, recentTransactions, revertTransacti
 import { clearTestData, startTestMode, stopTestMode, testState } from './core/test-mode';
 import { imageUrl, importProductImage } from './core/images';
 import { onPaymentMessage, realtimeConnected, sendDisplayCart, sendPaymentMessage } from './core/realtime';
+import { noteTillCart } from './auto-backup/activity';
 import { deviceId } from './core/device';
 import { forgetLineDetails, lineDetails, registerLineDescriber } from './core/line-details';
 import { registerSignOutGuard } from './core/sign-out-guards';
@@ -387,7 +388,11 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
     },
 
     display: {
-      publish: (cart) => sendDisplayCart(cart),
+      publish: (cart) => {
+        // The till's cart, as it stands: an automatic backup waits while there is one (auto-backup/activity.ts).
+        noteTillCart(cart.lines.length, !!cart.paid);
+        sendDisplayCart(cart);
+      },
       afterSale: () => loadAfterSalePrefs(),
       receiptUrl: (token) => receiptUrlFor(token),
       publicUrl: (path) => publicUrlFor(path),

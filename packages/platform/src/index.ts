@@ -74,6 +74,10 @@ export {
   type LoginResult,
 } from './session';
 export { secretsReady, secureStoreMode, type SecureMode } from './secure-store';
+export { backupNotice, startAutoBackups, stopAutoBackups, requestAutoBackup, loadAutoBackup, forgetAutoBackup } from './auto-backup/start';
+export type { AutoBackupState, BackupReason, Reminder } from './auto-backup/schedule';
+export type { OwnBackup } from './auto-backup/retention';
+export type { Outcome as AutoBackupOutcome } from './auto-backup/runner';
 export { wipeAccountFromDevice, installDeviceWipe, keptUnsynced, keptMessage, signOutQuestion, unsyncedCount, type WipeOutcome } from './device-wipe';
 export { registerSignOutGuard, signOutWarnings, SIGN_OUT_GUARD_BUDGET_MS } from './core/sign-out-guards';
 export { normaliseServerUrl, cleartextPermitted, isLocalHost, upgradeStoredServerUrl, storedServerUrlWarning, type ServerAddress } from './server-url';

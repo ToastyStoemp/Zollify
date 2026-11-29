@@ -197,7 +197,9 @@ const slug = (text: string): string =>
  * never as one giant string: base64 photos inside one JSON file is what used
  * to make a full export crash the app.
  */
-export async function createBackupZip(options?: BackupOptions): Promise<{ blob: Blob; backup: ZollifyBackup; filename: string }> {
+export async function createBackupZip(options?: BackupOptions, control: BackupControl = {}): Promise<{ blob: Blob; backup: ZollifyBackup; filename: string }> {
+  const { signal } = control;
+  stopIfAborted(signal);
   const { backup, imageRecs } = await collectBackup(options);
 
   // Who each photo belongs to, for a readable file name.
@@ -222,6 +224,9 @@ export async function createBackupZip(options?: BackupOptions): Promise<{ blob: 
 
   const used = new Set<string>();
   for (const rec of imageRecs) {
+    // An automatic backup gives way between photos: the till may need the device now.
+    stopIfAborted(signal);
+    if (control.yieldBetween) await control.yieldBetween();
     let name = `${slug(labels.get(rec.id) ?? 'photo')}-${rec.id.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`;
     while (used.has(name)) name += '-1';
     used.add(name);
@@ -232,12 +237,25 @@ export async function createBackupZip(options?: BackupOptions): Promise<{ blob: 
     backup.images!.push({ id: rec.id, productId: rec.productId, updatedAt: rec.updatedAt, fullType: rec.full.type, thumbType: rec.thumb.type, file, thumbFile });
   }
 
+  stopIfAborted(signal);
   const data = new ZipDeflate(BACKUP_DATA_FILE, { level: 6 });
   zip.add(data);
   data.push(strToU8(JSON.stringify(backup, null, 2)), true);
   zip.end();
   if (failure) throw failure;
   return { blob: new Blob(parts, { type: 'application/zip' }), backup, filename: backupFilename(backup) };
+}
+
+/** For a backup made in the background (auto-backup/): stop when asked, give way between photos. */
+export interface BackupControl {
+  signal?: AbortSignal;
+  /** Awaited between photos, so a long backup never holds the page for more than one photo at a time. */
+  yieldBetween?: () => Promise<void>;
+}
+
+/** AbortSignal.throwIfAborted is Chrome 100+; the oldest WebView this app runs in is 89. */
+export function stopIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new DOMException('The backup was cancelled.', 'AbortError');
 }
 
 /** A backup read from a file: the data, and the zip's other files (the photos) when it was a zip. */

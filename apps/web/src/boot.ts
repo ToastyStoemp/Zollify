@@ -39,10 +39,12 @@ import {
   onAccountChange,
   recordSale,
   signOut,
+  startAutoBackups,
   startAutoEvents,
   startAutoSync,
   startRealtime,
   startTillLock,
+  stopAutoBackups,
   stopAutoSync, stopAutoEvents,
   stopRealtime,
   verifyCached,
@@ -221,6 +223,7 @@ export async function signOutAndReload(): Promise<boolean> {
   }
   stopAutoSync();
   stopAutoEvents();
+  stopAutoBackups();
   stopRealtime();
   await loader.unloadAll();
   await signOut();
@@ -455,6 +458,8 @@ function startBackgroundServices(opts: { unlocked?: boolean }): void {
   startAutoSync();
   startRealtime();
   startAutoEvents();
+  // Backups into the folder picked under Settings → Backup & restore: only in a quiet moment, never mid-sale.
+  startAutoBackups(events);
   // A shared till opens locked: whoever is there says who they are first.
   startTillLock(opts);
 }
@@ -528,6 +533,7 @@ export async function refreshInBackground(router: Router, source: ModuleSource):
 function leaveRefusedSession(router: Router): void {
   stopAutoSync();
   stopAutoEvents();
+  stopAutoBackups();
   stopRealtime();
   const at = router.currentRoute.value;
   if (at.meta.public === true) return;

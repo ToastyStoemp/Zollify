@@ -121,6 +121,21 @@ describe('a device that already holds the sale', () => {
     expect(await db().transactions.get('t3')).toEqual(once);
   });
 
+  it('takes only the link off when the op gives no label - the clean-up of tracking links', async () => {
+    const TOKEN = 'k3Jx9QmZ7tYwB2nL5vRc8HdPfGs4AaUe';
+    const withLink = sale('t4', 'Deposit · Dog portrait');
+    (withLink.items[1] as { link?: unknown }).link = { label: 'Follow your commission', path: `/p/commissions/${TOKEN}` };
+    await db().transactions.put(withLink);
+    await db().ops.add({ opId: 'op-unsent-0000000004', deviceId: 'till-1', ts: 1, type: 'tx.create', payload: withLink, synced: 0 } as never);
+    const linkOnly = { ...redact(5, 't4'), payload: { id: 't4', eventId: 'ev-1', redactionId: 'r2', at: 9, lines: [{ index: 1 }] } };
+    pullResponses = [{ ops: [linkOnly], latestSeq: 5 }];
+    expect(await sync.syncNow()).toMatchObject({ ok: true, pulled: 1 });
+    expect(await everything()).not.toContain(TOKEN);
+    // The label, the amounts and everything else are what they were.
+    expect(await db().transactions.get('t4')).toEqual(sale('t4', 'Deposit · Dog portrait'));
+    expect((await db().ops.toArray())[0]!.payload).toEqual(sale('t4', 'Deposit · Dog portrait'));
+  });
+
   it('ignores a redaction that names no sale or line it has', async () => {
     const before = await everything();
     pullResponses = [{ ops: [redact(5, 'unknown-sale'), { ...redact(6, 't1'), payload: { id: 't1', lines: [{ index: 9, title: 'x' }] } }, { ...redact(7, 't1'), payload: null }], latestSeq: 7 }];
@@ -206,6 +221,8 @@ describe.skipIf(!baseSource)(`the build before redactions (${BASE})`, () => {
       {
         ops: [
           redact(5, 't1'),
+          // And one that only takes a link off (no label).
+          { ...redact(5, 't1'), opId: 'srv-link-only', payload: { id: 't1', redactionId: 'r2', at: 9, lines: [{ index: 1 }] } },
           { serverSeq: 6, opId: 'op-p1-000000000000', deviceId: 'till-2', ts: 1, type: 'product.upsert', payload: { id: 'p1', title: 'Heron print', price: 5, forSale: true, unlisted: false, updatedAt: 1 } },
           { serverSeq: 7, opId: 'op-t9-000000000000', deviceId: 'till-2', ts: 1, type: 'tx.create', payload: sale('t9', 'Loyalty card - Ink Club') },
         ],

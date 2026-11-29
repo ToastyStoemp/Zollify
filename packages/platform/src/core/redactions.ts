@@ -7,7 +7,8 @@ import type { CoreDb } from './db';
  * When a module erases a person (a loyalty member, a workshop booking), the
  * server rewrites the label of their lines in the sales it stores and writes
  * one `tx.redact` op per sale. This applies that op here: the same lines, by
- * position, get the same label, and their link goes - in the local copy of
+ * position, lose their link and get the label the op gives (an op that only
+ * takes a link off gives none, and the label stays) - in the local copy of
  * the sale, and in the copy still waiting in the outbox if it was never
  * pushed. Nothing else about the sale is touched; a sale's money is not this
  * file's to change.
@@ -20,16 +21,19 @@ const CAUGHT_UP_KEY = 'core.redactionsCaughtUp';
 const isRedaction = (p: unknown): p is TxRedactPayload =>
   !!p && typeof p === 'object' && typeof (p as TxRedactPayload).id === 'string' && Array.isArray((p as TxRedactPayload).lines);
 
-/** The sale with the named lines relabelled and their links removed; null when it already reads that way. */
+/** The sale with the named lines' links removed, and relabelled where the op says so; null when it already reads that way. */
 function redacted<T extends Pick<Transaction, 'items'>>(sale: T, lines: TxRedactPayload['lines']): T | null {
   if (!Array.isArray(sale.items)) return null;
   let changed = false;
   const items = sale.items.map((item, index) => {
     const line = lines.find((l) => l.index === index);
-    if (!line || typeof line.title !== 'string' || (item.title === line.title && item.link === undefined)) return item;
+    if (!line) return item;
+    // A named line always loses its link; its label changes only when the op gives one.
+    const title = typeof line.title === 'string' ? line.title : item.title;
+    if (item.title === title && item.link === undefined) return item;
     changed = true;
     const { link: _link, ...rest } = item;
-    return { ...rest, title: line.title };
+    return { ...rest, title };
   });
   return changed ? { ...sale, items } : null;
 }

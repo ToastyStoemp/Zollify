@@ -7,7 +7,7 @@ import { clusterPdf, download } from '../engine/pdf';
 import { api } from '../api';
 import { bookings, clusters, events, saveWork, status } from '../state';
 import { sdk } from '../runtime';
-import { Icon } from '@zollify/ui';
+import { Icon, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 
 const props = defineProps<{ cluster: Cluster; booking?: boolean }>();
 const emit = defineEmits<{ book: [uid: string] }>();
@@ -152,8 +152,10 @@ function pdf(mode: 'payments' | 'fees'): void {
 </script>
 
 <template>
+  <ZCollapsible v-model:open="open">
   <article :class="['cluster', { open, editing, booked: booked }]">
-    <header class="head" role="button" tabindex="0" :aria-expanded="open" @click="open = !open" @keydown.enter="open = !open" @keydown.space.prevent="open = !open">
+    <!-- A header, not a button: it holds a heading and figures. Reka toggles it on a press; the keys are ours. -->
+    <ZCollapsibleTrigger><header class="head" role="button" tabindex="0" @keydown.enter="open = !open" @keydown.space.prevent="open = !open">
       <div class="title">
         <span v-if="booked" class="ready booked" title="Booked to Lexware"><Icon name="send" :size="12" /></span>
         <span v-else-if="isReady" class="ready" title="Ready to book"><Icon name="check" :size="12" /></span>
@@ -173,9 +175,9 @@ function pdf(mode: 'payments' | 'fees'): void {
         <span class="stat"><small>Txns</small><strong>{{ c.payments.length }}</strong></span>
         <Icon class="chev" :name="open ? 'chevron-down' : 'chevron-right'" :size="14" />
       </div>
-    </header>
+    </header></ZCollapsibleTrigger>
 
-    <div v-if="open" class="body">
+    <ZCollapsibleContent><div class="body">
       <div v-if="manual.length" class="banner warn">
         <span>
           <strong>{{ manual.length }} manual payment order{{ manual.length !== 1 ? 's' : '' }}</strong> - {{ fmt(manual.reduce((s, t) => s + t.amount, 0)) }}. Likely paid on the card terminal and already in the card data.
@@ -318,8 +320,9 @@ function pdf(mode: 'payments' | 'fees'): void {
           </tbody>
         </table>
       </div>
-    </div>
+    </div></ZCollapsibleContent>
   </article>
+  </ZCollapsible>
 </template>
 
 <style scoped>

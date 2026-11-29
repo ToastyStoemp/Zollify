@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { ZSegmented, type ChoiceOption } from '@zollify/ui';
 import { checkPickedFile } from '@zollify/shared';
 import {
   RestoreError,
@@ -36,6 +37,10 @@ const include = ref({
 
 /** "all" is the same export this page always produced; "selected" narrows to a few events. */
 const eventScope = ref<'all' | 'selected'>('all');
+const EVENT_SCOPES: ChoiceOption<'all' | 'selected'>[] = [
+  { value: 'all', label: 'All events' },
+  { value: 'selected', label: 'Choose events' },
+];
 const selectedEventIds = ref(new Set<string>());
 function toggleEvent(id: string): void {
   if (selectedEventIds.value.has(id)) selectedEventIds.value.delete(id);
@@ -191,10 +196,7 @@ async function confirmRestore(): Promise<void> {
 
     <fieldset class="scope">
       <legend>Events to export</legend>
-      <div class="seg">
-        <button type="button" :class="{ active: eventScope === 'all' }" @click="eventScope = 'all'">All events</button>
-        <button type="button" :class="{ active: eventScope === 'selected' }" @click="eventScope = 'selected'">Choose events</button>
-      </div>
+      <ZSegmented v-model="eventScope" :options="EVENT_SCOPES" label="Events to export" />
       <p v-if="eventScope === 'selected'" class="hint">
         Only the picked events' own event info, stock claims and sales come along - not the rest of your data.
       </p>

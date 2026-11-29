@@ -1,10 +1,16 @@
 // @vitest-environment pos-client
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import type { Product } from '@zollify/shared';
 import TypeDrillModal from '../components/TypeDrillModal.vue';
 import { provideTillTiles } from '../lib/till-tiles';
 import { all, mount } from './helpers/render';
+
+// The sheet's frame is Reka's dialog, which needs a real DOM; this test is about the tiles inside it.
+vi.mock('@zollify/ui', async (importOriginal) => {
+  const { defineComponent: define, h: render } = await import('vue');
+  return { ...(await importOriginal<object>()), ModalShell: define((_props, { slots }) => () => render('div', slots.default?.())) };
+});
 
 /** An item with nothing left is faded on the floor grid - and the same in a type's sheet. */
 

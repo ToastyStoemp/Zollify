@@ -6,7 +6,16 @@
  * may import from @zollify/platform.
  */
 
-export const SDK_VERSION = '0.1.0';
+/**
+ * What the host offers modules: this SDK and the host-provided packages
+ * (host/ui.js and the rest). 0.1.1 adds @zollify/ui's ZTabs, ZTabList,
+ * ZTabPanel, ZSegmented, ZMenu, ZCombobox and ZDateRange; a module using
+ * them declares '^0.1.1', and a 0.1.0 shell refuses it instead of mounting
+ * it. (A remote bundle that imports a name the shell lacks fails already
+ * when it is imported, before this check; the loader records that as a
+ * failed module, not a crash.)
+ */
+export const SDK_VERSION = '0.1.1';
 
 export type {
   CalendarEntry,

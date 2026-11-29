@@ -29,7 +29,7 @@ import { openProblemErrors, refreshProblemCount } from './lib/problems';
 import ConfirmDialog from './views/ConfirmDialog.vue';
 import LockScreen from './views/LockScreen.vue';
 import FeedbackDialog from './components/FeedbackDialog.vue';
-import { Icon, ModalShell } from '@zollify/ui';
+import { Icon, ModalShell, ZSheet } from '@zollify/ui';
 import { isStore, sellsAt, type AppNotification } from '@zollify/shared';
 
 const account = currentAccount;
@@ -265,6 +265,8 @@ const fmtAgo = (ms: number): string => {
       <template v-if="route.name !== 'pos:index'">
         <div class="brand"><img src="/favicon.svg" alt="Zollify" class="mark" /><span class="word">Zollify<span>.</span></span></div>
 
+        <!-- On a phone the nav is a drawer, and while open a modal side sheet; on a desk it is the sidebar. -->
+        <ZSheet :open="menuOpen" media="(max-width: 900px)" @close="menuOpen = false">
         <nav id="main-nav" aria-label="Main">
           <router-link :to="{ name: 'home' }" class="item top"><Icon name="home" /><span>Home</span></router-link>
 
@@ -328,6 +330,7 @@ const fmtAgo = (ms: number): string => {
             </div>
           </footer>
         </nav>
+        </ZSheet>
 
         <!-- Only shown when the bottom tab bar has no "More" tab of its own
              (few enough sections that they all fit as tabs) - otherwise this
@@ -535,9 +538,11 @@ nav { flex: 1; }
 /* Clears both the app's own bottom tab bar (--zfy-bottom-nav, 0 where it
    doesn't exist) and the phone's own gesture-nav bar underneath that -
    without the safe-area term this sat right on top of the gesture bar even
-   with no tab bar in the way (e.g. on the till). */
+   with no tab bar in the way (e.g. on the till).
+   On the toast layer: with no z-index of its own this sat behind every open
+   dialog, so "Could not save" was never seen by the person saving. */
 .toasts {
-  position: fixed; right: 1rem;
+  position: fixed; right: 1rem; z-index: var(--zfy-z-toast, 100);
   bottom: calc(1rem + var(--zfy-bottom-nav, 0px) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   display: flex; flex-direction: column; gap: .5rem;
 }
@@ -599,6 +604,9 @@ nav { flex: 1; }
   }
   .sidebar.menu-open nav { display: flex; }
   .scrim { display: block; position: fixed; inset: 0; background: var(--zfy-shadow); opacity: .35; z-index: 8; }
+  /* The open drawer is a modal sheet, which takes pointer events from the
+     page; the scrim and the burger still take a press, to close it. */
+  .scrim, .burger { pointer-events: auto; }
   /* --zfy-bottom-nav accounted for here too, not just by pages that opt in
      (e.g. POS's .floor) - .bottom is `fixed` below, so nothing reserves its
      space in normal flow any more; every page needs this or its last row

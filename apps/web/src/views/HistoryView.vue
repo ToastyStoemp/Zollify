@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { Transaction, TxDiscount, TxItem } from '@zollify/shared';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL, chargedLineTotals, fmtPrice, localIsoDay, needsRateLookup, round2, seesSalesTotals, toBaseFactor } from '@zollify/shared';
-import { Icon, ModalShell, TypeaheadPicker, typeColor, type PickerOption } from '@zollify/ui';
+import { Icon, ModalShell, TypeaheadPicker, ZSegmented, ZToggle, typeColor, type PickerOption } from '@zollify/ui';
 import {
   activeEventId,
   allProducts,
@@ -179,7 +179,10 @@ watch(scope, () => { compareName.value = ''; });
  * scope - comparing to another event can pull in a second event with a
  * different local currency, and each needs its own rate lookups.
  */
+let ratesAsked = 0;
 async function refreshFxRates(): Promise<void> {
+  // The latest ask wins: a slower answer to an earlier one must not replace newer rates.
+  const mine = ++ratesAsked;
   if (mode.value !== 'base' && !compareId.value) return;
   const byCurrency = new Map<string, Set<string>>();
   const collect = (t: Transaction): void => {
@@ -195,7 +198,7 @@ async function refreshFxRates(): Promise<void> {
   const perCurrency = await Promise.all([...byCurrency.entries()].map(async ([cur, dates]) => [cur, await fetchHistoricalRates(cur, baseCurrency.value, [...dates])] as const));
   const merged = new Map<string, number>();
   for (const [cur, rates] of perCurrency) for (const [date, rate] of rates) merged.set(fxKey(date, cur), rate);
-  fxRates.value = merged;
+  if (mine === ratesAsked) fxRates.value = merged;
 }
 watch([scoped, mode, baseCurrency, compareId, allMode], refreshFxRates, { immediate: true });
 
@@ -421,10 +424,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
         <option v-for="e in visibleEvents" :key="e.id" :value="e.id">{{ e.name }}{{ e.id === activeEventId ? ' (active)' : '' }}</option>
         <option v-if="testEvent" :value="testEvent.id">{{ testEvent.name }} (test)</option>
       </select>
-      <div v-if="showCurrencyToggle" class="seg" role="group" aria-label="Revenue currency">
-        <button type="button" :class="{ on: revenueMode === 'local' }" @click="revenueMode = 'local'">{{ currency }}</button>
-        <button type="button" :class="{ on: revenueMode === 'base' }" @click="revenueMode = 'base'">{{ baseCurrency }}</button>
-      </div>
+      <ZSegmented v-if="showCurrencyToggle" v-model="revenueMode" :options="[{ value: 'local', label: currency }, { value: 'base', label: baseCurrency }]" label="Revenue currency" />
       <span class="spacer"></span>
       <div v-if="showTotals" class="tools">
         <button type="button" :disabled="!scoped.length" @click="exportCsv"><Icon name="download" :size="14" /> Export CSV</button>
@@ -471,9 +471,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
       <article class="card">
         <div class="cardhead">
           <h2>Best sellers</h2>
-          <div class="seg">
-            <button v-for="m in bestModes" :key="m.id" type="button" :class="{ on: bestMode === m.id }" @click="bestMode = m.id">{{ m.label }}</button>
-          </div>
+          <ZSegmented v-model="bestMode" :options="bestModes.map((m) => ({ value: m.id, label: m.label }))" label="Best sellers by" />
         </div>
         <p v-if="!bestSellers.length" class="hint">No sales yet.</p>
         <ol v-else class="best">
@@ -507,7 +505,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
       <article v-else class="card">
         <div class="cardhead">
           <h2>Revenue per day</h2>
-          <button v-if="daily.length > 1" type="button" :class="['toggle', { on: compareDaily }]" @click="compareDaily = !compareDaily">vs. day before</button>
+          <ZToggle v-if="daily.length > 1" v-model:pressed="compareDaily"><button type="button" :class="['toggle', { on: compareDaily }]">vs. day before</button></ZToggle>
         </div>
         <p v-if="!daily.length" class="hint">No sales yet.</p>
         <div v-else class="days daily">
@@ -532,7 +530,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
       <div class="cardhead">
         <h2>{{ allMode ? 'Average revenue per hour' : 'Revenue per hour' }}</h2>
         <span v-if="allMode" class="hint">over {{ daily.length }} selling day{{ daily.length === 1 ? '' : 's' }}</span>
-        <button v-else-if="daily.length > 1" type="button" :class="['toggle', { on: compareHourly }]" @click="compareHourly = !compareHourly">vs. day before</button>
+        <ZToggle v-else-if="daily.length > 1" v-model:pressed="compareHourly"><button type="button" :class="['toggle', { on: compareHourly }]">vs. day before</button></ZToggle>
       </div>
       <p v-if="!hourly.length" class="hint">No sales yet.</p>
       <div v-else class="hours">
@@ -550,9 +548,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
 
     <div class="filters">
       <input v-model="txSearch" type="search" placeholder="Find an item or discount…" aria-label="Find a sale" class="txsearch" />
-      <div class="seg">
-        <button v-for="m in methodOptions" :key="m" type="button" :class="{ on: methodFilter === m }" @click="methodFilter = m">{{ methodName(m) }}</button>
-      </div>
+      <ZSegmented v-model="methodFilter" :options="methodOptions.map((m) => ({ value: m, label: methodName(m) }))" label="Payment method" />
       <select v-if="sellerOptions.length > 1" v-model="sellerFilter" aria-label="Sold by">
         <option value="">Everyone</option>
         <option v-for="s in sellerOptions" :key="s.id" :value="s.id">{{ s.email }}</option>

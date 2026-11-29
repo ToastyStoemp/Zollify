@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { fmtDayRange, fmtPrice, localIsoDay, type Product } from '@zollify/shared';
 import { api } from '../api';
 import { sdk } from '../runtime';
+import { ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
 import { vatByEvent } from '../ledger-vat';
 import { deadStock, editionTables, rankEvents, soldAt, storeRows, toCsv, type EventFigures, type RankRow } from '../ranking';
 
@@ -14,7 +15,14 @@ import { deadStock, editionTables, rankEvents, soldAt, storeRows, toCsv, type Ev
  * enter: everything comes from sales and events the device already holds,
  * plus the ledger's costs from the server.
  */
-const tab = ref<'ranking' | 'editions' | 'sold' | 'dead'>('ranking');
+type Tab = 'ranking' | 'editions' | 'sold' | 'dead';
+const tab = ref<Tab>('ranking');
+const TABS: ChoiceOption<Tab>[] = [
+  { value: 'ranking', label: 'Ranking' },
+  { value: 'editions', label: 'Year over year' },
+  { value: 'sold', label: 'What sold where' },
+  { value: 'dead', label: 'Dead stock' },
+];
 const figures = ref<Map<string, EventFigures>>(new Map());
 const error = ref<string | null>(null);
 const loaded = ref(false);
@@ -93,6 +101,7 @@ const RANK_COLS: { key: keyof RankRow & string; label: string }[] = [
 </script>
 
 <template>
+  <ZTabs v-model="tab">
   <section class="rank">
     <header class="top">
       <div>
@@ -100,16 +109,12 @@ const RANK_COLS: { key: keyof RankRow & string; label: string }[] = [
         <p class="lede">Which events pay off, how a show does year over year, what sold where, and what has stopped selling. Revenue excludes VAT; costs are the ledger's.</p>
       </div>
     </header>
-    <div class="chips tabs" role="tablist" aria-label="Report">
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'ranking' }" :aria-selected="tab === 'ranking'" @click="tab = 'ranking'">Ranking</button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'editions' }" :aria-selected="tab === 'editions'" @click="tab = 'editions'">Year over year</button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'sold' }" :aria-selected="tab === 'sold'" @click="tab = 'sold'">What sold where</button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'dead' }" :aria-selected="tab === 'dead'" @click="tab = 'dead'">Dead stock</button>
-    </div>
+    <ZTabList look="chips" class="tabs" :tabs="TABS" label="Report" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="!loaded" class="hint">Loading…</p>
 
-    <template v-else-if="tab === 'ranking'">
+    <template v-else>
+    <ZTabPanel value="ranking" class="tabpanel">
       <div class="bar">
         <label class="inline">Sort by
           <select v-model="sortKey"><option v-for="c in COLS" :key="c.key" :value="c.key">{{ c.label }}</option></select>
@@ -163,9 +168,9 @@ const RANK_COLS: { key: keyof RankRow & string; label: string }[] = [
           </table>
         </div>
       </template>
-    </template>
+    </ZTabPanel>
 
-    <template v-else-if="tab === 'editions'">
+    <ZTabPanel value="editions" class="tabpanel">
       <p v-if="!series.length" class="hint">No show has more than one edition yet. Editions are linked under Events, or matched by name with the year taken out.</p>
       <section v-for="s in series" :key="s.key" class="card">
         <div class="formhead">
@@ -189,9 +194,9 @@ const RANK_COLS: { key: keyof RankRow & string; label: string }[] = [
           </table>
         </div>
       </section>
-    </template>
+    </ZTabPanel>
 
-    <template v-else-if="tab === 'sold'">
+    <ZTabPanel value="sold" class="tabpanel">
       <div class="bar">
         <label class="inline">Event
           <select v-model="soldEvent">
@@ -225,9 +230,9 @@ const RANK_COLS: { key: keyof RankRow & string; label: string }[] = [
           </section>
         </div>
       </template>
-    </template>
+    </ZTabPanel>
 
-    <template v-else>
+    <ZTabPanel value="dead" class="tabpanel">
       <p class="lede">Items on hand that sold at none of the last few events and not in the last months: candidates to discount, bundle or retire. Valued at cost where one is known, else at list price.</p>
       <div class="bar">
         <label class="inline">Not sold at the last <input v-model.number="lastEvents" type="number" min="0" max="50" class="short" /> events</label>
@@ -252,8 +257,10 @@ const RANK_COLS: { key: keyof RankRow & string; label: string }[] = [
           </table>
         </div>
       </template>
+    </ZTabPanel>
     </template>
   </section>
+  </ZTabs>
 </template>
 
 <style scoped>
@@ -264,8 +271,10 @@ h2 { margin: 0; font-size: 1.05rem; }
 .lede, .hint { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .9rem; max-width: 70ch; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; }
 .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
-.chip { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
-.chip.on { background: var(--zfy-accent, #0e7c66); color: #fff; }
+.tabpanel { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+/* The tabs are drawn by ZTabList, a level below this file's scope: hence :deep. */
+.chips :deep(.chip) { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
+.chips :deep(.chip.on) { background: var(--zfy-accent, #0e7c66); color: #fff; }
 .bar { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
 .inline { display: flex; align-items: center; gap: .4rem; font-size: .875rem; }
 .short { width: 4.5rem; }

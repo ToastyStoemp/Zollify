@@ -7,12 +7,23 @@ import OrdersTab from './OrdersTab.vue';
 import CustomersTab from './CustomersTab.vue';
 import ProductsTab from './ProductsTab.vue';
 import CatalogueTab from './CatalogueTab.vue';
+import { ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
 
 /**
  * Wholesale: orders from draft to paid, the trade customers, what each
  * product is to the trade, and the catalogue. One load, shared by the tabs.
  */
-const tab = ref<'orders' | 'customers' | 'products' | 'catalogue'>('orders');
+type Tab = 'orders' | 'customers' | 'products' | 'catalogue';
+const tab = ref<Tab>('orders');
+const TABS: ChoiceOption<Tab>[] = [
+  { value: 'orders', label: 'Orders' },
+  { value: 'customers', label: 'Customers' },
+  { value: 'products', label: 'Trade prices' },
+  { value: 'catalogue', label: 'Catalogue' },
+];
+/** The count after a tab's name: open orders, and customers not archived. */
+const tabCount = (t: string): number | null =>
+  t === 'orders' ? orders.value.filter((o) => o.status !== 'paid' && o.status !== 'cancelled').length : t === 'customers' ? customers.value.filter((c) => !c.archived).length : null;
 const orders = ref<WholesaleOrder[]>([]);
 const customers = ref<TradeCustomer[]>([]);
 const details = ref<Record<string, TradeDetails>>({});
@@ -38,6 +49,7 @@ onMounted(load);
 </script>
 
 <template>
+  <ZTabs v-model="tab">
   <div class="wholesale">
     <header class="top">
       <div>
@@ -45,19 +57,19 @@ onMounted(load);
         <p class="lede">Shops that buy outright. An open order sets its units aside on the Wholesale store; shipping records it as a sale there.</p>
       </div>
     </header>
-    <div class="chips tabs" role="tablist" aria-label="View">
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'orders' }" :aria-selected="tab === 'orders'" @click="tab = 'orders'">Orders <small>{{ orders.filter((o) => o.status !== 'paid' && o.status !== 'cancelled').length }}</small></button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'customers' }" :aria-selected="tab === 'customers'" @click="tab = 'customers'">Customers <small>{{ customers.filter((c) => !c.archived).length }}</small></button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'products' }" :aria-selected="tab === 'products'" @click="tab = 'products'">Trade prices</button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'catalogue' }" :aria-selected="tab === 'catalogue'" @click="tab = 'catalogue'">Catalogue</button>
-    </div>
+    <ZTabList look="chips" class="tabs" :tabs="TABS" label="View">
+      <template #tab="{ tab: t }">{{ t.label }} <small v-if="tabCount(t.value) !== null">{{ tabCount(t.value) }}</small></template>
+    </ZTabList>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="!loaded" class="hint">Loading…</p>
-    <OrdersTab v-else-if="tab === 'orders'" :orders="orders" :customers="customers" :details="details" @changed="load" />
-    <CustomersTab v-else-if="tab === 'customers'" :customers="customers" :orders="orders" @changed="load" />
-    <ProductsTab v-else-if="tab === 'products'" :details="details" @changed="load" />
-    <CatalogueTab v-else :details="details" :customers="customers" />
+    <template v-else>
+      <ZTabPanel value="orders" class="tabpanel"><OrdersTab :orders="orders" :customers="customers" :details="details" @changed="load" /></ZTabPanel>
+      <ZTabPanel value="customers" class="tabpanel"><CustomersTab :customers="customers" :orders="orders" @changed="load" /></ZTabPanel>
+      <ZTabPanel value="products" class="tabpanel"><ProductsTab :details="details" @changed="load" /></ZTabPanel>
+      <ZTabPanel value="catalogue" class="tabpanel"><CatalogueTab :details="details" :customers="customers" /></ZTabPanel>
+    </template>
   </div>
+  </ZTabs>
 </template>
 
 <style scoped>
@@ -67,7 +79,9 @@ h1 { margin: 0; font-size: 1.35rem; }
 .lede, .hint { margin: 0; color: var(--zfy-muted, #5a6472); font-size: .9rem; max-width: 70ch; }
 .error { margin: 0; color: var(--zfy-danger, #c6512f); }
 .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
-.chip { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
-.chip.on { background: var(--zfy-accent, #0e7c66); color: #fff; }
-.chip small { opacity: .7; }
+.tabpanel { display: flex; flex-direction: column; gap: .8rem; min-width: 0; }
+/* The tabs are drawn by ZTabList, a level below this file's scope: hence :deep. */
+.chips :deep(.chip) { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
+.chips :deep(.chip.on) { background: var(--zfy-accent, #0e7c66); color: #fff; }
+.chips :deep(.chip small) { opacity: .7; }
 </style>

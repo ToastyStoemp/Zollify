@@ -26,7 +26,8 @@ export function expenseQueue(): ExpenseQueue {
     send: (row) => api.sendQueuedExpense(row),
     userId: () => sdk().account()?.userId ?? null,
     accountId: () => sdk().account()?.accountId ?? null,
-    onChange: (rows) => (waiting.value = rows),
+    // The screens need the receipt's name, not its bytes: those stay in the database.
+    onChange: (rows) => (waiting.value = rows.map((r) => ({ ...r, receipt: r.receipt ? { name: r.receipt.name, bytes: new Uint8Array(0) } : null }))),
     onSent: (_row, expense) => (sentHere.value = [expense, ...sentHere.value.filter((e) => e.id !== expense.id)]),
   });
   return queue;
@@ -35,7 +36,7 @@ export function expenseQueue(): ExpenseQueue {
 /** Called from setup(): reads what waits from an earlier run and starts sending it. */
 export function startOutbox(): void {
   const q = expenseQueue();
-  void q.list().then((rows) => (waiting.value = rows)).catch(() => undefined);
+  void q.announce().catch(() => undefined);
   // A fresh start is a good moment to try, whatever the retry timer of the last run said.
   void q.retryNow().catch(() => undefined);
   if (typeof window === 'undefined') return;

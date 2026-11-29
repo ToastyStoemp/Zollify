@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ref } from 'vue';
 import { readWaitingCash } from '@zollify/shared';
 import { ExpenseQueue, QUEUE_LIMIT, QueueFullError, RECEIPTS_LIMIT_BYTES, type QueueStore, type QueuedExpense, type QueuedExpenseBody } from '../expense-queue';
 import type { Expense } from '../api';
@@ -201,6 +202,13 @@ describe('back online', () => {
     await queue.retryNow();
     expect(server.recorded.get(row.id)!.invoice).toMatchObject({ filename: 'receipt.pdf' });
     expect(store.rows.size).toBe(0);
+  });
+
+  it('stores the receipt the form holds in a reactive ref (IndexedDB cannot clone a proxy)', async () => {
+    const store = memoryStore();
+    const { queue } = makeQueue(store, fakeServer());
+    const photo = ref<{ name: string; bytes: Uint8Array } | null>({ name: 'r.pdf', bytes: new TextEncoder().encode('%PDF-1.4') });
+    await expect(queue.add(pretzels, photo.value)).resolves.toBeTruthy();
   });
 });
 

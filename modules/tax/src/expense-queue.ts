@@ -134,6 +134,11 @@ export class ExpenseQueue {
     return (await this.deps.store.toArray()).sort(byAge);
   }
 
+  /** Tells the screens and the cash-up what waits from an earlier run, before anything is sent. */
+  announce(): Promise<void> {
+    return this.changed();
+  }
+
   /**
    * Keeps an expense here and starts sending it; resolves as soon as it is stored, connection or not.
    * Refused only when the device cannot keep it (too many waiting, or too many receipts).
@@ -149,7 +154,8 @@ export class ExpenseQueue {
         throw new QueueFullError(`The receipts waiting to be sent already fill the ${Math.round(RECEIPTS_LIMIT_BYTES / 1024 / 1024)} MB this phone keeps for them. Add this one without the receipt (attach it later in the ledger), or wait until they are sent.`);
       }
     }
-    const row: QueuedExpense = { id: this.newId(), createdAt: this.now(), createdBy, body: { ...body }, receipt, attempts: 0, nextAt: 0, problem: null };
+    // Plain copies: a screen's reactive object cannot be stored in IndexedDB as it is.
+    const row: QueuedExpense = { id: this.newId(), createdAt: this.now(), createdBy, body: { ...body }, receipt: receipt ? { name: receipt.name, bytes: receipt.bytes } : null, attempts: 0, nextAt: 0, problem: null };
     await this.deps.store.put(row);
     await this.changed();
     void this.drain();

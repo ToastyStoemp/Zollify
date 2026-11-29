@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { EMPTY_PROFILE_LINKS, EU_COUNTRIES as EU_COUNTRIES_FOR_SME, countryCodeOf, emptyProfile, fmtDayRange, guessFromDevice, localIsoDay, type PoolListing, isStore, sellsAt, type ArtistDetails, type ProfileLinks, type SalesEvent, type SellsAt } from '@zollify/shared';
 import { allProducts, authFetch, currentAccount, isNative, setActiveEvent, updateProfile, upsertSalesEvent, visibleEvents } from '@zollify/platform';
-import { CountryPicker, DateRangePicker, QrCode } from '@zollify/ui';
+import { CountryPicker, DateRangePicker, QrCode, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 import ArtistForm from '../components/ArtistForm.vue';
 import StoreSetupWizard from '../components/StoreSetupWizard.vue';
 import { contributions, loadEnabledModules, unloadModule } from '../boot';
@@ -641,10 +641,12 @@ async function finish(to: { name: string; query?: Record<string, string> } = { n
         stays out of the way and can be switched on later under Modules.
       </p>
 
-      <section v-for="g in moduleGroups" :key="g.title" class="mgroup">
+      <!-- Every group is a collapsible; only the folded one has a button to open it. -->
+      <ZCollapsible v-for="g in moduleGroups" :key="g.title" :open="!('folded' in g) || showOther" @update:open="showOther = $event">
+      <section class="mgroup">
         <h2 v-if="!('folded' in g)">{{ g.title }}</h2>
-        <button v-else type="button" class="quiet fold" :aria-expanded="showOther" @click="showOther = !showOther">{{ showOther ? 'Hide' : 'Show' }} {{ g.items.length }} more - other countries, events or stores</button>
-        <ul v-if="!('folded' in g) || showOther" class="modules">
+        <ZCollapsibleTrigger v-else><button type="button" class="quiet fold">{{ showOther ? 'Hide' : 'Show' }} {{ g.items.length }} more - other countries, events or stores</button></ZCollapsibleTrigger>
+        <ZCollapsibleContent><ul class="modules">
           <li v-for="item in g.items" :key="item.id">
             <template v-if="item.mod">
               <label>
@@ -679,8 +681,9 @@ async function finish(to: { name: string; query?: Record<string, string> } = { n
               </div>
             </div>
           </li>
-        </ul>
+        </ul></ZCollapsibleContent>
       </section>
+      </ZCollapsible>
       <p v-if="!modules.length" class="empty">No modules are published on this server yet.</p>
 
       <footer class="actions">

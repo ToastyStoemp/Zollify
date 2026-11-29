@@ -10,7 +10,7 @@ import { clearSdk, setSdk } from './runtime';
 export default defineModule({
   id: 'economic',
   version: '0.1.0',
-  sdk: '^0.1.0',
+  sdk: '^0.1.1',
   title: 'e-conomic bookkeeping',
   description: 'Book each day of till sales into your e-conomic journal, VAT codes included.',
   minRole: 'admin',

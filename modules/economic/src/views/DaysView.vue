@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { fmtPrice, localIsoDay, type DayJournal } from '@zollify/shared';
+import { ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 import { bookDay, errorText, freeDay, loadDay, loadDays, loadSettings, type Connection, type DaySummary } from '../api';
 
 /**
@@ -74,13 +75,14 @@ const money = (n: number, c: string | null) => (c ? fmtPrice(n, c) : n.toFixed(2
     <p v-if="!days.length" class="hint">No sales in the last 45 days.</p>
 
     <ul>
-      <li v-for="d in days" :key="d.day">
+      <ZCollapsible v-for="d in days" :key="d.day" :open="open === d.day" @update:open="toggle(d.day)">
+      <li>
         <div class="row">
-          <button type="button" class="day quiet" :aria-expanded="open === d.day" @click="toggle(d.day)">
+          <ZCollapsibleTrigger><button type="button" class="day quiet">
             <strong>{{ d.day }}</strong>
             <span>{{ money(d.total, d.currency) }}</span>
             <span class="muted">{{ d.sales }} sales<template v-if="d.reversals">, {{ d.reversals }} reverted</template></span>
-          </button>
+          </button></ZCollapsibleTrigger>
           <span v-if="d.booking?.status === 'booked'" class="ok">Voucher {{ d.booking.voucherNumber }}</span>
           <span v-else-if="d.booking?.status === 'pending'" class="error">Unknown - check e-conomic</span>
           <span v-else-if="d.open" class="muted">Still trading</span>
@@ -90,7 +92,7 @@ const money = (n: number, c: string | null) => (c ? fmtPrice(n, c) : n.toFixed(2
           </button>
           <button v-if="d.booking" type="button" class="quiet" @click="free(d)">Not booked</button>
         </div>
-        <div v-if="open === d.day" class="detail">
+        <ZCollapsibleContent><div class="detail">
           <p v-if="d.booking?.note" class="error">{{ d.booking.note }}</p>
           <ul v-if="d.problems.length" class="problems"><li v-for="p in d.problems" :key="p">{{ p }}</li></ul>
           <table v-if="journal">
@@ -105,8 +107,9 @@ const money = (n: number, c: string | null) => (c ? fmtPrice(n, c) : n.toFixed(2
               </tr>
             </tbody>
           </table>
-        </div>
+        </div></ZCollapsibleContent>
       </li>
+      </ZCollapsible>
     </ul>
   </section>
 </template>

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import type { SalesEvent } from '@zollify/shared';
 import { editionLabelOf, fmtDayRange, isStore, suggestEditionLabels } from '@zollify/shared';
-import { DateRangePicker, Icon, ModalShell, ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
+import { DateRangePicker, Icon, ModalShell, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger, ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
 import {
   activeEventId,
   claimsForEvent,
@@ -168,13 +168,14 @@ async function guard(work: () => Promise<void>): Promise<void> {
       <section v-if="editions.length > 1">
         <p class="hint">Editions are the same convention in different years or seasons. Each is its own event; linking them lets the prep planner use earlier editions' sales. Tap one for its actions.</p>
         <ul class="editions">
-          <li v-for="e in editions" :key="e.id" :class="{ here: e.id === eventId, open: e.id === openId }">
-            <button type="button" class="edrow" :aria-expanded="e.id === openId" @click="openId = openId === e.id ? null : e.id">
+          <ZCollapsible v-for="e in editions" :key="e.id" :open="openId === e.id" @update:open="openId = $event ? e.id : null">
+          <li :class="{ here: e.id === eventId, open: e.id === openId }">
+            <ZCollapsibleTrigger><button type="button" class="edrow">
               <span class="ed"><strong>{{ labelOf(e) }}</strong><span class="when">{{ fmtDates(e) }}</span></span>
               <span class="pill">{{ state(e) }}</span>
               <Icon :name="openId === e.id ? 'chevron-up' : 'chevron-down'" :size="14" />
-            </button>
-            <div v-if="openId === e.id" class="acts">
+            </button></ZCollapsibleTrigger>
+            <ZCollapsibleContent><div class="acts">
               <form v-if="renaming === e.id" class="rename" @submit.prevent="saveRename">
                 <input v-model="renameTo" type="text" aria-label="Edition label" placeholder="2027 or Spring 2027" />
                 <button type="submit" class="primary" :disabled="busy">Save</button>
@@ -188,8 +189,9 @@ async function guard(work: () => Promise<void>): Promise<void> {
                 <button v-if="canEdit && e.status !== 'active'" type="button" class="danger" :disabled="busy" @click="destroy(e)"><Icon name="trash" :size="14" /> Delete</button>
                 <small v-else-if="canEdit" class="hint">Close it on the Events page before deleting it.</small>
               </template>
-            </div>
+            </div></ZCollapsibleContent>
           </li>
+          </ZCollapsible>
         </ul>
       </section>
       <section v-else>

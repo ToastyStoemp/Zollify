@@ -26,7 +26,8 @@ export const LOYALTY_REWARD_LINE_KEY = 'loyalty:reward';
  * sale is kept for years and cannot be erased, so the person is only ever
  * the `ref` on the line, which stops resolving once they are erased.
  */
-export const loyaltyMemberLineName = (programme: string): string => `Loyalty card - ${programme.trim() || 'Loyalty card'}`;
+/** Offline the programme's name may not be known yet: the line then reads just "Loyalty card". */
+export const loyaltyMemberLineName = (programme: string): string => (programme.trim() ? `Loyalty card - ${programme.trim()}` : 'Loyalty card');
 /** The customer's card: `/p/loyalty/c/<code>`; joining: `/p/loyalty/j/<join token>`. */
 export const LOYALTY_PUBLIC_PATH = '/p/loyalty/';
 

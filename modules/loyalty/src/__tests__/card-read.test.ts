@@ -150,7 +150,7 @@ describe('a card this till has read before', () => {
     expect(value?.message).toContain('Ana on this sale - no connection');
     expect(value?.message).toContain('rewards need a connection');
     // The sale names the programme, never the member (line-people.ts); the cart shows the seller the first name.
-    expect(lines[1]).toMatchObject({ name: 'Loyalty card - Loyalty card', person: 'Ana', unitPrice: 0, ref: { id: 'm-ana' } });
+    expect(lines[1]).toMatchObject({ name: 'Loyalty card', person: 'Ana', unitPrice: 0, ref: { id: 'm-ana' } });
     expect(JSON.stringify({ ...lines[1], person: undefined })).not.toContain('Ana');
   });
 

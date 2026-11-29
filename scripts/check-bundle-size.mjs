@@ -27,8 +27,13 @@ import { gzipSync } from 'node:zlib';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const KB = 1000;
 
-/** Startup JS, gzip bytes. Measured 205.5 kB when this was set (+15%). */
-export const STARTUP_BUDGET = 236 * KB;
+/**
+ * Startup JS, gzip bytes. Measured 237.3 kB when this was set (+15%): up from
+ * 205.5 kB with the Reka-based dialogs and controls in @zollify/ui, vue-router
+ * as a host entry, the Chrome 89 build target and its fills, the start check,
+ * the secure store and the device wipe.
+ */
+export const STARTUP_BUDGET = 273 * KB;
 
 /**
  * Any module without its own entry below, gzip bytes. Measured largest

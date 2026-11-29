@@ -28,11 +28,12 @@ import {
   type StoreFeature,
   type Workshop,
 } from '@zollify/shared';
-import { issueChallenge, redactSaleLines, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext, type RedactionTarget } from '@zollify/server-core';
+import { isEnabled, issueChallenge, redactSaleLines, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext, type RedactionTarget } from '@zollify/server-core';
 import { accountName, consignorRow, consignorRows, parseDoc, replay } from './consignment';
 import { booksSettings } from './consignment-books';
 import { accountEmail, address, buildIcs, fmtWhen, get, icsSequence, list, put, remove, tellArtist } from './consignment-planner';
 import { POW_SOLVER_JS } from './pow-client';
+import { bookedSaleIds, catchUpAllTillPlaces, catchUpTillPlaces, tillPlaceOf } from './consignment-till-places';
 
 /**
  * A store's programme - the server half.
@@ -303,12 +304,17 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
 
   // Bookings of long-past workshops are erased without anyone having to remember to.
   app.addHook('onReady', async () => void sweepSignups(db));
+  // Places sold at the till whose booking a crash or a failed push follow-up left undone.
+  app.addHook('onReady', async () => void catchUpAllTillPlaces(ctx, (accountId) => isEnabled(db, accountId, 'consignment')));
+  /** Places sold at the till that are not booked yet, booked before anyone reads the bookings. */
+  const caughtUp = (accountId: string): void => void catchUpTillPlaces(ctx, accountId);
   const signupSweep = setInterval(() => sweepSignups(db), SIGNUP_SWEEP_MS);
   signupSweep.unref();
   app.addHook('onClose', async () => clearInterval(signupSweep));
 
   app.get('/programme', async (req) => {
     const who = ctx.identity(req);
+    caughtUp(who.accountId);
     return {
       features: list<StoreFeature>(db, who.accountId, 'features').sort((a, b) => b.startDate.localeCompare(a.startDate)),
       workshops: list<Workshop>(db, who.accountId, 'workshops')
@@ -457,16 +463,20 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     const who = ctx.identity(req);
     const w = get<Workshop>(db, who.accountId, 'workshops', req.params.id);
     if (!w || !mayUseStore(who, w.storeId)) return reply.code(404).send({ error: 'not_found' });
+    caughtUp(who.accountId);
     return { signups: withTillPayments(db, who.accountId, signupsOf(db, who.accountId, req.params.id)).map((s) => forStaff(who, s)) };
   });
 
   /**
    * What the till at a store can take payment for: its workshops from a
-   * month back on, and who on them is booked but has not paid yet.
+   * month back on, and who on them is booked but has not paid yet. `booked`
+   * counts the places sold at the till that the server has booked - the
+   * sales in `counted` - so a till adds only its own not yet synced on top.
    */
   app.get<{ Querystring: { storeId?: string } }>('/till/workshops', async (req) => {
     const who = ctx.identity(req);
-    if (!mayUseStore(who, req.query.storeId)) return { workshops: [] };
+    if (!mayUseStore(who, req.query.storeId)) return { workshops: [], counted: [] };
+    caughtUp(who.accountId);
     const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
     const workshops = list<Workshop>(db, who.accountId, 'workshops')
       .filter((w) => w.storeId === req.query.storeId && !w.cancelledAt && w.date >= since)
@@ -477,9 +487,11 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
         return {
           ...w,
           booked: seatsTaken(signups),
+          waiting: seatsWaiting(signups),
           unpaid: signups.filter((s) => s.status === 'booked' && !s.paid && !s.paidAtTill).map((s) => forStaff(who, s)),
         };
       }),
+      counted: bookedSaleIds(db, who.accountId, workshops.map((w) => w.id)),
     };
   });
 
@@ -524,6 +536,7 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     if (!body.success) return reply.code(400).send(bad('A sign-up needs a name.'));
     // Staff take payment at the till, which marks the place paid; they cannot just say so.
     if (staff(who)) body.data.paid = false;
+    caughtUp(who.accountId);
     const token = newToken();
     const result = db.transaction(() => {
       const place = placeSignup(w, signupsOf(db, who.accountId, w.id), body.data.seats);
@@ -553,6 +566,49 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
       if (s?.name && w && mayUseStore(who, w.storeId)) names[id] = s.name;
     }
     return { names };
+  });
+
+  /**
+   * Who a place sold at the till is for. The sale never carries a name (it
+   * is kept for years and cannot be erased), so the till sends it here once
+   * the sale has synced, for the booking only - which can be erased like any
+   * other. Only for a booking made from a till sale that has no name yet;
+   * the participant is emailed their booking and cancel link, as when the
+   * store books someone. `waiting`: the sale has not reached the server yet,
+   * ask again later. `done`: named now, or already. `gone`: the booking was
+   * erased or is not a till sale's - forget it.
+   */
+  app.post('/signups/details', async (req, reply) => {
+    const who = ctx.identity(req);
+    const Detail = z.object({ id: z.string().min(1).max(80), name: z.string().trim().min(1).max(100), email: z.union([z.literal(''), z.string().trim().toLowerCase().email().max(254)]).default('') });
+    const body = z.object({ details: z.array(Detail).max(100) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send(bad('Which bookings, and who for?'));
+    caughtUp(who.accountId);
+    const out = { done: [] as string[], waiting: [] as string[], gone: [] as string[] };
+    for (const d of body.data.details) {
+      const place = tillPlaceOf(db, who.accountId, d.id);
+      if (!place) {
+        out.waiting.push(d.id);
+        continue;
+      }
+      const s = signupById(db, who.accountId, d.id);
+      const w = s ? get<Workshop>(db, who.accountId, 'workshops', s.workshopId) : undefined;
+      if (!s || !w || s.source !== 'till' || !mayUseStore(who, w.storeId)) {
+        out.gone.push(d.id);
+        continue;
+      }
+      if (s.name) {
+        out.done.push(d.id);
+        continue;
+      }
+      const token = newToken();
+      const named: Signup = { ...s, name: d.name, email: d.email };
+      saveSignup(db, who.accountId, named);
+      db.prepare('UPDATE consignment_signups SET tokenHash = ? WHERE accountId = ? AND id = ?').run(sha256(token), who.accountId, s.id);
+      out.done.push(d.id);
+      if (named.status === 'booked' && !w.cancelledAt) await tellParticipant(ctx.mail, db, who.accountId, w, named, 'booked', cancelUrl(originOf(req), token));
+    }
+    return out;
   });
 
   app.put<{ Params: { id: string } }>('/signups/:id', async (req, reply) => {
@@ -662,6 +718,7 @@ export function registerProgrammePublic(app: FastifyInstance, ctx: PublicModuleC
   app.get<{ Params: { token: string } }>('/s/:token/data', async (req, reply) => {
     const accountId = live(req.params.token);
     if (!accountId) return reply.code(404).send({ error: 'not_found' });
+    catchUpTillPlaces(ctx, accountId);
     return publicProgramme(db, accountId);
   });
 
@@ -682,6 +739,8 @@ export function registerProgrammePublic(app: FastifyInstance, ctx: PublicModuleC
     if (input.data.website) return { status: 'booked', seats: input.data.seats };
 
     const { website: _w, ...fields } = input.data;
+    // Places sold at the till count before a seat is given out here.
+    catchUpTillPlaces(ctx, accountId);
     // One sign-up per address per workshop - a second one would double-book a seat.
     if (signupsOf(db, accountId, w.id).some((s) => s.email === fields.email && s.status !== 'cancelled')) {
       return reply.code(409).send({ error: 'duplicate', message: "You're already signed up with this email address - check your inbox for the details." });

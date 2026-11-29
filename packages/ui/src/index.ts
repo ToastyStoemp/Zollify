@@ -39,7 +39,9 @@ export { default as TypeaheadPicker } from './ZCombobox.vue';
 export type { PickerOption } from './picker';
 export { default as CountryPicker } from './CountryPicker.vue';
 export { default as CurrencyPicker } from './CurrencyPicker.vue';
-export { default as DateRangePicker } from './DateRangePicker.vue';
+export { default as ZDateRange } from './ZDateRange.vue';
+/** The ZDateRange under its first name, which the app and published modules still import. */
+export { default as DateRangePicker } from './ZDateRange.vue';
 export { default as DeclarantForm } from './DeclarantForm.vue';
 export type { DeclarantFormModel } from './DeclarantForm.vue';
 export { htmlDocsToPdf, htmlToPdf } from './pdf';

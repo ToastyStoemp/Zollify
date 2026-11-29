@@ -3,7 +3,9 @@ import { ref } from 'vue';
 import type { Product } from '@zollify/shared';
 import type { Sdk } from '@zollify/sdk';
 import { setSdk } from '../runtime';
+import { addMisc, clear } from '../cart';
 import { useScanSubmit } from '../composables/useScanSubmit';
+import { withSetup } from './helpers/render';
 
 /**
  * Enter in the search box (a scanner types and presses Enter): what the till
@@ -23,12 +25,13 @@ function till(canLock = false) {
   const products = ref<Product[]>([...catalogue]);
   const toasts: [string, string?][] = [];
   const add = vi.fn();
-  const scan = useScanSubmit({ search, products, toast: (text, kind) => toasts.push(kind ? [text, kind] : [text]), add, canLock: ref(canLock), seller: ref('sam') });
+  const { result: scan, unmount } = withSetup(() => useScanSubmit({ search, products, toast: (text, kind) => toasts.push(kind ? [text, kind] : [text]), add, canLock: ref(canLock), seller: ref('sam') }));
   const enter = (text: string): void => {
     search.value = text;
     scan.submitSearch();
   };
-  return { search, products, toasts, add, enter, ...scan };
+  const arrives = (): void => void (products.value = [...catalogue, product('p9', 'Ada print', 'ART-0042')]);
+  return { search, products, toasts, add, enter, arrives, unmount, ...scan };
 }
 
 beforeEach(() => {
@@ -36,6 +39,7 @@ beforeEach(() => {
   lookup.mockReset();
   badge.mockReset();
   vi.useFakeTimers();
+  clear();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -134,5 +138,94 @@ describe('scan submit', () => {
     t.enter('ZS-123456789012345678901234');
     expect(badge).not.toHaveBeenCalled();
     expect(lookup).toHaveBeenCalledOnce();
+  });
+});
+
+/**
+ * An unknown code waits up to ten seconds for its product to arrive by sync.
+ * That wait belongs to this till screen and to that code: once the seller
+ * moves on, a product arriving later must not land in the cart.
+ */
+describe('waiting for a product another module makes available', () => {
+  beforeEach(() => lookup.mockResolvedValue({ productId: 'p9', variantId: null, message: 'Added from Ada' }));
+
+  it('stops when the till is left, and adds nothing when the product arrives afterwards', async () => {
+    const t = till();
+    t.enter('ART-0042');
+    await vi.advanceTimersByTimeAsync(500);
+    t.unmount();
+    t.arrives();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.add).not.toHaveBeenCalled();
+    expect(t.toasts).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops when the till is left while the modules are still being asked', async () => {
+    let answer!: (v: unknown) => void;
+    lookup.mockReturnValue(new Promise((r) => (answer = r)));
+    const t = till();
+    t.enter('ART-0042');
+    t.unmount();
+    t.arrives();
+    answer({ productId: 'p9', variantId: null });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.add).not.toHaveBeenCalled();
+  });
+
+  it('stops when the seller types a new search', async () => {
+    const t = till();
+    t.enter('ART-0042');
+    await vi.advanceTimersByTimeAsync(500);
+    t.search.value = 'cat s';
+    await vi.advanceTimersByTimeAsync(0);
+    t.arrives();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.add).not.toHaveBeenCalled();
+    expect(t.toasts).toEqual([]);
+  });
+
+  it('stops when a new code is scanned, and only the new one is added', async () => {
+    const t = till();
+    t.enter('ART-0042');
+    await vi.advanceTimersByTimeAsync(500);
+    t.enter('STK-CAT');
+    t.arrives();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.add).toHaveBeenCalledExactlyOnceWith('p1', null);
+    expect(t.toasts).toEqual([['Added Cat sticker']]);
+  });
+
+  it('stops when the cart is cleared or the sale is finished', async () => {
+    addMisc('Tote', 10, 1);
+    const t = till();
+    t.enter('ART-0042');
+    await vi.advanceTimersByTimeAsync(500);
+    clear();
+    await vi.advanceTimersByTimeAsync(0);
+    t.arrives();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.add).not.toHaveBeenCalled();
+    expect(t.toasts).toEqual([]);
+  });
+
+  it('adds the product the moment it arrives, without polling for it', async () => {
+    const t = till();
+    t.enter('ART-0042');
+    await vi.advanceTimersByTimeAsync(0);
+    t.arrives();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.add).toHaveBeenCalledExactlyOnceWith('p9', null);
+    expect(vi.getTimerCount()).toBe(1); // only the tile's 1.5 s flash
+  });
+});
+
+describe('timers', () => {
+  it('the flash of a just-added tile is not left running when the till is left', () => {
+    const t = till();
+    t.enter('stk-cat');
+    expect(vi.getTimerCount()).toBe(1);
+    t.unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

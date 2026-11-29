@@ -4,7 +4,7 @@ import { sendPlaceDetails, tillWorkshops } from './api';
 import { walkInTillLine } from './line-people';
 import { sdk } from './runtime';
 import { BOOKING_BUDGET_MS, SHEET_BUDGET_MS, askAtTill } from './till-server';
-import { holdDetail, markSold, placesLeft, readCopy, sendPending, toCopy, unsyncedPlaces, writeCopy, type CopiedWorkshop } from './lib/till-places';
+import { holdDetail, markSold, placesLeft, readCopy, readPending, sendPending, toCopy, unsyncedPlaces, writeCopy, type CopiedWorkshop } from './lib/till-places';
 
 /**
  * The Workshop sheet's data at the till, with a connection or without.
@@ -80,9 +80,22 @@ export function placesSold(sale: Pick<SaleEvent, 'lines'>): Promise<void> {
 
 let sending: Promise<number> | null = null;
 /** Hands waiting details to the server, one go at a time; quietly tries again after the next sync when it cannot. */
-export function sendDetails(): Promise<number> {
-  sending ??= sendPending(store(), (details) => askAtTill(BOOKING_BUDGET_MS, (signal) => sendPlaceDetails(details, signal)))
+export function sendDetails(budgetMs = BOOKING_BUDGET_MS): Promise<number> {
+  sending ??= sendPending(store(), (details) => askAtTill(budgetMs, (signal) => sendPlaceDetails(details, signal)))
     .catch(() => 0)
     .finally(() => (sending = null));
   return sending;
+}
+
+/**
+ * Before this device signs out and its data goes: hand the names over if the
+ * server takes them within the budget, else say how many would be lost. A
+ * place still in an unpaid cart is no loss - it was never sold.
+ */
+export async function signOutWarning(budgetMs: number): Promise<string | null> {
+  if (!(await readPending(store())).some((d) => d.sold)) return null;
+  await sendDetails(budgetMs);
+  const left = (await readPending(store())).filter((d) => d.sold).length;
+  if (!left) return null;
+  return `${left} workshop ${left === 1 ? 'name has' : 'names have'} not reached the server yet and will be lost if you sign out now. The ${left === 1 ? 'place stays' : 'places stay'} booked, but nobody will know who ${left === 1 ? 'it is' : 'they are'} for.`;
 }

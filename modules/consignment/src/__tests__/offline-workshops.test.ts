@@ -3,7 +3,7 @@ import type { Sdk, TillLine } from '@zollify/sdk';
 import type { Transaction } from '@zollify/shared';
 import { clearSdk, setSdk } from '../runtime';
 import { SHEET_BUDGET_MS, resetTillServer } from '../till-server';
-import { loadTillWorkshops, placesSold, sellPlace, sendDetails } from '../till-workshops';
+import { loadTillWorkshops, placesSold, sellPlace, sendDetails, signOutWarning } from '../till-workshops';
 import { DETAILS_KEY, copyKey, placesLeft, readPending, type PendingDetail } from '../lib/till-places';
 
 /**
@@ -159,5 +159,37 @@ describe('selling a place to someone at the counter', () => {
     await sellPlace(LINO, { name: 'Walked Off', email: '', seats: 1 });
     vi.advanceTimersByTime(25 * 3600 * 1000);
     expect(await readPending(kept as never)).toEqual([]);
+  });
+});
+
+describe('signing out with names not handed over yet', () => {
+  const sold = async (lines: TillLine[]) => placesSold({ lines: lines.map((l) => ({ productId: `module:${l.key}`, ref: { moduleId: 'consignment', kind: 'workshop-signup', id: l.ref!.id } })) } as never);
+
+  it('says nothing, and asks nobody, when no sold place waits for its name', async () => {
+    const { posted } = fakeTill({ get: stalled, post: stalled });
+    await sellPlace(LINO, { name: 'Only In The Cart', email: '', seats: 1 });
+    expect(await settled(signOutWarning(3000))).toBeNull();
+    expect(posted).toEqual([]);
+  });
+
+  it('hands them over within the budget when the server takes them, and then has nothing to warn about', async () => {
+    const net: Net = { get: stalled, post: async (_p, b) => ({ done: (b as { details: { id: string }[] }).details.map((d) => d.id), waiting: [], gone: [] }) };
+    const { lines, kept } = fakeTill(net);
+    await sellPlace(LINO, { name: 'Ada Lovelace', email: '', seats: 1 });
+    await sold(lines);
+    expect(await settled(signOutWarning(3000))).toBeNull();
+    expect(kept.get(DETAILS_KEY)).toBeUndefined();
+  });
+
+  it('without a connection, gives up within the budget and says in plain words how many names would be lost', async () => {
+    const { lines } = fakeTill({ get: stalled, post: stalled });
+    await sellPlace(LINO, { name: 'Ada Lovelace', email: '', seats: 1 });
+    await sellPlace(LINO, { name: 'Grace Hopper', email: '', seats: 2 });
+    await sold(lines);
+    const start = Date.now();
+    const warning = await settled(signOutWarning(3000));
+    expect(Date.now() - start).toBeLessThanOrEqual(3025);
+    expect(warning).toBe('2 workshop names have not reached the server yet and will be lost if you sign out now. The places stay booked, but nobody will know who they are for.');
+    expect(warning).not.toContain('Ada');
   });
 });

@@ -75,6 +75,7 @@ export {
 } from './session';
 export { secretsReady, secureStoreMode, type SecureMode } from './secure-store';
 export { wipeAccountFromDevice, installDeviceWipe, keptUnsynced, keptMessage, signOutQuestion, unsyncedCount, type WipeOutcome } from './device-wipe';
+export { registerSignOutGuard, signOutWarnings, SIGN_OUT_GUARD_BUDGET_MS } from './core/sign-out-guards';
 export { normaliseServerUrl, cleartextPermitted, isLocalHost, upgradeStoredServerUrl, storedServerUrlWarning, type ServerAddress } from './server-url';
 export { createShellUi, toasts, pendingConfirm, shellConfirm, type Toast, type ConfirmRequest } from './shell-ui';
 export { guardUnsyncedOnClose, leaveOnPurpose, shouldGuardLeave, resetLeaveGuard } from './leave-guard';

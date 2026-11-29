@@ -215,6 +215,9 @@ export interface SaleLineDetail {
   link?: SaleLineLink;
 }
 
+/** See `Sdk.beforeSignOut`: hands over what it can within `budgetMs`, then says what would be lost, or null. */
+export type SignOutGuard = (budgetMs: number) => Promise<string | null>;
+
 /** A line a module put in the cart, as it stands now. */
 export interface TillLineInfo {
   key: string;
@@ -651,6 +654,15 @@ export interface Sdk {
   /** Current account and user. Returns a snapshot; use `onAccountChange` to react. */
   account(): AccountSnapshot | null;
   onAccountChange(handler: (account: AccountSnapshot | null) => void): Unsubscribe;
+  /**
+   * Called when someone signs this device out, before its data goes: hand
+   * the server what only this device still holds, within `budgetMs`, and
+   * resolve to what would be lost if that failed - in plain words, for the
+   * person signing out - or null when nothing would be. They may then wait
+   * instead. Not called when a removed device is wiped. One per module.
+   * Absent on older shells, so call it guarded.
+   */
+  beforeSignOut?(guard: SignOutGuard): Unsubscribe;
 
   /**
    * A shared till: several people unlock this device with their own PIN.

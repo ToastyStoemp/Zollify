@@ -4,7 +4,7 @@ import { defineModule, type Sdk } from '@zollify/sdk';
 import { isStore } from '@zollify/shared';
 import { clearSdk, setSdk } from './runtime';
 import { scanLabel, serverIsBack } from './till-server';
-import { placesSold, sendDetails } from './till-workshops';
+import { placesSold, sendDetails, signOutWarning } from './till-workshops';
 import { consignors, loadConsignors, loaded, loadPlanner, loadProgramme } from './api';
 import type { Page } from './views/ConsignmentView.vue';
 
@@ -73,6 +73,8 @@ export default defineModule({
     });
     // A sale with places for people at the counter went through: their details are due.
     sdk.events.on('sale', (sale) => void placesSold(sale).catch(() => undefined));
+    // Signing out takes this device's data away: names not handed over yet go first, or the person is told.
+    sdk.beforeSignOut?.(signOutWarning);
     // Artists' setup times on the home calendar, beside the sales events.
     sdk.calendar.source(async ({ from, to }) => {
       if (sdk.account()?.role === 'member') return [];

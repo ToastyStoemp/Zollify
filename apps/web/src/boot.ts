@@ -10,12 +10,15 @@ import {
   authFetch,
   createShellUi,
   getAccount,
+  getDeviceAccount,
   getServerUrl,
   isNative,
   leaveOnPurpose,
   noteSale,
   pendingCount,
   shellConfirm,
+  signOutQuestion,
+  wipeAccountFromDevice,
   syncNow,
   syncState,
   onAccountChange,
@@ -148,34 +151,31 @@ export const loader = new ModuleLoader({
  * signing out of this one first.
  */
 /**
- * Signs this device out - but not past work that has not reached the server
- * without saying so. Changes made here wait in this device's outbox: they
- * survive the sign-out and go up the next time anyone signs in on this
- * browser, yet until then no other phone or laptop sees them. A tester
- * signed in elsewhere straight after adding a product and took it for lost.
- * So: try a sync first, and if anything is still waiting, ask.
+ * Signs this device out - but never past work that has not reached the
+ * server without saying so, and never deleting it. Signing out takes the
+ * account's credentials off the device and, once everything is synced, its
+ * data too (device-wipe.ts). With changes still waiting the person chooses:
+ * sync first, or sign out and leave them - and the rest of the account's
+ * data - on the device, locked, until someone signs in to the account here
+ * again. A tester signed in elsewhere straight after adding a product and
+ * took it for lost, which is why this asks rather than just going.
  * Resolves false when the person chose to stay signed in.
  */
 export async function signOutAndReload(): Promise<boolean> {
-  if (pendingCount.value > 0) {
-    if (typeof navigator === 'undefined' || navigator.onLine !== false) await syncNow().catch(() => undefined);
-    const left = pendingCount.value;
-    if (left > 0) {
-      const one = left === 1;
-      const ok = await shellConfirm(
-        `${left} change${one ? '' : 's'} made on this device ${one ? 'has' : 'have'} not reached the server yet${
-          syncState.value === 'offline' ? ' - you are offline' : ''
-        }. ${one ? 'It stays' : 'They stay'} here and ${one ? 'is' : 'are'} sent the next time someone signs in on this device, but other devices will not see ${one ? 'it' : 'them'} until then.\n\nSign out anyway?`,
-        'Not synced yet',
-      );
-      if (!ok) return false;
-    }
+  const device = getDeviceAccount();
+  if (pendingCount.value > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) await syncNow().catch(() => undefined);
+  const ask = signOutQuestion(pendingCount.value, syncState.value === 'offline');
+  if (!(await shellConfirm(ask.message, ask.title, { confirm: ask.confirm, cancel: ask.cancel }))) {
+    // "Sync first": try again now; the badge shows how it went.
+    if (pendingCount.value > 0) void syncNow().catch(() => undefined);
+    return false;
   }
   stopAutoSync();
   stopAutoEvents();
   stopRealtime();
   await loader.unloadAll();
   await signOut();
+  if (device) await wipeAccountFromDevice(device.accountId, device.accountName).catch((err) => console.error('[zollify] could not clear this device', err));
   leaveOnPurpose();
   window.location.hash = '#/login';
   window.location.reload();

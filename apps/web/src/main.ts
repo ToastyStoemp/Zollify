@@ -29,6 +29,7 @@ import {
   startTillLock,
   storedServerUrlWarning,
   upgradeStoredServerUrl,
+  installDeviceWipe,
 } from '@zollify/platform';
 import '@zollify/ui/tokens.css';
 import './styles.css';
@@ -45,6 +46,8 @@ installDiagnostics();
 // named at first launch; on the web the API is same-origin. A stored http://
 // address of a public server is moved to https first (see server-url.ts).
 upgradeStoredServerUrl();
+// The server removing this device takes its credentials, and its data unless sales wait to be sent.
+installDeviceWipe();
 void storedServerUrlWarning().then((warning) => warning && createShellUi('shell').toast(warning, { kind: 'warning', timeoutMs: 0 }));
 configureApiBase(isNative() && getServerUrl() ? `${getServerUrl()}/api` : (import.meta.env.VITE_API_BASE ?? '/api'));
 

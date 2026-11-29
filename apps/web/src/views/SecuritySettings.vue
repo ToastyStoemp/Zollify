@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { authFetch, createShellUi, currentAccount, deviceId, fillSampleCatalogue, leaveOnPurpose, setSandbox, shellConfirm, signOut } from '@zollify/platform';
+import { authFetch, createShellUi, currentAccount, deviceId, fillSampleCatalogue, getDeviceAccount, leaveOnPurpose, setSandbox, shellConfirm, signOut, wipeAccountFromDevice } from '@zollify/platform';
 import { signOutAndReload } from '../boot';
 import { Icon } from '@zollify/ui';
 
@@ -187,7 +187,10 @@ async function confirmDelete(): Promise<void> {
   error.value = null;
   try {
     await authFetch(isAdmin.value ? '/account/delete' : '/users/me/delete', { method: 'POST', body: JSON.stringify({ password: password.value, code: deleteCode.value.trim() || undefined }) });
+    const gone = getDeviceAccount();
     await signOut();
+    // The account is gone: its data goes off this device too - unless unsynced sales wait (device-wipe.ts).
+    if (gone) await wipeAccountFromDevice(gone.accountId, gone.accountName).catch(() => undefined);
     leaveOnPurpose();
     location.reload();
   } catch (err) {

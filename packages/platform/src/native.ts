@@ -171,6 +171,21 @@ export async function openFileBlob(filename: string, blob: Blob, mimeType: strin
 }
 
 /**
+ * Deletes the files handed to other apps (receipts, exports, tickets) from the
+ * app's cache. An APK before 6.0 has no such call: its files stay in the
+ * cache until Android clears it, as before.
+ */
+export async function clearSharedFiles(): Promise<void> {
+  const share = nativePlugin('FileShare');
+  if (!share?.clearShared) return;
+  try {
+    await share.clearShared();
+  } catch {
+    /* best effort: the cache is Android's to clear in the end */
+  }
+}
+
+/**
  * Puts text on the clipboard. The clipboard API where the WebView allows it,
  * else the old select-and-copy; false when neither did.
  */

@@ -71,12 +71,13 @@ export {
   type LoginResult,
 } from './session';
 export { secretsReady, secureStoreMode, type SecureMode } from './secure-store';
+export { wipeAccountFromDevice, installDeviceWipe, keptUnsynced, keptMessage, signOutQuestion, unsyncedCount, type WipeOutcome } from './device-wipe';
 export { normaliseServerUrl, cleartextPermitted, isLocalHost, upgradeStoredServerUrl, storedServerUrlWarning, type ServerAddress } from './server-url';
 export { createShellUi, toasts, pendingConfirm, shellConfirm, type Toast, type ConfirmRequest } from './shell-ui';
 export { guardUnsyncedOnClose, leaveOnPurpose, shouldGuardLeave, resetLeaveGuard } from './leave-guard';
 export { theme, setTheme, applyStoredTheme, type Theme } from './theme';
 export * from './core';
-export { isNative, getServerUrl, setServerUrl, saveFile, openDocument, openFileBlob, copyText } from './native';
+export { isNative, getServerUrl, setServerUrl, saveFile, openDocument, openFileBlob, copyText, clearSharedFiles } from './native';
 export { nativeHeaders } from './session';
 export { selfUpdates, currentAppVersion, checkForUpdate, downloadUpdate, installDownloadedUpdate, updateDownload, type UpdateCheck, type Flavor } from './updates';
 export { notifyShellUpdateReady, checkAndQueueShellUpdate, announceShellUpdate, currentShellVersion, shellUpdaterStatus, checkShellUpdate, queueShellUpdate, shellUpdateQueued, reloadShellNow, type ShellUpdateCheck } from './shell-updates';

@@ -127,7 +127,7 @@ export function saleToTransaction(
   const legs: PaymentLeg[] = method === 'free'
     ? []
     : sale.payment.legs?.length
-    ? sale.payment.legs.map((l) => ({ kind: l.kind, amount: l.amount, provider: l.provider, ...(l.settled ? { settled: l.settled } : {}) }))
+    ? sale.payment.legs.map((l) => ({ kind: l.kind, amount: l.amount, provider: l.provider, ...(l.settled ? { settled: l.settled } : {}), ...rateSourceOf(l.kind === 'card' ? (l.rateSource ?? sale.payment.rateSource) : undefined) }))
     : [
         {
           kind: method === 'cash' ? 'cash' : 'card',
@@ -136,6 +136,7 @@ export function saleToTransaction(
           txRef: sale.payment.txRef,
           cardBrand: sale.payment.cardBrand,
           ...(sale.payment.settled ? { settled: sale.payment.settled } : {}),
+          ...rateSourceOf(method === 'cash' ? undefined : sale.payment.rateSource),
         },
       ];
 
@@ -169,6 +170,9 @@ export function saleToTransaction(
       : {}),
   };
 }
+
+/** Only the two known values are kept: the field says which rate a card was charged at, nothing else. */
+const rateSourceOf = (source: unknown): Pick<PaymentLeg, 'rateSource'> => (source === 'market' || source === 'none' ? { rateSource: source } : {});
 
 const withConsignor = (consignorId: string | undefined): Pick<TxItem, 'consignorId'> => (consignorId ? { consignorId } : {});
 

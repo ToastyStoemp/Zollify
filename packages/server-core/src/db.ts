@@ -333,6 +333,17 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE devices ADD COLUMN pushToken TEXT;
   `,
+  // v23 - the refresh tokens of a removed device are remembered (by hash), so
+  // that device's next refresh hears "removed" rather than a plain "invalid":
+  // a removed device wipes its credentials and data, one whose session just
+  // ran out keeps them. Swept once past the longest refresh-token lifetime.
+  `
+  CREATE TABLE revoked_refresh_tokens (
+    tokenHash TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    revokedAt INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {

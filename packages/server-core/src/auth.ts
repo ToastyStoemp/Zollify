@@ -87,6 +87,9 @@ const TILL_DENIED: [RegExp, RegExp][] = [
  * one at sign-in, and a till token only works while that person is unlocked
  * on that device. Returns an error, or null with `claims.role` refreshed.
  */
+/** What a removed device is told; the app recognises this wording (platform session.ts, isRemovalAnswer). */
+export const DEVICE_REMOVED_MESSAGE = 'This device was removed from the account - sign in again.';
+
 export function checkClaims(db: Database.Database, claims: JwtClaims, method: string, url: string): { code: number; error: string } | null {
   const row = db.prepare('SELECT accountId, role FROM users WHERE id = ?').get(claims.sub) as { accountId: string; role: UserRole } | undefined;
   if (!row || row.accountId !== claims.accountId) return { code: 401, error: 'Not authenticated' };
@@ -94,7 +97,7 @@ export function checkClaims(db: Database.Database, claims: JwtClaims, method: st
   if (claims.dev) {
     // The device was removed from the account after this token was issued.
     const gone = db.prepare('SELECT revokedAt FROM device_revocations WHERE accountId = ? AND deviceId = ?').get(claims.accountId, claims.dev) as { revokedAt: number } | undefined;
-    if (gone && (claims.iat ?? 0) * 1000 < gone.revokedAt) return { code: 401, error: 'This device was removed from the account - sign in again.' };
+    if (gone && (claims.iat ?? 0) * 1000 < gone.revokedAt) return { code: 401, error: DEVICE_REMOVED_MESSAGE };
   }
   if (claims.till !== undefined) {
     const b = db.prepare('SELECT unlockedUntil FROM device_users WHERE accountId = ? AND deviceId = ? AND userId = ?').get(claims.accountId, claims.till, claims.sub) as { unlockedUntil: number } | undefined;
@@ -322,6 +325,8 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
   // covers an Android WebView process restart racing its own in-flight
   // refresh, not meant to tolerate a genuinely stolen token being replayed.
   const REFRESH_REUSE_GRACE_MS = 20_000;
+  /** How long a removed device's tokens are remembered: past the longest refresh-token life they could not be used anyway. */
+  const REVOKED_TOKEN_MEMORY_MS = Math.max(REFRESH_TTL_WEB, REFRESH_TTL_CARBON) + DAY;
 
   // Public proof-of-work CAPTCHA challenge (the client solves it before register).
   app.get('/api/captcha/challenge', async () => issueChallenge());
@@ -519,7 +524,16 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       .get(hash, Date.now()) as
       | { id: string; userId: string; deviceId: string | null; deviceName: string | null; flavor: string | null; ip: string | null; device: string | null; geo: string | null; rotatedAt: number | null }
       | undefined;
-    if (!row) return reply.code(401).send({ error: 'Invalid refresh token' });
+    if (!row) {
+      // A token of a device an admin removed: say so, so the app takes its
+      // credentials and data off the device (unsynced sales excepted) instead
+      // of treating it as a session that merely ran out. Older apps read only
+      // the 401 and behave as before.
+      db.prepare('DELETE FROM revoked_refresh_tokens WHERE revokedAt < ?').run(Date.now() - REVOKED_TOKEN_MEMORY_MS);
+      const removed = db.prepare('SELECT 1 FROM revoked_refresh_tokens WHERE tokenHash = ?').get(hash);
+      if (removed) return reply.code(401).send({ error: DEVICE_REMOVED_MESSAGE, removed: 'device' });
+      return reply.code(401).send({ error: 'Invalid refresh token' });
+    }
 
     if (row.rotatedAt != null) {
       // Already rotated once. Android can kill and restart the WebView process

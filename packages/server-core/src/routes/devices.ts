@@ -84,6 +84,10 @@ export function registerDeviceRoutes(app: FastifyInstance, db: Database.Database
     if (id === claims.dev) return reply.code(409).send({ error: 'This is the device you are on - sign out instead.' });
     const now = Date.now();
     const revoked = db.transaction(() => {
+      // Remembered before they go: the device's next refresh then learns it was removed (see /api/auth/refresh).
+      db.prepare(
+        'INSERT OR IGNORE INTO revoked_refresh_tokens (tokenHash, accountId, revokedAt) SELECT tokenHash, ?, ? FROM refresh_tokens WHERE deviceId = ? AND userId IN (SELECT id FROM users WHERE accountId = ?)',
+      ).run(claims.accountId, now, id, claims.accountId);
       const sessions = db
         .prepare('DELETE FROM refresh_tokens WHERE deviceId = ? AND userId IN (SELECT id FROM users WHERE accountId = ?)')
         .run(id, claims.accountId).changes;

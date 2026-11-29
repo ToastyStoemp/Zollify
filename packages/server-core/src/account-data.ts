@@ -259,6 +259,10 @@ export const CORE_ACCOUNT_TABLES: AccountTable[] = [
   }),
   withUser(accountOnly('device_users', 'People added to a shared till, with their unlock state', 'staff', withoutCredentials('grantHash')), ENDS),
   accountOnly('device_revocations', 'When a removed device was signed out, so its old tokens are refused', 'none', 'rows'),
+  // A removed device's refresh tokens, by hash, so its next refresh hears "removed" and wipes the device (routes/devices.ts).
+  accountOnly('revoked_refresh_tokens', "Hashes of a removed device's sign-in tokens, kept a while so that device learns it was removed", 'none', {
+    omit: 'Hashes of sign-in tokens that no longer work, kept only to tell a removed device so: a credential trace, not a record',
+  }),
   // The device row carries their push token; a colleague signing in on the same device makes a new row.
   withUser(accountOnly('devices', 'Devices signed in to the account, with push token and time zone', 'staff', withoutCredentials('pushToken')), ENDS),
   withUser(accountOnly('refresh_tokens', 'Login sessions: device, IP address, rough location', 'staff', withoutCredentials('tokenHash'), BY_USER), ENDS),

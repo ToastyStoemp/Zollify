@@ -120,7 +120,9 @@ describe('starting a signed-in device on a stalled connection', () => {
     expect(loadAll).toHaveBeenCalledWith(lastRun.modules, 'owner');
     expect(local.startAutoSync).toHaveBeenCalledTimes(1);
     expect(local.startTillLock).toHaveBeenCalledWith({ unlocked: undefined });
-    // The server was asked - and is still not answering.
+    // The server was asked - and is still not answering. (The refresh first waits for the
+    // secure store to load, a few promises away; no time passes for it.)
+    await vi.advanceTimersByTimeAsync(0);
     expect(requested(fetch)).toEqual(['/api/auth/refresh']);
   });
 

@@ -2,6 +2,7 @@ package com.phuongninjin.zollify
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Environment
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
@@ -17,6 +18,48 @@ import java.io.File
 class FileSharePlugin : Plugin() {
 
     private var pendingBytes: ByteArray? = null
+
+    // Files handed to other apps live in one cache folder of their own - the
+    // only part of the cache file_paths.xml lets the FileProvider share.
+    private val shareDir: File
+        get() = File(activity.cacheDir, "shared")
+
+    /**
+     * Where a file to share is written: always inside shareDir, whatever the
+     * name says. The name comes from the web layer - which any module can
+     * call - so "../../shared_prefs/x" must not write anywhere else. Null
+     * when no safe file can be made of it.
+     */
+    private fun sharedFile(filename: String): File? {
+        val dir = shareDir
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        dropStaleShares(dir)
+        val file = File(dir, safeFileName(filename))
+        val inside = file.canonicalPath.startsWith(dir.canonicalPath + File.separator)
+        return if (inside) file else null
+    }
+
+    /** Receipts and exports hold customer data: once the other app has had a day to read them, they go. */
+    private fun dropStaleShares(dir: File) {
+        val cutoff = System.currentTimeMillis() - STALE_MS
+        dir.listFiles()?.forEach { if (it.isFile && it.lastModified() < cutoff) it.delete() }
+    }
+
+    /** Signing out: every file this app ever handed to another app, here and where versions before 6.0 put them. */
+    @PluginMethod
+    fun clearShared(call: PluginCall) {
+        try {
+            shareDir.deleteRecursively()
+            activity.cacheDir.listFiles()?.forEach { if (it.isFile) it.delete() }
+            // Product photos the camera app wrote for the WebView's file input (see file_paths.xml).
+            activity.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.listFiles()?.forEach {
+                if (it.isFile && it.name.startsWith("JPEG_")) it.delete()
+            }
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("Clear failed: ${e.message}")
+        }
+    }
 
     // content is UTF-8 text by default; pass encoding = "base64" for binary files (PDF, images)
     private fun decodeContent(call: PluginCall): ByteArray? {
@@ -35,7 +78,7 @@ class FileSharePlugin : Plugin() {
         val mimeType = call.getString("mimeType") ?: "application/json"
 
         try {
-            val file = File(activity.cacheDir, filename)
+            val file = sharedFile(filename) ?: run { call.reject("Unusable file name"); return }
             file.writeBytes(bytes)
             val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -61,7 +104,7 @@ class FileSharePlugin : Plugin() {
         val mimeType = call.getString("mimeType") ?: "*/*"
 
         try {
-            val file = File(activity.cacheDir, filename)
+            val file = sharedFile(filename) ?: run { call.reject("Unusable file name"); return }
             file.writeBytes(bytes)
             val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
             val view = Intent(Intent.ACTION_VIEW).apply {
@@ -99,7 +142,7 @@ class FileSharePlugin : Plugin() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = mimeType
-            putExtra(Intent.EXTRA_TITLE, filename)
+            putExtra(Intent.EXTRA_TITLE, safeFileName(filename))
         }
         startActivityForResult(call, intent, "saveDocumentResult")
     }
@@ -120,7 +163,7 @@ class FileSharePlugin : Plugin() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = mimeType
-            putExtra(Intent.EXTRA_TITLE, filename)
+            putExtra(Intent.EXTRA_TITLE, safeFileName(filename))
         }
         startActivityForResult(call, intent, "beginSaveResult")
     }
@@ -193,6 +236,31 @@ class FileSharePlugin : Plugin() {
             }
         } else {
             c.resolve(JSObject().apply { put("saved", false); put("cancelled", true) })
+        }
+    }
+
+    companion object {
+        private const val STALE_MS = 24L * 60 * 60 * 1000
+        private const val MAX_NAME = 100
+        private val UNSAFE = Regex("[^\\p{L}\\p{N}._() -]")
+
+        /**
+         * A plain file name: no folders (only what follows the last / or \),
+         * letters, digits, space, . _ - ( ) and nothing else, no leading dot
+         * (so no ".." and no hidden file), at most 100 characters with the
+         * extension kept. Mirrored by safeFileName() in native.ts.
+         */
+        fun safeFileName(name: String): String {
+            val base = name.substringAfterLast('/').substringAfterLast('\\')
+            var clean = UNSAFE.replace(base, "_").trimStart('.', ' ').trimEnd(' ', '.')
+            while (clean.contains("..")) clean = clean.replace("..", ".")
+            if (clean.isEmpty()) clean = "file"
+            if (clean.length > MAX_NAME) {
+                val dot = clean.lastIndexOf('.')
+                val ext = if (dot > 0 && clean.length - dot <= 10) clean.substring(dot) else ""
+                clean = clean.substring(0, MAX_NAME - ext.length) + ext
+            }
+            return clean
         }
     }
 }

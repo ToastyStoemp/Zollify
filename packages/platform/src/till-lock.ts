@@ -4,6 +4,7 @@ import { normaliseStaffBadge, type TokenResponse } from '@zollify/shared';
 import { deviceId } from './core/device';
 import { syncNow } from './core/sync';
 import { authFetch, deviceFetch, dropPerson, getAccount, getDeviceAccount, onPersonSessionLost, personFrom, setActivePerson } from './session';
+import { getSecret, isSecretKey, secretsReady, setSecret } from './secure-store';
 
 /**
  * A shared till: several people of one account on one device, each unlocking
@@ -55,10 +56,21 @@ export const tillPeople = shallowRef<TillPerson[]>([]);
 
 // ── Local storage: settings and grants, per account ─────────────────────────
 
+// Grants and the offline PIN and badge checks are secrets: they go through
+// secure-store.ts (Keystore-encrypted in the app). Settings and the people
+// list are not, and stay in localStorage.
 const key = (what: string): string => `zollify.till.${what}.${getDeviceAccount()?.accountId ?? 'none'}`;
+function rawRead(k: string): string | null {
+  if (isSecretKey(k)) return getSecret(k);
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
 function read<T>(what: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key(what));
+    const raw = rawRead(key(what));
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as T;
     return Array.isArray(fallback) ? parsed : ({ ...fallback, ...parsed } as T);
@@ -67,8 +79,10 @@ function read<T>(what: string, fallback: T): T {
   }
 }
 function write(what: string, value: unknown): void {
+  const k = key(what);
+  if (isSecretKey(k)) return setSecret(k, JSON.stringify(value));
   try {
-    localStorage.setItem(key(what), JSON.stringify(value));
+    localStorage.setItem(k, JSON.stringify(value));
   } catch {
     // Private mode or storage full: the till still works for this session.
   }
@@ -107,6 +121,7 @@ async function derive(pin: string, salt: string): Promise<string> {
 }
 /** After an online unlock: lets this person unlock offline next time, if that can never widen what the device may do. */
 async function rememberOffline(snapshot: AccountSnapshot, pin: string): Promise<void> {
+  await secretsReady();
   const device = getDeviceAccount();
   if (!device || ROLE_RANK[snapshot.role] > ROLE_RANK[device.role]) return forgetOffline(snapshot.userId);
   try {
@@ -118,6 +133,7 @@ async function rememberOffline(snapshot: AccountSnapshot, pin: string): Promise<
 }
 /** True when the PIN matches the check left on this device; throws once too many wrong ones were tried. */
 async function offlineUnlock(userId: string, pin: string): Promise<AccountSnapshot | null> {
+  await secretsReady();
   // Throws on a wrong PIN; null when this person never unlocked online here.
   const check = offlineChecks()[userId];
   if (!check) return null;
@@ -143,6 +159,7 @@ async function sha(text: string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
 }
 async function rememberOfflineBadge(snapshot: AccountSnapshot, code: string): Promise<void> {
+  await secretsReady();
   const device = getDeviceAccount();
   const next = { ...offlineBadges() };
   delete next[snapshot.userId];
@@ -157,6 +174,7 @@ async function rememberOfflineBadge(snapshot: AccountSnapshot, code: string): Pr
   write('badges', next);
 }
 async function offlineBadgeOwner(code: string): Promise<string | null> {
+  await secretsReady();
   for (const [userId, b] of Object.entries(offlineBadges())) if ((await sha(b.salt + badgeKey(code))) === b.hash) return userId;
   return null;
 }
@@ -165,6 +183,7 @@ async function offlineBadgeOwner(code: string): Promise<string | null> {
 
 /** The device's own user and everyone added to this device, as the server knows them. */
 export async function refreshTillPeople(): Promise<TillPerson[]> {
+  await secretsReady();
   const device = getDeviceAccount();
   if (!device) return (tillPeople.value = []);
   const [{ people }, mine] = await Promise.all([
@@ -183,12 +202,14 @@ export async function refreshTillPeople(): Promise<TillPerson[]> {
 
 /** Adds a colleague to this device: their email and password once, and their PIN (new, or the one they have). */
 export async function addTillPerson(input: { email: string; password: string; code?: string; pin?: string }): Promise<void> {
+  await secretsReady();
   const res = (await deviceFetch('/device-users', { method: 'POST', body: JSON.stringify({ ...input, deviceId: await deviceId() }) })) as { grant: string; person: { userId: string } };
   setGrant(res.person.userId, res.grant);
   await refreshTillPeople();
 }
 
 export async function removeTillPerson(userId: string): Promise<void> {
+  await secretsReady();
   await deviceFetch(`/device-users/${encodeURIComponent(userId)}?deviceId=${encodeURIComponent(await deviceId())}`, { method: 'DELETE' }).catch(() => undefined);
   setGrant(userId, null);
   dropPerson(userId);
@@ -197,6 +218,7 @@ export async function removeTillPerson(userId: string): Promise<void> {
 
 /** Sets or clears the signed-in person's own PIN. */
 export async function setOwnPin(password: string, pin: string | null): Promise<void> {
+  await secretsReady();
   await authFetch('/users/me/pin', { method: 'PUT', body: JSON.stringify({ password, pin }) });
   const me = getAccount();
   if (me) forgetOffline(me.userId);
@@ -238,6 +260,7 @@ async function syncBriefly(): Promise<void> {
  * many tries, removed from the device) for the PIN pad to show.
  */
 export async function unlockTill(userId: string, pin: string): Promise<void> {
+  await secretsReady();
   const device = getDeviceAccount();
   if (!device) throw new Error('This device is signed out.');
   const id = await deviceId();
@@ -293,6 +316,7 @@ function unlocked(): void {
  * asks for it after a badge. Throws the server's refusal for the lock screen.
  */
 export async function unlockWithBadge(code: string, pin?: string): Promise<void> {
+  await secretsReady();
   const device = getDeviceAccount();
   if (!device) throw new Error('This device is signed out.');
   try {

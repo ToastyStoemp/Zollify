@@ -16,8 +16,9 @@ export type Flavor = 'carbon' | 'compat' | 'full';
 interface UpdaterPlugin {
   /** `push`: built with a Firebase project, so it can register for push (APKs from 5.0 on). */
   getCurrentVersion(): Promise<{ versionCode: number; versionName: string; flavor: string; push?: boolean }>;
-  download(opts: { url: string }): Promise<void>;
-  install(): Promise<void>;
+  /** From 6.0 the plugin checks `sha256` itself; an older one ignores it (and checks nothing). */
+  download(opts: { url: string; sha256: string }): Promise<void>;
+  install(opts?: { sha256: string }): Promise<void>;
   addListener(event: 'updateDownloadProgress', handler: (e: { bytesWritten: number; totalBytes: number }) => void): Promise<unknown>;
 }
 
@@ -36,6 +37,25 @@ export interface UpdateCheck {
   flavor: Flavor;
   available: boolean;
   downloadUrl: string;
+  /** SHA-256 of this flavour's APK as the server publishes it; '' when the server publishes none. */
+  sha256: string;
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Why this update must not be downloaded, or null when it may. An APK is
+ * code that will run with every permission this app has, so it comes over
+ * https, from the server this device signed in to, with a published
+ * SHA-256 that the plugin checks before the installer ever sees the file.
+ * A server too old to publish one gets no self-update until it is updated -
+ * the web layer and the server ship together, so that is one deploy.
+ */
+export function updateRefusal(check: Pick<UpdateCheck, 'downloadUrl' | 'sha256'>, server: string): string | null {
+  if (!check.downloadUrl.startsWith('https://') || !server.startsWith('https://')) return 'App updates are downloaded only over https.';
+  if (!check.downloadUrl.startsWith(`${server}/api/updates/download/`)) return 'App updates come only from this device\'s own server.';
+  if (!SHA256_HEX.test(check.sha256)) return 'The server does not publish a checksum for this update - update the server first.';
+  return null;
 }
 
 /** True when this install can update itself at all: the app, not the web, and not a Carbon terminal. */
@@ -70,7 +90,7 @@ export async function checkForUpdate(): Promise<UpdateCheck | null> {
   if (flavor === 'carbon') return null;
   const res = await fetch(`${server}/api/updates/latest`);
   if (!res.ok) return null;
-  const latest = (await res.json()) as { versionCode: number; versionName: string };
+  const latest = (await res.json()) as { versionCode: number; versionName: string; sha256?: Partial<Record<Flavor, string>> };
   return {
     versionCode: latest.versionCode,
     versionName: latest.versionName,
@@ -79,6 +99,7 @@ export async function checkForUpdate(): Promise<UpdateCheck | null> {
     flavor,
     available: latest.versionCode > Number(current.versionCode),
     downloadUrl: `${server}/api/updates/download/${flavor}`,
+    sha256: String(latest.sha256?.[flavor] ?? '').toLowerCase(),
   };
 }
 
@@ -96,6 +117,8 @@ export const updateDownload = reactive({
 });
 
 let listening = false;
+/** The checksum of the APK waiting to be installed: the plugin checks the file against it once more first. */
+let readySha256 = '';
 
 /** No-op when a download is already running or this version is already waiting to install. */
 export async function downloadUpdate(check: UpdateCheck): Promise<void> {
@@ -109,9 +132,15 @@ export async function downloadUpdate(check: UpdateCheck): Promise<void> {
       updateDownload.totalBytes = e.totalBytes;
     });
   }
+  const refused = updateRefusal(check, getServerUrl());
+  if (refused) {
+    Object.assign(updateDownload, { active: false, ready: false, error: refused, versionName: check.versionName });
+    return;
+  }
   Object.assign(updateDownload, { active: true, ready: false, error: '', bytesWritten: 0, totalBytes: -1, versionName: check.versionName });
   try {
-    await plugin.download({ url: check.downloadUrl });
+    await plugin.download({ url: check.downloadUrl, sha256: check.sha256 });
+    readySha256 = check.sha256;
     updateDownload.ready = true;
   } catch (err) {
     updateDownload.error = err instanceof Error ? err.message : String(err);
@@ -121,5 +150,5 @@ export async function downloadUpdate(check: UpdateCheck): Promise<void> {
 }
 
 export async function installDownloadedUpdate(): Promise<void> {
-  await updater()?.install();
+  await updater()?.install(readySha256 ? { sha256: readySha256 } : undefined);
 }

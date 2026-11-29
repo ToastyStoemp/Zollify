@@ -2,6 +2,7 @@ package com.phuongninjin.zollify;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
@@ -22,9 +23,28 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ThermalPrinterPlugin.class);
         registerPlugin(UpdaterPlugin.class);
         registerPlugin(WalletPaymentsPlugin.class);
+        // Keystore-backed secrets (refresh token, till grants) - see secure-store.ts.
+        registerPlugin(SecureStorePlugin.class);
         // Flavor-specific payment plugins (SumUp + Glass on "full", CarbonPayment on "carbon")
         PaymentSdks.INSTANCE.registerPlugins(this);
         super.onCreate(savedInstanceState);
+        lockDownWebView();
+    }
+
+    /**
+     * The pages come from Capacitor's local server (http://localhost, and
+     * content updates through the same server), never from a file:// URL -
+     * so a page, or a module running in it, has no business reading the app's
+     * private files that way. Android 11+ already defaults to this; 7-10 did
+     * not. Debugging stays debug-only (above, and Capacitor's own default),
+     * and mixed content stays at Capacitor's default: refused.
+     */
+    private void lockDownWebView() {
+        if (getBridge() == null || getBridge().getWebView() == null) return; // no WebView installed: Capacitor shows its own notice
+        WebSettings settings = getBridge().getWebView().getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
     }
 
     @Override

@@ -25,6 +25,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WalletPaymentsPlugin.class);
         // Keystore-backed secrets (refresh token, till grants) - see secure-store.ts.
         registerPlugin(SecureStorePlugin.class);
+        // The folder automatic backups go to - see auto-backup/ in @zollify/platform.
+        registerPlugin(BackupFolderPlugin.class);
         // Flavor-specific payment plugins (SumUp + Glass on "full", CarbonPayment on "carbon")
         PaymentSdks.INSTANCE.registerPlugins(this);
         super.onCreate(savedInstanceState);

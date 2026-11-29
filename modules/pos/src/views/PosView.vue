@@ -1596,7 +1596,9 @@ function lockTill(): void {
   .cart.sheet header { padding-top: calc(.75rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))); }
   .floor { display: flex; flex-direction: column; }
   /* Same gating as .pos above and for the same reason - only the floor of a .pos with a cart bar needs the forced height. */
-  .has-cartbar > .floor { min-height: calc(100vh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); min-height: calc(100dvh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); }
+  .has-cartbar > .floor { min-height: calc(100vh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); }
+  /* In @supports rather than as a second declaration: with var() in the value a WebView without dvh (before Chrome 108) would keep it over the vh line and then find it invalid, leaving no min-height at all. */
+  @supports (height: 100dvh) { .has-cartbar > .floor { min-height: calc(100dvh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); } }
   .grid { flex: 1; }
   /* Sticks just above the shell's tab bar, whose height the shell publishes. */
   .cartbar { display: flex; justify-content: space-between; margin: auto 1rem .75rem; min-height: 3rem; font-size: 1rem; position: sticky; bottom: calc(var(--zfy-bottom-nav, 0px) + .5rem); z-index: 3; box-shadow: 0 8px 24px -10px var(--zfy-shadow, rgba(20,26,34,.4)); }

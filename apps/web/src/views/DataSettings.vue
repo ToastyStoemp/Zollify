@@ -20,6 +20,7 @@ import {
   loadAutoBackup,
   type BackupSummary,
   type LoadedBackup,
+  type ModuleRestoreReport,
 } from '@zollify/platform';
 import RecordsExport from '../components/RecordsExport.vue';
 import AutoBackupPanel from '../components/AutoBackupPanel.vue';
@@ -35,6 +36,8 @@ const include = ref({
   transactions: true,
   discounts: true,
   images: true,
+  settings: true,
+  modules: true,
 });
 
 /** "all" is the same export this page always produced; "selected" narrows to a few events. */
@@ -115,7 +118,9 @@ async function exportBackup(): Promise<void> {
 
     status.value =
       `Exported ${backup.products.length} products (${backup.images?.length ?? 0} photos), ${backup.events.length} events, ` +
-      `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts.`;
+      `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts` +
+      (backup.modules && Object.keys(backup.modules).length ? `, with the data of ${Object.keys(backup.modules).length} ${Object.keys(backup.modules).length === 1 ? 'module' : 'modules'}.` : '.') +
+      (Object.values(backup.modules ?? {}).some((m) => m.failed) ? ` Left out: ${Object.entries(backup.modules ?? {}).filter(([, m]) => m.failed).map(([id]) => id).join(', ')} (see the restore preview).` : '');
     // The file never passes through the server; this only puts "a backup was saved, by whom" on the audit trail.
     void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
     // A whole export counts as a backup for the reminder (Home, and above). One narrowed to some events or categories does not.
@@ -198,6 +203,19 @@ function fromFolder(payload: { loaded: LoadedBackup; name: string }): void {
   }
 }
 
+/** What the modules' parts came to, in a sentence or two; '' when the backup had none. */
+function moduleOutcome(reports: ModuleRestoreReport[]): string {
+  const words: string[] = [];
+  for (const r of reports) {
+    if (r.status === 'restored') words.push(`${r.moduleId}: ${r.restored} restored${r.note ? ` - ${r.note}` : ''}`);
+    else if (r.status === 'not-loaded') words.push(`${r.moduleId}: not on this device - turn the module on and restore again`);
+    else if (r.status === 'newer') words.push(`${r.moduleId}: made by a newer version - update the app and restore again`);
+    else if (r.status === 'missing') words.push(`${r.moduleId}: was not in the backup`);
+    else words.push(`${r.moduleId}: could not be restored (${r.note ?? 'unknown error'})`);
+  }
+  return words.length ? ` Modules - ${words.join('; ')}.` : '';
+}
+
 async function confirmRestore(): Promise<void> {
   if (!pending.value) return;
   const { summary, loaded } = pending.value;
@@ -217,7 +235,7 @@ async function confirmRestore(): Promise<void> {
     pending.value = null;
     status.value =
       `Restored ${result.products} products (${result.images} photos), ${result.events} events, ` +
-      `${result.transactions} sales and ${result.discounts} discounts. Syncing to your other devices…`;
+      `${result.transactions} sales and ${result.discounts} discounts.${moduleOutcome(result.modules)} Syncing to your other devices…`;
     void syncNow();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'The restore did not finish.';
@@ -267,7 +285,14 @@ async function confirmRestore(): Promise<void> {
         <label class="inline"><input v-model="include.transactions" type="checkbox" /> <span>Sales</span></label>
         <label class="inline"><input v-model="include.discounts" type="checkbox" /> <span>Discounts</span></label>
         <label class="inline"><input v-model="include.images" type="checkbox" /> <span>Photos</span></label>
+        <label class="inline"><input v-model="include.settings" type="checkbox" :disabled="eventScope === 'selected'" /> <span>Settings</span></label>
+        <label class="inline"><input v-model="include.modules" type="checkbox" :disabled="eventScope === 'selected'" /> <span>Modules' own data</span></label>
       </div>
+      <p class="hint">
+        Modules' own data is what they keep on this phone alone - receipt and terminal settings, quick expenses not yet
+        sent with their receipts, cost batches. Never passwords or keys: those are entered again.
+        <template v-if="eventScope === 'selected'">Settings and modules' data belong to the whole account, so an export of some events leaves them out.</template>
+      </p>
     </fieldset>
 
     <div class="actions">
@@ -308,7 +333,18 @@ async function confirmRestore(): Promise<void> {
         <li><strong>{{ pending.summary.transactions }}</strong> sales</li>
         <li><strong>{{ pending.summary.discounts }}</strong> discounts</li>
         <li><strong>{{ pending.summary.images }}</strong> photos</li>
+        <li v-if="pending.summary.settings"><strong>{{ pending.summary.settings }}</strong> settings</li>
       </ul>
+      <ul v-if="pending.summary.modules.length" class="modules">
+        <li v-for="m in pending.summary.modules" :key="m.moduleId">
+          <strong>{{ m.moduleId }}</strong>: {{ m.label }}
+          <template v-if="m.failed"> - not in this backup ({{ m.failed }})</template>
+          <template v-else> - {{ m.rows }} {{ m.rows === 1 ? 'entry' : 'entries' }}<template v-if="m.files">, {{ m.files }} {{ m.files === 1 ? 'file' : 'files' }}</template></template>
+        </li>
+      </ul>
+      <p v-if="!pending.summary.sameAccount && pending.summary.modules.length" class="hint">
+        What waits to be sent to the server (quick expenses, names for workshop places) stays out: it belongs to the other account.
+      </p>
       <div class="row">
         <button type="button" @click="pending = null">Cancel</button>
         <button type="button" class="primary" :disabled="busy !== null" @click="confirmRestore">
@@ -353,6 +389,7 @@ label.inline { display: inline-flex; flex-direction: row; align-items: center; g
 .preview { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 12px; padding: 1rem; background: var(--zfy-surface, #fff); display: flex; flex-direction: column; gap: .6rem; }
 .counts { list-style: none; margin: 0; padding: 0; display: flex; gap: 1.25rem; flex-wrap: wrap; font-size: .875rem; }
 .counts strong { font-variant-numeric: tabular-nums; }
+.modules { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; }
 .row { display: flex; gap: .5rem; justify-content: flex-end; }
 .danger-h { margin-top: 1rem; color: var(--zfy-danger, #c6512f); }
 button.danger { border-color: var(--zfy-danger, #c6512f); color: var(--zfy-danger, #c6512f); }

@@ -97,5 +97,5 @@ export async function signOutWarning(budgetMs: number): Promise<string | null> {
   await sendDetails(budgetMs);
   const left = (await readPending(store())).filter((d) => d.sold).length;
   if (!left) return null;
-  return `${left} workshop ${left === 1 ? 'name has' : 'names have'} not reached the server yet and will be lost if you sign out now. The ${left === 1 ? 'place stays' : 'places stay'} booked, but nobody will know who ${left === 1 ? 'it is' : 'they are'} for.`;
+  return `${left} workshop ${left === 1 ? 'name has' : 'names have'} not reached the server yet and may be lost if you sign out now: the ${left === 1 ? 'place stays' : 'places stay'} booked, but without who ${left === 1 ? 'it is' : 'they are'} for.`;
 }

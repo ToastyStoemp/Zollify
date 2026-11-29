@@ -189,7 +189,7 @@ describe('signing out with names not handed over yet', () => {
     const start = Date.now();
     const warning = await settled(signOutWarning(3000));
     expect(Date.now() - start).toBeLessThanOrEqual(3025);
-    expect(warning).toBe('2 workshop names have not reached the server yet and will be lost if you sign out now. The places stay booked, but nobody will know who they are for.');
+    expect(warning).toBe('2 workshop names have not reached the server yet and may be lost if you sign out now: the places stay booked, but without who they are for.');
     expect(warning).not.toContain('Ada');
   });
 });

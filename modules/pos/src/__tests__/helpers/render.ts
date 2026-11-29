@@ -1,4 +1,4 @@
-import { createRenderer, defineComponent, h, type Component } from 'vue';
+import { createRenderer, defineComponent, h, type App, type Component } from 'vue';
 
 /**
  * A renderer onto plain objects, for tests that need a real component
@@ -14,7 +14,7 @@ export interface FakeNode {
 }
 
 // The few element methods Vue's own directives (v-model) and focus handling reach for.
-const elementLike = { addEventListener: () => undefined, removeEventListener: () => undefined, focus: () => undefined, querySelector: () => null };
+const elementLike = { addEventListener: () => undefined, removeEventListener: () => undefined, focus: () => undefined, querySelector: () => null, getRootNode: () => ({ activeElement: null }) };
 const node = (tag: string, text = ''): FakeNode => ({ tag, text, props: {}, children: [], parent: null, ...elementLike });
 
 const { createApp } = createRenderer<FakeNode, FakeNode>({
@@ -49,8 +49,9 @@ export interface Mounted {
 }
 
 /** Mounts a component (with props) onto a fake root. */
-export function mount(component: Component, props: Record<string, unknown> = {}, provide: Record<symbol | string, unknown> = {}): Mounted {
+export function mount(component: Component, props: Record<string, unknown> = {}, provide: Record<symbol | string, unknown> = {}, configure?: (app: App<FakeNode>) => void): Mounted {
   const app = createApp(component, props);
+  configure?.(app);
   // A link draws its content; nothing here navigates.
   app.component('RouterLink', defineComponent((_props, { slots }) => () => h('a', slots.default?.())));
   for (const key of Reflect.ownKeys(provide)) app.provide(key as symbol, provide[key as symbol]);

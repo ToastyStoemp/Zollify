@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import type { SaleEvent } from '@zollify/sdk';
 import { Icon, ModalShell } from '@zollify/ui';
-import { itemCount, loadTestMode, total } from '../cart';
+import { inCart, itemCount, loadTestMode, total } from '../cart';
 import AfterSaleOverlay from '../components/AfterSaleOverlay.vue';
 import CartPanel from '../components/CartPanel.vue';
 import CatalogGrid from '../components/CatalogGrid.vue';
@@ -88,14 +88,14 @@ const { currency, money, price, fromPrice } = useTillMoney();
 
 const { stockLabel, productInCart, productLeft } = useStock(activeEvent);
 
-const { atStore, sellsStores, viewMode, viewModes, currentMode, setViewMode, openArtist, openArtistName, grouped, entries, openType, typeProducts } = useCatalogBrowse({ search, products, activeEvent, productLeft, productInCart });
+const { atStore, sellsStores, viewMode, viewModes, currentMode, setViewMode, openArtist, openArtistName, grouped, entries, openType, typeProducts, query } = useCatalogBrowse({ search, products, activeEvent, productLeft, productInCart });
 
 // ── Shared till: who is selling, and handing the till on ──────────────────
 const { canLock, showTotals, seller, lockTill } = useSeller();
 
 // ── Adding ──────────────────────────────────────────────────────────────────
 const { variantPicker, add, bundleQtys, addBundle } = useAddToCart(products);
-provideTillTiles({ stockLabel, productInCart, productLeft, bundleQtys, price, fromPrice });
+provideTillTiles({ stockLabel, inCart, productInCart, productLeft, bundleQtys, price, fromPrice });
 const { justAddedId, submitSearch } = useScanSubmit({ search, products, toast, add, canLock, seller });
 
 // ── Barcode scanner (camera) ─────────────────────────────────────────────────
@@ -107,7 +107,7 @@ const showDiscount = ref(false);
 const showMisc = ref(false);
 
 // ── What other modules add to the till (a workshop place, say) ─────────────
-const { tillButtons, tillTiles, openAction, runAction } = useTillActions({ search, viewMode, openArtist, activeEvent, currency, toast });
+const { tillButtons, tillTiles, openAction, runAction } = useTillActions({ search: query, viewMode, openArtist, activeEvent, currency, toast });
 
 // ── Customer display: mirror the cart on the account's other screens ───────
 const display = useCustomerDisplay(activeEvent);
@@ -194,7 +194,7 @@ const { afterSale, refreshLogo, showAfterSale, printFromAfterSale, dismissAfterS
         :entries="entries"
         :action-tiles="tillTiles"
         :inside-artist="grouped && viewMode === 'artists' && openArtist !== null ? openArtistName : null"
-        :search="search"
+        :search="query"
         :just-added-id="justAddedId"
         @open-artist="openArtist = $event"
         @open-type="openType = $event"

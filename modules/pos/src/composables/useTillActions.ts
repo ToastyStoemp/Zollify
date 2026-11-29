@@ -10,7 +10,8 @@ import type { ViewMode } from './useCatalogBrowse';
 import type { Toast } from './useToast';
 
 export interface TillActionsDeps {
-  search: Ref<string>;
+  /** The search box as the grid filters on it (settled, see useSettledSearch). */
+  search: Readonly<Ref<string>>;
   viewMode: Readonly<Ref<ViewMode>>;
   openArtist: Readonly<Ref<string | null>>;
   activeEvent: Readonly<Ref<SalesEvent | null>>;

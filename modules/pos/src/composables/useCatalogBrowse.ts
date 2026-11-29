@@ -2,6 +2,7 @@ import { computed, ref, watch, type Ref } from 'vue';
 import type { Product, SalesEvent } from '@zollify/shared';
 import { isStore } from '@zollify/shared';
 import { sdk } from '../runtime';
+import { useSettledSearch } from './useSettledSearch';
 
 // ── Browsing: by artist, by type, or flat ───────────────────────────────────
 // A store's till sells many artists' work, so it opens by artist; a booth's
@@ -38,6 +39,8 @@ const readMode = (key: string): ViewMode | null => {
   }
 };
 const artistKey = (p: Product): string => p.consignorId ?? '';
+/** What a search looks through for a product: its title, SKU, type and sizes, lower-cased. */
+const searchText = (p: Product): string => [p.title, p.sku, p.type, ...(p.variants ?? []).flatMap((v) => [v.name, v.sku])].filter(Boolean).join(' ').toLowerCase();
 
 export interface CatalogBrowseDeps {
   search: Ref<string>;
@@ -99,15 +102,18 @@ export function useCatalogBrowse({ search, products, activeEvent, productLeft, p
   /** What the type grouping works on: one artist's items while browsing by artist. */
   const scoped = computed(() => (viewMode.value === 'artists' && openArtist.value !== null ? products.value.filter((p) => artistKey(p) === openArtist.value) : products.value));
 
+  /** Each product's searchText, built when the catalogue changes - not for every product on every keystroke. */
+  const haystack = computed(() => new Map(products.value.map((p) => [p.id, searchText(p)])));
+  /** The search box once it is still (see useSettledSearch): a scanner's code is not filtered on letter by letter. */
+  const query = useSettledSearch(search);
   const filtered = computed(() => {
-    const q = search.value.trim().toLowerCase();
+    const q = query.value;
     if (!q) return products.value;
-    return products.value.filter((p) =>
-      [p.title, p.sku, p.type, ...(p.variants ?? []).flatMap((v) => [v.name, v.sku])].filter(Boolean).join(' ').toLowerCase().includes(q),
-    );
+    const text = haystack.value;
+    return products.value.filter((p) => text.get(p.id)!.includes(q));
   });
   /** Searching always shows flat results; grouping is for browsing. */
-  const grouped = computed(() => viewMode.value !== 'flat' && !search.value.trim());
+  const grouped = computed(() => viewMode.value !== 'flat' && !query.value);
 
   const typeGroups = computed<TypeGroup[]>(() => {
     const map = new Map<string, Product[]>();
@@ -129,5 +135,5 @@ export function useCatalogBrowse({ search, products, activeEvent, productLeft, p
   const openType = ref<string | null>(null);
   const typeProducts = computed(() => (openType.value === null ? [] : scoped.value.filter((p) => (p.type || '(no type)') === openType.value)));
 
-  return { atStore, sellsStores, viewMode, viewModes, currentMode, setViewMode, openArtist, openArtistName, grouped, entries, openType, typeProducts };
+  return { atStore, sellsStores, viewMode, viewModes, currentMode, setViewMode, openArtist, openArtistName, grouped, entries, openType, typeProducts, query };
 }

@@ -485,9 +485,26 @@ const withRateSource = (): { rateSource?: CardRateSource } => {
   return source ? { rateSource: source } : {};
 };
 
+/** The key an item goes by in the till's lookups: "productId:variantId", '' for the product itself. */
+export const itemKey = (productId: string, variantId: string | null): string => `${productId}:${variantId ?? ''}`;
+
+/**
+ * Units of each item on the ticket, by itemKey. Worked out once per cart
+ * change: every tile on the grid asks, and going through the lines for each
+ * of them was what made a tap slow on a long catalogue.
+ */
+export const cartQty = computed(() => {
+  const qty = new Map<string, number>();
+  for (const l of cart.lines) {
+    const key = itemKey(l.productId, l.variantId ?? null);
+    qty.set(key, (qty.get(key) ?? 0) + l.qty);
+  }
+  return qty;
+});
+
 /** Units of an item already on the ticket. */
 export function inCart(productId: string, variantId: string | null = null): number {
-  return cart.lines.filter((l) => l.productId === productId && (l.variantId ?? null) === variantId).reduce((n, l) => n + l.qty, 0);
+  return cartQty.value.get(itemKey(productId, variantId)) ?? 0;
 }
 
 /**

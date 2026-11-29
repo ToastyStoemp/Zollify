@@ -15,15 +15,13 @@ const Sheet = defineComponent({
   setup() {
     provideTillTiles({
       stockLabel: () => ({ text: '', cls: '' }),
+      inCart: () => 0,
       productInCart: () => 0,
       productLeft: (p: Product) => left[p.id] ?? null,
       bundleQtys: () => [],
       price: () => '5.00',
       fromPrice: () => '',
-      inCartQty: () => 0,
-      leftInStock: (pid: string) => left[pid] ?? null,
-      bundleChips: () => [],
-    } as never);
+    });
     return () => h(TypeDrillModal, { type: 'Print', products: [product('sold'), product('some')], justAddedId: null });
   },
 });

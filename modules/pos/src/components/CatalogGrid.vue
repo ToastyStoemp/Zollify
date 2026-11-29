@@ -2,6 +2,7 @@
 import type { TillAction } from '@zollify/sdk';
 import { Icon } from '@zollify/ui';
 import type { Entry } from '../composables/useCatalogBrowse';
+import { useTillTiles } from '../lib/till-tiles';
 import { typeColor } from '../search';
 import ProductThumb from './ProductThumb.vue';
 import ProductTile from './ProductTile.vue';
@@ -22,6 +23,7 @@ defineProps<{
   /** The product a scan just added, to flash its tile (or its group's). */
   justAddedId: string | null;
 }>();
+const { figures } = useTillTiles();
 const emit = defineEmits<{
   openArtist: [key: string | null];
   openType: [type: string];
@@ -61,7 +63,7 @@ const emit = defineEmits<{
           <Icon name="chevron-right" :size="14" />
         </span>
       </button>
-      <ProductTile v-else :product="e.product" :added="e.product.id === justAddedId" @add="emit('add', e.product.id)" @bundle="(q) => emit('bundle', e.product.id, q)" />
+      <ProductTile v-else :product="e.product" v-bind="figures(e.product)" :added="e.product.id === justAddedId" @add="emit('add', e.product.id)" @bundle="(q) => emit('bundle', e.product.id, q)" />
     </template>
     <button v-for="a in actionTiles" :key="`action:${a.id}`" type="button" class="tile" :aria-label="a.label" @click="emit('action', a)">
       <span class="head">

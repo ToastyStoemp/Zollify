@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
 import { RATES_KEY, addDuePerDiems, eventsFor as eventsOf, kvFor, opsFor as opsForAccount, readRates as readRatesOf } from './auto-perdiem';
@@ -235,6 +235,16 @@ const ExpenseBody = z.object({
   note: z.string().max(1000).default(''),
   /** For an expense worked out from the event: what went into the figure. */
   detail: ExpenseDetailSchema.nullable().optional(),
+});
+
+/**
+ * A new expense. `id` is the device's own id for it, made when it was typed in: a device that
+ * queued the expense offline sends it again until it hears back, and the same id is recorded
+ * once (see POST /ledger/expenses). `invoice` is the receipt, sent with it so both land or neither.
+ */
+const NewExpenseBody = ExpenseBody.extend({
+  id: z.string().regex(/^[A-Za-z0-9-]{16,64}$/).optional(),
+  invoice: z.object({ base64: z.string(), filename: z.string().max(200).default('invoice.pdf') }).optional(),
 });
 
 /** A cost covering several events, split across them by their days or evenly. */
@@ -661,23 +671,55 @@ export function taxServerModule(jwtSecret: string): ServerModule {
       /** What an expense can be filed under - all a staff member's quick expense needs, without the books. */
       app.get('/ledger/categories', async () => ({ categories: EXPENSE_CATEGORIES }));
 
-      app.post('/ledger/expenses', async (req, reply) => {
+      /**
+       * Adds an expense. With the device's `id` it is idempotent: an expense queued on a phone at an
+       * event goes out again after a dropped connection, a restart or a second tap, and the answer to
+       * a repeat is the expense already recorded (200, `duplicate`) - never a second one. The id is
+       * the row's key within the account, so the database itself refuses a second row.
+       */
+      app.post('/ledger/expenses', { bodyLimit: base64BodyLimit(maxBytesFor('invoice')) }, async (req, reply) => {
         const me = who(req);
         const { accountId } = me;
-        const parsed = ExpenseBody.safeParse(req.body);
+        const parsed = NewExpenseBody.safeParse(req.body);
         if (!parsed.success) return reply.code(400).send({ error: 'invalid', message: 'Check the expense fields.' });
         const e = parsed.data;
+        const id = e.id ?? randomUUID();
+        // Before anything else: a repeat is answered as the first time was, even if the event has since been closed to this person.
+        const repeat = (): FastifyReply | null => {
+          if (!e.id) return null;
+          const prior = db.prepare('SELECT createdBy FROM tax_expenses WHERE accountId = ? AND id = ?').get(accountId, id) as { createdBy: string | null } | undefined;
+          if (!prior) return null;
+          // Someone else's expense under that id: nothing of it is shown.
+          if (prior.createdBy !== me.userId) return reply.code(409).send({ error: 'conflict', message: 'That expense id is already used. Add the expense again.' });
+          return reply.code(200).send({ expense: listExpenses(accountId).find((x) => x.id === id), duplicate: true });
+        };
+        const again = repeat();
+        if (again) return again;
         // A helper limited to some events logs costs for those only.
         if (me.allowedEventIds && !me.allowedEventIds.includes(e.eventId)) return reply.code(403).send({ error: 'forbidden', message: 'That event is not one of yours.' });
+        let invoice: { name: string; bytes: Buffer } | null = null;
+        if (e.invoice) {
+          const name = e.invoice.filename.slice(0, 200);
+          const file = decodeUpload('invoice', e.invoice.base64, { name });
+          if (!file.ok) return sendRefusal(reply, file);
+          const over = checkQuota(db, accountId, file.bytes.length, 0);
+          if (over) return sendRefusal(reply, over);
+          invoice = { name, bytes: file.bytes };
+        }
         // Per diems, mileage and split costs are worked out by an admin, not typed in by staff.
         const detail = me.role === 'member' ? null : e.detail;
         const now = Date.now();
-        const id = randomUUID();
-        db.prepare(
-          `INSERT INTO tax_expenses (accountId, id, eventId, category, amountMinor, currency, date, vendor, note, detail, createdBy, paidFrom, createdAt, updatedAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(accountId, id, e.eventId, e.category, Math.round(e.amount * 100), e.currency.toUpperCase(), e.date.slice(0, 10), e.vendor, e.note, detail ? JSON.stringify(detail) : null, me.userId, e.paidFrom ?? null, now, now);
-        return reply.code(201).send({ expense: listExpenses(accountId).find((x) => x.id === id) });
+        try {
+          db.prepare(
+            `INSERT INTO tax_expenses (accountId, id, eventId, category, amountMinor, currency, date, vendor, note, detail, createdBy, paidFrom, invoiceName, invoiceBytes, invoiceAt, createdAt, updatedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(accountId, id, e.eventId, e.category, Math.round(e.amount * 100), e.currency.toUpperCase(), e.date.slice(0, 10), e.vendor, e.note, detail ? JSON.stringify(detail) : null, me.userId, e.paidFrom ?? null, invoice?.name ?? null, invoice?.bytes ?? null, invoice ? now : null, now, now);
+        } catch (err) {
+          // Two copies of one send in flight at once: the second finds the first's row.
+          if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_PRIMARYKEY') return repeat() ?? reply.code(409).send({ error: 'conflict', message: 'That expense id is already used. Add the expense again.' });
+          throw err;
+        }
+        return reply.code(201).send({ expense: listExpenses(accountId).find((x) => x.id === id), duplicate: false });
       });
 
       /**

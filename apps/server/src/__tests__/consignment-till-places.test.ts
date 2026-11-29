@@ -222,7 +222,66 @@ describe('a place sold when the workshop was already full', () => {
 
   it('a refund at the till un-pays the place, as for any booking, and leaves it booked', async () => {
     await push('tx.revert', { id: 'sale-t1', revertedAt: Date.now() });
+    await settle();
+    catchUpTillPlaces({ db: app.zollify.db }, accountId);
     const s = (await signups('tiny')).find((x) => x.id === 'place-t1');
     expect(s).toMatchObject({ status: 'booked', paidAtTill: false });
+  });
+});
+
+describe('a sale voided before its place was booked', () => {
+  it('books nothing when the void comes in the same push, and tells nobody', async () => {
+    const before = (await notices()).length;
+    await app.inject({
+      method: 'POST',
+      url: '/api/sync/push',
+      headers: auth(store),
+      payload: {
+        deviceId: 'till',
+        ops: [
+          { opId: 'op-void-same-push-001', deviceId: 'till', ts: 1, type: 'tx.create', payload: placeSale('sale-v1', 'lino', 'place-v1', 1) },
+          { opId: 'op-void-same-push-002', deviceId: 'till', ts: 2, type: 'tx.revert', payload: { id: 'sale-v1', revertedAt: Date.now() } },
+        ],
+      },
+    });
+    await settle();
+    catchUpTillPlaces({ db: app.zollify.db }, accountId);
+    expect((await signups('lino')).map((s) => s.id)).not.toContain('place-v1');
+    expect(ledger().find((r) => r.signupId === 'place-v1')).toMatchObject({ problem: 'voided' });
+    expect((await notices()).length).toBe(before);
+  });
+
+  it('books nothing when the void arrived before the first booking pass', async () => {
+    // The sale was stored but its follow-up never ran; then the void came.
+    app.zollify.db
+      .prepare("INSERT INTO ops (accountId, seq, opId, deviceId, ts, type, payload, receivedAt) VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM ops WHERE accountId = ?), 'op-void-lost-0000001', 'till', 1, 'tx.create', ?, ?)")
+      .run(accountId, accountId, JSON.stringify(placeSale('sale-v2', 'lino', 'place-v2', 1)), Date.now());
+    await push('tx.revert', { id: 'sale-v2', revertedAt: Date.now() });
+    await settle();
+    expect((await signups('lino')).map((s) => s.id)).not.toContain('place-v2');
+    expect(ledger().find((r) => r.signupId === 'place-v2')).toMatchObject({ problem: 'voided' });
+  });
+
+  it('a sale stored as voided already books nothing either', async () => {
+    await push('tx.create', { ...placeSale('sale-v3', 'lino', 'place-v3', 1), revertedAt: Date.now() });
+    await settle();
+    expect((await signups('lino')).map((s) => s.id)).not.toContain('place-v3');
+  });
+});
+
+describe('a place sold at another store\'s till', () => {
+  it('is not booked, and an admin is told once', async () => {
+    sent.length = 0;
+    const before = (await notices()).length;
+    await push('tx.create', { ...placeSale('sale-elsewhere', 'lino', 'place-elsewhere', 1), eventId: 'other-shop' });
+    await settle();
+    catchUpTillPlaces({ db: app.zollify.db }, accountId);
+    await call('GET', '/programme');
+    await settle();
+    expect((await signups('lino')).map((s) => s.id)).not.toContain('place-elsewhere');
+    expect(ledger().find((r) => r.signupId === 'place-elsewhere')).toMatchObject({ problem: 'wrong-store', notifiedAt: expect.any(Number) });
+    const fresh = (await notices()).slice(0, (await notices()).length - before);
+    expect(fresh.map((n) => n.title)).toEqual(["A place for Linocut was sold at another store's till"]);
+    expect(sent.filter((m) => m.to === 'shop@example.test')).toHaveLength(1);
   });
 });

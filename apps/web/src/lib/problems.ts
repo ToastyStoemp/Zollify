@@ -9,7 +9,8 @@ export const openProblemErrors = ref(0);
 
 export async function refreshProblemCount(): Promise<void> {
   const role = currentAccount.value?.role;
-  if (role !== 'owner' && role !== 'admin') {
+  // Problems are the server's to report; a phone-only shop has none to ask.
+  if ((role !== 'owner' && role !== 'admin') || currentAccount.value?.localOnly) {
     openProblemErrors.value = 0;
     return;
   }

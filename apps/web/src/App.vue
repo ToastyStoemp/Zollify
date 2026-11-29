@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { roleAtLeast, type NavGroup, type Role } from '@zollify/sdk';
 import {
@@ -9,6 +9,7 @@ import {
   visibleEvents,
   loadNotifications,
   lockTill,
+  localMode,
   tillLocked,
   canLockTill,
   markNotificationsRead,
@@ -26,6 +27,9 @@ import {
 } from '@zollify/platform';
 import { booted, contributions, events, signOutAndReload } from './boot';
 import { openProblemErrors, refreshProblemCount } from './lib/problems';
+import { appLock } from './lib/app-lock-state';
+// A phone-only shop's app lock: its screen loads only on a phone that uses it.
+const LocalLockScreen = defineAsyncComponent(() => import('./views/LocalLockScreen.vue'));
 import ConfirmDialog from './views/ConfirmDialog.vue';
 import LockScreen from './views/LockScreen.vue';
 import FeedbackDialog from './components/FeedbackDialog.vue';
@@ -42,13 +46,14 @@ const build = typeof __ZOLLIFY_VERSION__ === 'string' ? __ZOLLIFY_VERSION__ : 'd
 const feedbackOpen = ref(false);
 const discordUrl = ref<string | null>(null);
 onMounted(async () => {
+  if (localMode.value) return;
   try {
     discordUrl.value = ((await authFetch('/support')) as { discordUrl: string | null }).discordUrl;
   } catch {
     /* no link offline - the button just stays away */
   }
 });
-const settingUp = computed(() => route.name === 'welcome' || route.meta.bare === true);
+const settingUp = computed(() => route.name === 'welcome' || route.name === 'local-setup' || route.meta.bare === true);
 
 function runToastAction(toast: Toast) {
   toast.action?.onClick();
@@ -289,6 +294,8 @@ const fmtAgo = (ms: number): string => {
           <footer class="tail">
             <div class="row">
               <router-link :to="{ name: 'settings' }" class="item top grow"><Icon name="settings" /><span>Settings</span><i v-if="openProblemErrors" class="pdot" title="Open errors in Settings, Problems"></i></router-link>
+              <span v-if="localMode" class="local-tag" title="This shop runs on this phone only - nothing is synced">On this phone only</span>
+              <template v-else>
               <button
                 type="button"
                 class="quiet bell"
@@ -309,23 +316,24 @@ const fmtAgo = (ms: number): string => {
               >
                 <Icon name="refresh-cw" /><i class="dot" aria-hidden="true"></i>
               </button>
+              </template>
             </div>
             <!-- Said in words, not only a dot's colour: work that is on this device only. -->
-            <button v-if="syncNotice" type="button" class="sync-notice" :class="syncState" :disabled="syncState === 'syncing'" @click="syncNow()">
+            <button v-if="syncNotice && !localMode" type="button" class="sync-notice" :class="syncState" :disabled="syncState === 'syncing'" @click="syncNow()">
               {{ syncNotice }}
             </button>
-            <div class="row">
+            <div v-if="!localMode" class="row">
               <button type="button" class="item top grow feedback" @click="feedbackOpen = true"><Icon name="message-square" /><span>Send feedback</span></button>
               <a v-if="discordUrl" :href="discordUrl" target="_blank" rel="noopener noreferrer" class="quiet discord" title="Zollify on Discord" aria-label="Join Zollify on Discord"><Icon name="discord" /></a>
             </div>
             <div class="who">
               <div class="name">{{ account.accountName }}</div>
-              <div class="role">{{ account.email }} · {{ ROLE_NAME[account.role] ?? account.role }}</div>
+              <div class="role">{{ localMode ? 'On this phone only' : account.email }} · {{ ROLE_NAME[account.role] ?? account.role }}</div>
               <div v-if="canLockTill()" class="till-row">
                 <button type="button" class="quiet switch" @click="lockTill()"><Icon name="lock" :size="13" /> Lock till</button>
                 <span v-if="account.userId !== getDeviceAccount()?.userId" class="hint">on {{ getDeviceAccount()?.email }}'s device</span>
               </div>
-              <button v-else type="button" class="quiet switch" @click="signOutAndReload()">Switch account</button>
+              <button v-else-if="!localMode" type="button" class="quiet switch" @click="signOutAndReload()">Switch account</button>
               <div class="build">build {{ build }}</div>
             </div>
           </footer>
@@ -346,7 +354,7 @@ const fmtAgo = (ms: number): string => {
 
     <!-- A first sync (or one back from long offline) can take a while; the
          screens fill in when it lands, so say what is happening. -->
-    <div v-if="account && syncProgress" class="sync-progress" role="status" aria-live="polite">
+    <div v-if="account && syncProgress && !localMode" class="sync-progress" role="status" aria-live="polite">
       <span>{{ syncProgress.total ? `Syncing your data… ${syncPct}%` : 'Syncing your data…' }}</span>
       <span class="track"><i :class="{ indeterminate: !syncProgress.total }" :style="syncProgress.total ? { width: `${syncPct}%` } : undefined"></i></span>
     </div>
@@ -375,7 +383,9 @@ const fmtAgo = (ms: number): string => {
     </nav>
 
     <!-- A shared till: nobody uses it until they say who they are. -->
-    <LockScreen v-if="account && tillLocked && !settingUp" />
+    <LockScreen v-if="account && tillLocked && !settingUp && !localMode" />
+    <!-- On this phone only: the app lock. The cover is there from the first frame; its screen loads into it. -->
+    <div v-if="localMode && appLock.locked" class="app-lock-cover"><LocalLockScreen /></div>
 
     <ModalShell v-if="bellOpen" title="Notifications" @close="bellOpen = false">
       <p v-if="!notifications.length" class="bell-empty">Nothing yet. Notes from stores and artists you work with land here.</p>
@@ -410,6 +420,8 @@ const fmtAgo = (ms: number): string => {
 </template>
 
 <style scoped>
+.app-lock-cover { position: fixed; inset: 0; z-index: 1000; background: var(--zfy-bg, #f1f4f6); }
+.local-tag { align-self: center; font-size: .72rem; color: var(--zfy-muted, #5a6472); padding: 0 .4rem; }
 .splash { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; color: var(--zfy-muted); }
 .splash .brand { font-size: 1.6rem; color: var(--zfy-ink); }
 .shell { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; min-height: 100dvh; }

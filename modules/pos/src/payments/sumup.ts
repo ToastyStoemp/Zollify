@@ -1,7 +1,7 @@
 import type { PaymentProvider, PaymentRequest, PaymentResult, ProviderStatus } from './provider';
 import { SumUp, hasNativePlugin } from '../native/plugins';
 import { getSetting, setSetting } from '../lib/settings';
-import { sdk } from '../runtime';
+import { localOnly, sdk } from '../runtime';
 
 /** A key entered on this device, for a build with its own app id. Overrides the server's. */
 export const SUMUP_KEY_SETTING = 'sumup.affiliateKey';
@@ -67,7 +67,7 @@ export const sumupProvider: PaymentProvider = {
   /** Opens SumUp's own sign-in screen. */
   async configure(): Promise<void> {
     const affiliateKey = await sumupAffiliateKey();
-    if (!affiliateKey) throw new Error('This server has no SumUp affiliate key - enter one under Settings → Card terminal');
+    if (!affiliateKey) throw new Error(localOnly() ? 'No SumUp affiliate key on this phone - enter one under Settings → Card terminal' : 'This server has no SumUp affiliate key - enter one under Settings → Card terminal');
     const res = await SumUp.login({ affiliateKey });
     if (!res.loggedIn) throw new Error(res.message || 'SumUp login was cancelled');
   },

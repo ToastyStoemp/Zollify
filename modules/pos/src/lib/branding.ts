@@ -1,5 +1,5 @@
-import type { ReceiptSocials, ReceiptToggles } from '@zollify/shared';
-import { sdk } from '../runtime';
+import { EMPTY_RECEIPT_SOCIALS, type ReceiptSocials, type ReceiptToggles } from '@zollify/shared';
+import { localOnly, sdk } from '../runtime';
 import { cachedRead, freshRead, resetCachedReads, writeCached, type CacheStore } from './cached-read';
 import { getSetting, setSetting } from './settings';
 
@@ -139,6 +139,12 @@ export async function serverSocials(): Promise<ReceiptSocials | null> {
 
 /** Save the receipt's own switches (owners and admins). The links themselves are edited in the business profile. */
 export async function pushReceiptToggles(next: ReceiptToggles): Promise<ReceiptSocials> {
+  // On this phone only the phone's own copy is the one printing reads; there is no online receipt to list events on.
+  if (localOnly()) {
+    const kept = { ...EMPTY_RECEIPT_SOCIALS, ...sdk().account()?.profile.links, ...next, showEvents: false } as ReceiptSocials;
+    await writeCached(SOCIALS_COPY_KEY, kept, store);
+    return kept;
+  }
   const saved = await sdk().http.put<ReceiptSocials>('receipt-links', next);
   await writeCached(SOCIALS_COPY_KEY, saved, store);
   return saved;

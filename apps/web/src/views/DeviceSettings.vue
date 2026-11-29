@@ -43,7 +43,12 @@ import {
   syncState,
   theme,
   type Theme,
+  localMode,
+  localUpdateChecks,
+  setLocalUpdateChecks,
+  DEFAULT_PUBLIC_HOST,
 } from '@zollify/platform';
+import { NEEDS_SYNC_ACCOUNT } from '../lib/local-gating';
 
 const account = currentAccount;
 const name = ref('');
@@ -59,12 +64,20 @@ const error = ref<string | null>(null);
 const devices = ref<DeviceSummary[]>([]);
 const build = typeof __ZOLLIFY_VERSION__ === 'string' ? __ZOLLIFY_VERSION__ : 'dev';
 
+/** On this phone only: may the app ask the public server for updates? Off, it asks nobody anything. */
+const updatesOn = ref(localUpdateChecks());
+function setUpdatesOn(on: boolean): void {
+  setLocalUpdateChecks(on);
+  updatesOn.value = on;
+}
+
 onMounted(async () => {
   void loadAfterSalePrefs().catch(() => {});
   try {
     id.value = await deviceId();
     name.value = (await deviceName()) ?? '';
-    devices.value = (await authFetch('/devices')) as DeviceSummary[];
+    // On this phone only there is no list of the account's devices: this is the only one.
+    if (!localMode.value) devices.value = (await authFetch('/devices')) as DeviceSummary[];
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not read this device.';
   }
@@ -270,11 +283,13 @@ async function sendTest(): Promise<void> {
       <p v-if="saved" class="ok" role="status">Saved.</p>
     </form>
 
+    <template v-if="!localMode">
     <h3>Customer display</h3>
     <p class="hint">Turn this device into a second screen that mirrors another register's cart live - a tablet facing the customer. Sales still happen on the register.</p>
     <router-link :to="{ name: 'display' }" class="btn">Open customer display</router-link>
     <h3>Videos on the customer display</h3>
     <DisplayVideosSettings />
+    </template>
 
     <h3>After a sale</h3>
     <p class="hint">What this screen shows once a payment goes through - on a register and on a customer display alike. Set on each device on its own, so the till and the screen facing the customer can differ.</p>
@@ -284,11 +299,12 @@ async function sendTest(): Promise<void> {
         <span class="body"><span class="label">Thank-you screen</span><span class="sub">"Thank you!" and the amount paid.</span></span>
       </label>
       <label>
-        <input type="checkbox" :checked="afterSalePrefs.receiptQr" @change="setAfterSalePrefs({ receiptQr: ($event.target as HTMLInputElement).checked })" />
-        <span class="body"><span class="label">Receipt QR code</span><span class="sub">The customer scans it for their receipt online. Shows the receipt only - never other sales or your stock.</span></span>
+        <input type="checkbox" :checked="afterSalePrefs.receiptQr && !localMode" :disabled="localMode" @change="setAfterSalePrefs({ receiptQr: ($event.target as HTMLInputElement).checked })" />
+        <span class="body"><span class="label">Receipt QR code</span><span class="sub">{{ localMode ? `${NEEDS_SYNC_ACCOUNT}: an online receipt lives on a server.` : 'The customer scans it for their receipt online. Shows the receipt only - never other sales or your stock.' }}</span></span>
       </label>
     </div>
 
+    <template v-if="!localMode">
     <h3>Notifications on this device</h3>
     <p class="hint">What this screen pops up as it happens - the same categories a webhook can post. Sales and summaries land in the bell as quiet notes, so other devices are not interrupted. Reminders go out once the account's first device asks for them.</p>
     <p v-if="notifyError" class="error" role="alert">{{ notifyError }}</p>
@@ -306,6 +322,7 @@ async function sendTest(): Promise<void> {
     <p v-if="testVia" class="hint" role="status">{{ testVia === 'push' ? 'Sent as a push through Firebase: it arrives with the app in the background or closed.' : 'Shown by the app itself: push is not set up for this device, so in the background it waits until you open the app.' }}</p>
 
     <SharedTillSettings />
+    </template>
 
     <h3>Appearance</h3>
     <div class="themes" role="radiogroup" aria-label="Theme">
@@ -318,6 +335,7 @@ async function sendTest(): Promise<void> {
       </label>
     </div>
 
+    <template v-if="!localMode">
     <h3>Sync</h3>
     <dl class="facts">
       <dt>Status</dt>
@@ -337,6 +355,7 @@ async function sendTest(): Promise<void> {
     <button type="button" :disabled="syncState === 'syncing'" @click="syncNow()">
       {{ syncState === 'syncing' ? 'Syncing…' : 'Sync now' }}
     </button>
+    </template>
 
     <h3>Identity</h3>
     <dl class="facts">
@@ -344,7 +363,7 @@ async function sendTest(): Promise<void> {
       <dd>{{ account?.accountName }}</dd>
 
       <dt>Signed in as</dt>
-      <dd>{{ account?.email }} · {{ account?.role }}</dd>
+      <dd>{{ localMode ? 'On this phone only' : account?.email }} · {{ account?.role }}</dd>
 
       <dt>Platform</dt>
       <dd>{{ deviceFlavor() }}</dd>
@@ -356,6 +375,7 @@ async function sendTest(): Promise<void> {
       <dd class="mono">{{ build }}</dd>
     </dl>
 
+    <template v-if="!localMode">
     <h3>Devices on this account</h3>
     <p class="hint">Every register and display that has signed in. Names are set on each device. One that reinstalled the app or cleared its browser data comes back as a new entry - remove the old one, which also signs it out.</p>
     <ul class="devices">
@@ -369,7 +389,21 @@ async function sendTest(): Promise<void> {
       </li>
     </ul>
 
-    <template v-if="!canSelfUpdate && !isNative()">
+    </template>
+
+    <template v-if="localMode">
+      <h3>Updates from {{ DEFAULT_PUBLIC_HOST.replace('https://', '') }}</h3>
+      <label class="inline-check">
+        <input type="checkbox" :checked="updatesOn" @change="setUpdatesOn(($event.target as HTMLInputElement).checked)" />
+        <span>Check for app updates</span>
+      </label>
+      <p class="hint">
+        {{ updatesOn ? `The app asks ${DEFAULT_PUBLIC_HOST.replace('https://', '')} which version is the newest - a plain question with nothing about you or your shop in it - and downloads an update only from there.` : 'Off: the app contacts nobody at all, not even for updates. Turn it on now and then so the app does not fall behind.' }}
+        <template v-if="!isNative()"> Updates are for the Android app; a browser loads its own.</template>
+      </p>
+    </template>
+
+    <template v-if="!canSelfUpdate && !isNative() && !localMode">
       <h3>Android app</h3>
       <p class="hint">Install once from here; the app then updates itself from this server. Carbon terminals get their build through myPOS instead.</p>
       <div class="row">
@@ -406,16 +440,16 @@ async function sendTest(): Promise<void> {
       <p v-else-if="shellChecked && !shellCheck" class="warn" role="status">Content updates aren't available here - either this install predates them (reinstall the app) or the server has nothing published (check Server admin).</p>
 
       <div class="row">
-        <button type="button" :disabled="checking || updateDownload.active" @click="checkUpdate">{{ checking ? 'Checking…' : 'Check for updates' }}</button>
+        <button type="button" :disabled="checking || updateDownload.active || (localMode && !updatesOn)" @click="checkUpdate">{{ checking ? 'Checking…' : 'Check for updates' }}</button>
         <button v-if="shellQueued" type="button" class="primary" @click="reloadNow">Reload now</button>
         <button v-if="canSelfUpdate && updateDownload.ready" type="button" class="primary" @click="installDownloadedUpdate">Install {{ updateDownload.versionName }}</button>
       </div>
     </template>
 
     <h3>Diagnostics</h3>
-    <p class="hint">This device's recent warnings, errors, sync problems and payment breadcrumbs. Send it to the server so support can look at it, or copy or download it yourself. No sale amounts or card data are included.</p>
+    <p class="hint">This device's recent warnings, errors, sync problems and payment breadcrumbs. {{ localMode ? 'Copy or download it to pass it on yourself' : 'Send it to the server so support can look at it, or copy or download it yourself' }}. No sale amounts or card data are included.</p>
     <div class="log-actions">
-      <button type="button" :disabled="sending" @click="sendLog">{{ sending ? 'Sending…' : sent ? 'Log sent' : 'Send diagnostic log' }}</button>
+      <button v-if="!localMode" type="button" :disabled="sending" @click="sendLog">{{ sending ? 'Sending…' : sent ? 'Log sent' : 'Send diagnostic log' }}</button>
       <button type="button" @click="copyLog">Copy log</button>
       <button type="button" @click="downloadLog">Download log</button>
     </div>
@@ -427,6 +461,7 @@ async function sendTest(): Promise<void> {
 .device { display: flex; flex-direction: column; gap: .75rem; max-width: 36rem; align-items: flex-start; }
 h2 { margin: 0; font-size: 1.05rem; }
 h3 { margin: .75rem 0 0; font-size: .95rem; }
+.inline-check { display: flex; align-items: center; gap: .4rem; }
 .devices { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: .3rem; }
 .devices li { display: flex; align-items: center; gap: .5rem; padding: .4rem .6rem; border-radius: 8px; background: var(--zfy-bg, #f1f4f6); font-size: .875rem; }
 .devices .main { display: flex; flex-direction: column; flex: 1; min-width: 0; }

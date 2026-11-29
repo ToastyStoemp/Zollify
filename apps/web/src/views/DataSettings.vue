@@ -16,6 +16,7 @@ import {
   accountRetention,
   retentionRefusal,
   currentAccount,
+  localMode,
   visibleEvents,
   loadAutoBackup,
   type BackupSummary,
@@ -117,7 +118,7 @@ async function exportBackup(): Promise<void> {
       `Exported ${backup.products.length} products (${backup.images?.length ?? 0} photos), ${backup.events.length} events, ` +
       `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts.`;
     // The file never passes through the server; this only puts "a backup was saved, by whom" on the audit trail.
-    void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
+    if (!localMode.value) void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
     // A whole export counts as a backup for the reminder (Home, and above). One narrowed to some events or categories does not.
     const whole = eventScope.value === 'all' && Object.values(include.value).every(Boolean);
     if (whole) void loadAutoBackup().then((m) => m.noteManualBackup()).catch(() => undefined);
@@ -217,8 +218,8 @@ async function confirmRestore(): Promise<void> {
     pending.value = null;
     status.value =
       `Restored ${result.products} products (${result.images} photos), ${result.events} events, ` +
-      `${result.transactions} sales and ${result.discounts} discounts. Syncing to your other devices…`;
-    void syncNow();
+      `${result.transactions} sales and ${result.discounts} discounts.${localMode.value ? '' : ' Syncing to your other devices…'}`;
+    if (!localMode.value) void syncNow();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'The restore did not finish.';
   } finally {
@@ -230,7 +231,10 @@ async function confirmRestore(): Promise<void> {
 <template>
   <section class="data">
     <h2>Backup &amp; restore</h2>
-    <p class="hint">
+    <p v-if="localMode" class="hint">
+      This shop is on this phone only: a backup file is the only copy anywhere else. Keep automatic backups on, or export before every event.
+    </p>
+    <p v-else class="hint">
       Your business's data lives on this device. Sync copies it to your other devices, but an exported
       file is the only thing that survives losing them all - export before every convention.
     </p>
@@ -240,7 +244,7 @@ async function confirmRestore(): Promise<void> {
 
     <AutoBackupPanel @restore="fromFolder" />
 
-    <RecordsExport v-if="currentAccount?.role !== 'member'" />
+    <RecordsExport v-if="currentAccount?.role !== 'member' && !localMode" />
 
     <fieldset class="scope">
       <legend>Events to export</legend>
@@ -317,7 +321,11 @@ async function confirmRestore(): Promise<void> {
       </div>
     </div>
 
-    <template v-if="mayErase">
+    <p v-if="localMode" class="hint">
+      A customer's sales for an access request, erasing a customer's name, and erasing the whole phone are under
+      <router-link :to="{ name: 'settings', query: { panel: 'core.phone' } }">This phone &amp; app lock</router-link>.
+    </p>
+    <template v-if="mayErase && !localMode">
       <h2 class="danger-h">Start from scratch</h2>
       <p class="hint">
         Erases every product, event, sale and photo in this account - on the server and on this device.

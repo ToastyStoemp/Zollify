@@ -579,6 +579,12 @@ async function register(): Promise<void> {
         <button v-if="providers.google && !firstRun" type="button" class="google" :disabled="busy" @click="startGoogle"><GoogleMark /> Sign up with Google</button>
       </template>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <!-- The third way in: no account at all (views/LocalSetupView.vue says plainly what that means). -->
+      <div class="or" aria-hidden="true"><span>or</span></div>
+      <router-link :to="{ name: 'local-setup' }" class="local-choice">
+        <strong>Use on this phone only</strong>
+        <small>No account and no server - nothing leaves this phone</small>
+      </router-link>
     </form>
   </div>
 </template>
@@ -607,6 +613,11 @@ label.inline { flex-direction: row; align-items: center; gap: .4rem; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; font-size: .875rem; }
 .google { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; border: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); color: inherit; border-radius: 8px; font-weight: 500; }
 .google:hover { background: var(--zfy-surface-2, #e9edf1); }
+.or { display: flex; align-items: center; gap: .6rem; color: var(--zfy-faint, #8a94a2); font-size: .78rem; }
+.or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--zfy-line, #d6dde4); }
+.local-choice { display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: .6rem; border: 1px dashed var(--zfy-line, #d6dde4); border-radius: 8px; color: inherit; text-decoration: none; }
+.local-choice small { color: var(--zfy-muted, #5a6472); font-size: .78rem; text-align: center; }
+.local-choice:hover { background: var(--zfy-surface-2, #e9edf1); }
 .seg { display: flex; }
 .seg :deep(button) { flex: 1; }
 .qr-panel { align-items: stretch; text-align: center; }

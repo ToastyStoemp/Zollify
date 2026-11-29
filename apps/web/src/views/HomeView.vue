@@ -18,6 +18,7 @@ import {
   transactionsOfEvent,
   setActiveEvent,
   syncState,
+  localMode,
   visibleEvents,
 } from '@zollify/platform';
 import { fmtDayRange, fmtPrice, isStore, localIsoDay, seesSalesTotals, sellsAt, thresholdDismissKey, tillEventCheck, type ThresholdWarning } from '@zollify/shared';
@@ -290,6 +291,7 @@ const refusedLine = computed(() => {
 });
 
 const syncLine = computed(() => {
+  if (localMode.value) return 'On this phone only - nothing is sent anywhere. Keep your backups on.';
   if (syncState.value === 'offline') return 'Offline - sales are kept on this device and sent when the connection returns.';
   if (syncState.value === 'error') return 'Last sync failed - tap Sync in the sidebar to retry.';
   return lastSyncAt.value ? `Synced ${new Date(lastSyncAt.value).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}.` : '';

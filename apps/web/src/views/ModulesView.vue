@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { authFetch } from '@zollify/platform';
+import { authFetch, currentAccount, localMode } from '@zollify/platform';
 import { loadEnabledModules, loadOutcomes, loader, unloadModule } from '../boot';
+import { LOCAL_MODULES, LOCAL_MODULE_INFO, NEEDS_SYNC_ACCOUNT, SERVER_ONLY_MODULES, localEnabledModules, setLocalEnabledModules } from '../lib/local-gating';
 
 interface AvailableModule {
   moduleId: string;
@@ -18,7 +19,16 @@ const modules = ref<AvailableModule[]>([]);
 const busy = ref<string | null>(null);
 const error = ref<string | null>(null);
 
+/** On this phone only: the phone keeps which modules are on, of those that need no server (lib/local-gating.ts). */
+const accountId = (): string => currentAccount.value?.accountId ?? '';
+const serverOnly = Object.values(SERVER_ONLY_MODULES).sort((a, b) => a.localeCompare(b));
+function refreshLocal(): void {
+  const on = new Set(localEnabledModules(accountId()));
+  modules.value = LOCAL_MODULES.map((id) => ({ moduleId: id, version: 'in the app', ...LOCAL_MODULE_INFO[id]!, enabled: on.has(id) }));
+}
+
 async function refresh(): Promise<void> {
+  if (localMode.value) return refreshLocal();
   try {
     const res = (await authFetch('/modules/available')) as { modules: AvailableModule[] };
     modules.value = res.modules;
@@ -66,10 +76,16 @@ async function toggle(mod: AvailableModule): Promise<void> {
   busy.value = mod.moduleId;
   error.value = null;
   try {
-    await authFetch('/modules/toggle', {
-      method: 'POST',
-      body: JSON.stringify({ moduleId: mod.moduleId, enabled: !mod.enabled }),
-    });
+    if (localMode.value) {
+      const on = new Set(localEnabledModules(accountId()));
+      if (mod.enabled) on.delete(mod.moduleId);
+      else on.add(mod.moduleId);
+      setLocalEnabledModules(accountId(), on);
+    } else
+      await authFetch('/modules/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ moduleId: mod.moduleId, enabled: !mod.enabled }),
+      });
 
     if (mod.enabled) {
       await unloadModule(router, mod.moduleId);
@@ -89,11 +105,12 @@ async function toggle(mod: AvailableModule): Promise<void> {
   <section class="modules">
     <header>
       <h2>Modules</h2>
-      <button type="button" :disabled="busy !== null" @click="reloadStore">
+      <button v-if="!localMode" type="button" :disabled="busy !== null" @click="reloadStore">
         {{ busy === 'reload' ? 'Rescanning…' : 'Rescan store' }}
       </button>
     </header>
-    <p class="lede">
+    <p v-if="localMode" class="lede">Switch features on and off on this phone. Changes apply straight away.</p>
+    <p v-else class="lede">
       Switch features on and off for this account. Changes apply straight away. Rescan after
       publishing a new module bundle.
     </p>
@@ -116,6 +133,11 @@ async function toggle(mod: AvailableModule): Promise<void> {
     </ul>
 
     <p v-if="!modules.length && !error" class="empty">No modules are published on this server yet.</p>
+
+    <template v-if="localMode">
+      <h3>{{ NEEDS_SYNC_ACCOUNT }}</h3>
+      <p class="lede">These keep their data on a server: {{ serverOnly.join(', ') }}.</p>
+    </template>
   </section>
 </template>
 
@@ -123,6 +145,7 @@ async function toggle(mod: AvailableModule): Promise<void> {
 .modules { display: flex; flex-direction: column; gap: 1rem; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 h2 { margin: 0; font-size: 1.05rem; }
+h3 { margin: .5rem 0 0; font-size: .95rem; }
 .lede, .empty { color: var(--zfy-muted, #5a6472); margin: 0; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; }
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }

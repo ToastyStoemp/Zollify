@@ -1,6 +1,7 @@
 import type { PaymentProvider, PaymentProviderId } from './provider';
 import { hasNativePlugin } from '../native/plugins';
 import { sdk } from '../runtime';
+import { serverOnlyHere } from './server-only';
 import { manualProvider } from './manual';
 import { connectGo2, myposGo2Provider, watchGo2Wake } from './mypos-go2';
 import { myposCarbonProvider } from './mypos-carbon';
@@ -45,7 +46,7 @@ export async function setActiveProvider(id: PaymentProviderId): Promise<void> {
 }
 
 export async function availableProviders(): Promise<PaymentProvider[]> {
-  const flags = await Promise.all(providers.map((p) => p.isAvailable()));
+  const flags = await Promise.all(providers.map((p) => (serverOnlyHere(p.id) ? false : p.isAvailable())));
   return providers.filter((_, i) => flags[i]);
 }
 

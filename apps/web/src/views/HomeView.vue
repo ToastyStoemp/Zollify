@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router';
 import {
   activeEvent,
   availabilityFor,
+  backupNotice,
   allProducts,
   countedAt,
   currentAccount,
@@ -315,6 +316,13 @@ const syncLine = computed(() => {
       <span>{{ refusedLine }}</span>
       <router-link :to="{ name: 'history' }" class="link">History</router-link>
       <button type="button" class="link" @click="dismissRefusedSales">Dealt with</button>
+    </p>
+
+    <!-- No backup for days with changes since, or the backup folder gone: said where the owner looks every morning. -->
+    <p v-if="isAdmin && backupNotice" class="stale" role="status">
+      <Icon name="alert-triangle" :size="14" />
+      <span>{{ backupNotice.message }}</span>
+      <router-link :to="{ name: 'settings', query: { panel: 'core.data' } }" class="link">Backup &amp; restore</router-link>
     </p>
 
     <div class="grid">

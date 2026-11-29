@@ -4,6 +4,7 @@ import { CURRENCY_COINS, WAITING_CASH_EVENT, denominationsFor, fmtPrice, readWai
 import {
   activeEventId,
   authFetch,
+  requestAutoBackup,
   currentAccount,
   getSalesEvent,
   transactionsOfEvent,
@@ -162,6 +163,8 @@ const onStorage = (e: StorageEvent): void => {
 window.addEventListener(WAITING_CASH_EVENT, onLocalChange);
 window.addEventListener('storage', onStorage);
 onBeforeUnmount(() => {
+  // Counted the box and left: the event day is over - an automatic backup follows once the till is quiet.
+  if (hasCounted.value) requestAutoBackup('day-end');
   window.removeEventListener(WAITING_CASH_EVENT, onLocalChange);
   window.removeEventListener('storage', onStorage);
 });

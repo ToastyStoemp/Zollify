@@ -5,6 +5,8 @@ import { createBackupZip, readBackupFile, type LoadedBackup } from '../core/back
 import { tillBusy } from './activity';
 import { decryptBlob, decryptWithKey, deriveBackupKey, encryptBlob, hasEncryptedTrailer, isEncryptedBackup, WrongPasswordError } from './crypto';
 import { breathe, deviceFolder, type BackupFolder, type FolderStatus } from './folder';
+
+export { folderSupported } from './folder';
 import { accountSlug, autoBackupName, ownBackups, partialName, pickDeletions, type OwnBackup } from './retention';
 import { decide, gate, reminder, type AutoBackupState, type BackupReason, type Reminder } from './schedule';
 import { currentChange, loadKey, loadState, saveKey, updateState } from './state';
@@ -203,6 +205,7 @@ async function loop(): Promise<void> {
       const verdict = decide({ now: Date.now(), reason, state, change: await currentChange(account.accountId) });
       if (!verdict.run) {
         if (pending === reason) pending = null;
+        await refreshReminder();
         break;
       }
       let busy = tillBusy();

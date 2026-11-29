@@ -141,10 +141,14 @@ interface CapacitorGlobal {
   Capacitor?: { isNativePlatform?: () => boolean; isPluginAvailable?: (name: string) => boolean; Plugins?: Record<string, unknown> };
 }
 
-/** The device's folder, or null where there is none (a browser, an app from before 6.0). */
+/**
+ * The device's folder, or null where there is none (a browser, an app from
+ * before 6.0). Only the plugin's presence counts: Capacitor registers it in
+ * the app and nowhere else.
+ */
 export function deviceFolder(): BackupFolder | null {
   const c = (globalThis as CapacitorGlobal).Capacitor;
-  if (!c || c.isNativePlatform?.() !== true) return null;
+  if (!c) return null;
   if (typeof c.isPluginAvailable === 'function' && !c.isPluginAvailable('BackupFolder')) return null;
   const plugin = c.Plugins?.BackupFolder as BackupFolderPlugin | undefined;
   return plugin ? pluginFolder(plugin) : null;

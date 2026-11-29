@@ -15,8 +15,11 @@ export const KEY_KEY = 'core.autoBackup.key';
 export async function loadState(accountId: string, now = Date.now()): Promise<AutoBackupState> {
   const row = await openCoreDb(accountId).settings.get(STATE_KEY);
   const stored = (row?.value ?? null) as Partial<AutoBackupState> | null;
-  if (!stored) return freshState(now);
-  return { ...freshState(now), ...stored };
+  if (stored) return { ...freshState(now), ...stored };
+  // Kept from the first look on: the reminder counts its three days from here.
+  const fresh = freshState(now);
+  await saveState(accountId, fresh);
+  return fresh;
 }
 
 export async function saveState(accountId: string, state: AutoBackupState): Promise<void> {

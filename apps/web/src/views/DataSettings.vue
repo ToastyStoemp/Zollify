@@ -17,10 +17,12 @@ import {
   retentionRefusal,
   currentAccount,
   visibleEvents,
+  loadAutoBackup,
   type BackupSummary,
   type LoadedBackup,
 } from '@zollify/platform';
 import RecordsExport from '../components/RecordsExport.vue';
+import AutoBackupPanel from '../components/AutoBackupPanel.vue';
 
 const busy = ref<'export' | 'restore' | 'wipe' | null>(null);
 
@@ -116,6 +118,9 @@ async function exportBackup(): Promise<void> {
       `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts.`;
     // The file never passes through the server; this only puts "a backup was saved, by whom" on the audit trail.
     void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
+    // A whole export counts as a backup for the reminder (Home, and above). One narrowed to some events or categories does not.
+    const whole = eventScope.value === 'all' && Object.values(include.value).every(Boolean);
+    if (whole) void loadAutoBackup().then((m) => m.noteManualBackup()).catch(() => undefined);
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not create a backup.';
   } finally {
@@ -132,7 +137,15 @@ async function choose(event: Event): Promise<void> {
   status.value = null;
   pending.value = null;
 
+  locked.value = null;
   try {
+    // A backup locked with a password (an automatic one, see Automatic backups): its password first.
+    const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    if (new TextDecoder().decode(head) === 'ZFYENC01') {
+      if (file.size > LOCKED_MAX_BYTES) throw new Error('That file is too large to be a backup.');
+      locked.value = file;
+      return;
+    }
     const problem = await checkPickedFile('backupJson', file);
     if (problem) throw new Error(problem);
     const loaded = await readBackupFile(file);
@@ -149,6 +162,39 @@ async function choose(event: Event): Promise<void> {
   } finally {
     // Allow re-picking the same file after a failure.
     input.value = '';
+  }
+}
+
+/** A picked backup that is locked with a password, waiting for it. */
+const locked = ref<File | null>(null);
+const lockedPassword = ref('');
+const LOCKED_MAX_BYTES = 256 * 1024 * 1024;
+async function unlockPicked(): Promise<void> {
+  const file = locked.value;
+  if (!file || !lockedPassword.value) return;
+  error.value = null;
+  busy.value = 'restore';
+  try {
+    const runner = await loadAutoBackup();
+    const loaded = await readBackupFile(await runner.unlockBackup(file, lockedPassword.value));
+    pending.value = { summary: inspectBackup(loaded.raw), loaded, name: file.name };
+    locked.value = null;
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'That backup could not be opened.';
+  } finally {
+    lockedPassword.value = '';
+    busy.value = null;
+  }
+}
+
+/** A backup picked from the automatic-backup folder: the same preview and confirmation as a picked file. */
+function fromFolder(payload: { loaded: LoadedBackup; name: string }): void {
+  error.value = null;
+  status.value = null;
+  try {
+    pending.value = { summary: inspectBackup(payload.loaded.raw), loaded: payload.loaded, name: payload.name };
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'That backup could not be read.';
   }
 }
 
@@ -192,6 +238,8 @@ async function confirmRestore(): Promise<void> {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="status" class="ok" role="status">{{ status }}</p>
 
+    <AutoBackupPanel @restore="fromFolder" />
+
     <RecordsExport v-if="currentAccount?.role !== 'member'" />
 
     <fieldset class="scope">
@@ -229,8 +277,18 @@ async function confirmRestore(): Promise<void> {
 
       <label class="picker">
         <span>Restore from a file</span>
-        <input type="file" accept="application/zip,.zip,application/json,.json" :disabled="busy !== null" @change="choose" />
+        <input type="file" accept="application/zip,.zip,application/json,.json,.enc" :disabled="busy !== null" @change="choose" />
       </label>
+    </div>
+
+    <div v-if="locked" class="preview">
+      <h3>{{ locked.name }}</h3>
+      <p class="meta">This backup is locked with a password.</p>
+      <div class="row">
+        <input v-model="lockedPassword" type="password" autocomplete="off" placeholder="The backup's password" aria-label="The backup's password" @keyup.enter="unlockPicked" />
+        <button type="button" @click="locked = null">Cancel</button>
+        <button type="button" class="primary" :disabled="!lockedPassword || busy !== null" @click="unlockPicked">Open</button>
+      </div>
     </div>
 
     <div v-if="pending" class="preview">

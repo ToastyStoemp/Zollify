@@ -102,6 +102,12 @@ export function enterLocalModeForReload(): void {
   localMode.value = true;
 }
 
+/** The move to a sync account only (session.ts finishMoveToServer): the record is gone and the app reloads as the server account. */
+export function leaveLocalModeForReload(): void {
+  fixed = false;
+  localMode.value = false;
+}
+
 // ── App updates on this phone only ──────────────────────────────────────────
 
 /** The public server a phone-only shop asks for app updates: an anonymous GET, no account, nothing about the shop. */

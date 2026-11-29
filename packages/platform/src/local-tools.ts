@@ -33,6 +33,9 @@ export async function previewCustomerName(name: string): Promise<{ sales: number
 
 /** Takes the name out of every sale line that carries it (the sale and its money stay), and logs the rule. */
 export async function eraseCustomerName(name: string): Promise<{ sales: number; lines: number }> {
+  // A move to a sync account under way has sent the sales as they are now: erasing here would leave the name in that copy.
+  const { moveHoldsServerCopy } = await import('./move/state');
+  if (moveHoldsServerCopy()) throw new Error('A move to a sync account is under way and the server already holds a copy of the sales. Cancel the move and clear the server first (Settings, Move to a sync account) - or finish it and erase the name in the sync account.');
   const result = await eraseNameFromSales(openCoreDb(localAccount().accountId), name);
   resetTransactionCache();
   await loadTransactions();

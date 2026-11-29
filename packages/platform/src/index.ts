@@ -77,6 +77,11 @@ export {
 } from './session';
 export { previewCustomerName, eraseCustomerName, salesCsvNaming, wipeLocalAccount } from './local-tools';
 export { ERASED_LABEL } from './core/local-erasures';
+/** "Move to a sync account" (move/index.ts), loaded when it is opened: nothing of it is in the start-up bundle. */
+export const loadMove = () => import('./move');
+export type { MoveState } from './move/state';
+export type { MoveProgress, MoveStep } from './move';
+export type { MoveSession, MoveServer, SignInAnswer } from './move/session';
 export { isLocalMode, localMode, LocalModeError, isLocalModeError, isLocalId, LOCAL_ID_PREFIX, DEFAULT_PUBLIC_HOST, localUpdateChecks, setLocalUpdateChecks, type LocalAccountRecord } from './local-mode';
 export { secretsReady, secureStoreMode, getSecret, setSecret, flushSecrets, type SecureMode } from './secure-store';
 export { backupNotice, startAutoBackups, stopAutoBackups, requestAutoBackup, loadAutoBackup, forgetAutoBackup } from './auto-backup/start';

@@ -9,6 +9,7 @@ import {
   LocalModeError,
   enterLocalModeForReload,
   isLocalId,
+  leaveLocalModeForReload,
   isLocalMode,
   readLocalRecord,
   writeLocalRecord,
@@ -296,6 +297,28 @@ export function resumeLocalAccount(): boolean {
   if (!record) return false;
   setAccount(record.snapshot);
   return true;
+}
+
+/**
+ * The last step of moving a phone-only shop to a sync account (move/index.ts):
+ * the phone-only record goes and the move's server session becomes this
+ * device's - its refresh token stored as any sign-in's, the account
+ * remembered so the app starts as it even before the server answers. The
+ * caller has already pointed the shop's databases at the server account
+ * (core/db.ts dbAccountId) and reloads straight after, so the app starts
+ * cleanly as the server account: nothing here tells the running screens.
+ */
+export function finishMoveToServer(result: LoginResult): void {
+  if (!isLocalMode()) throw new Error('Only a phone-only shop moves to a sync account.');
+  // Checked before anything changes: a refused answer leaves the shop as it was.
+  const snapshot = toSnapshot(result.user);
+  writeLocalRecord(null);
+  leaveLocalModeForReload();
+  accessToken.value = result.accessToken;
+  expiresAt.value = expiryFromJwt(result.accessToken) || Date.now() + 60_000;
+  // In the app the token came in the body; on the web the server's cookie holds it.
+  if (result.refreshToken) storeRefreshToken(result.refreshToken);
+  remember(snapshot);
 }
 
 /** Local mode: the account's name or profile changed on this phone. */

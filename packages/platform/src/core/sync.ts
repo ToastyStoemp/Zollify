@@ -382,7 +382,7 @@ async function applyOne(db: ReturnType<typeof openCoreDb>, op: ServerOp): Promis
 }
 
 /** Well under the gateway's body limit, so a batch of image thumbnails still fits. */
-const PUSH_MAX_BYTES = 4 * 1024 * 1024;
+export const PUSH_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * Time limits on mobile data. A page of pulled changes can carry hundreds of
@@ -392,7 +392,7 @@ const PUSH_MAX_BYTES = 4 * 1024 * 1024;
  */
 const PULL_TIMEOUT_MS = 90_000;
 const SLOW_UPLOAD_BYTES_PER_S = 32 * 1024;
-const pushTimeoutMs = (bytes: number): number => 30_000 + Math.ceil(bytes / SLOW_UPLOAD_BYTES_PER_S) * 1000;
+export const pushTimeoutMs = (bytes: number): number => 30_000 + Math.ceil(bytes / SLOW_UPLOAD_BYTES_PER_S) * 1000;
 
 /**
  * Drains the outbox in batches bounded by op count and by bytes. Counting ops

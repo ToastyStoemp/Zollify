@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
 import { RATES_KEY, addDuePerDiems, eventsFor as eventsOf, kvFor, opsFor as opsForAccount, readRates as readRatesOf } from './auto-perdiem';
 import { checkQuota, decodeUpload, makeSecretBox, reduceMerges, reduceTransactions, reasonOf, reportProblem, resolveProblem, sendRefusal, erased, type ModuleContext, type ServerModule, exportFileName, type BooksRecords, dayToMs } from '@zollify/server-core';
-import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, redactConfig, type TaxConfig } from './config';
+import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, exportedSettings, redactConfig, type TaxConfig } from './config';
 import { MyposClient, loadMyposConfig, summarize } from './mypos';
 import { SumupClient, loadSumupConfig } from './sumup';
 import { ShopifyOrdersClient, loadShopifyConfig } from './shopify';
@@ -254,7 +254,23 @@ export function taxServerModule(jwtSecret: string): ServerModule {
     minRole: 'member',
     migrate,
     accountData: [
-      erased('tax_config', 'Bookkeeping settings and the encrypted keys of connected services', 'merchant', { omit: 'One encrypted blob that is mostly the keys of connected services (bank, card terminal, accounting, AI); the few settings in it cannot be told apart from them here' }),
+      erased(
+        'tax_config',
+        'Bookkeeping settings and the encrypted keys of connected services',
+        'merchant',
+        { omit: 'One encrypted record holding the keys of connected services (accounting, card terminals, web shop, AI) beside their settings. The settings are exported on their own, without any key: data/tax_settings.json' },
+        {
+          exportView: {
+            as: 'tax_settings',
+            holds: 'Bookkeeping connections: per service whether it is on, its settings (voucher texts, VAT rate, shop, merchant code) - no keys',
+            // A record that no longer decrypts (a changed server secret) throws: the export notes it and goes on.
+            read: (db, accountId) => {
+              const row = db.prepare('SELECT blob FROM tax_config WHERE accountId = ?').get(accountId) as { blob: string } | undefined;
+              return row ? exportedSettings(box.decrypt<TaxConfig>(row.blob)) : null;
+            },
+          },
+        },
+      ),
       { ...erased('tax_cache', 'Cached answers from connected services', 'none', 'rows'), exportWhere: { sql: "key LIKE 'ledger.%'", reason: 'The rest are cached answers and sessions of connected services: re-fetched, and a session is a credential' } },
       erased('tax_expenses', 'The expense ledger: vendor, amount, note and the invoice file itself', 'merchant, staff (who added it); vendors named on invoices', 'rows', { files: [{ column: 'invoiceBytes', name: invoiceFileName }], books: EXPENSE_BOOKS }),
       erased('tax_bookings', 'Which vouchers were booked to the accounting system', 'none', 'rows', { books: { reason: 'Which vouchers were booked to the accounting system, and under which number', recordedAt: 'bookedAt' } }),

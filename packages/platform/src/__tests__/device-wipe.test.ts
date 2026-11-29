@@ -162,6 +162,32 @@ describe('the server removing the device', () => {
     expect(secure.getSecret('zollify.till.grants.a1')).toBe('{"u2":"grant"}');
   });
 
+  it('a quick expense waiting in a module outbox keeps the data, locked, like an unsent sale', async () => {
+    const { wipe } = await signedInTill(0);
+    const tax = new Dexie('zollify_a1_tax');
+    tax.version(2).stores({ work: 'key', outbox: 'id, createdAt' });
+    await tax.table('outbox').put({ id: 'quick-1', createdAt: 1, createdBy: 'u1', body: { amount: 7.5 }, receipt: { name: 'r.pdf', bytes: new Uint8Array([37, 80, 68, 70]) } });
+    tax.close();
+    expect(await wipe.unsyncedCount('a1')).toBe(1);
+    expect(await wipe.wipeAccountFromDevice('a1', 'Booth')).toEqual({ wiped: false, kept: 1 });
+    expect(await Dexie.getDatabaseNames()).toContain('zollify_a1_tax');
+  });
+
+  it('once the quick expenses are sent, signing out clears the queue with the rest - receipts and the cash-up copy too', async () => {
+    const { wipe } = await signedInTill(0);
+    const tax = new Dexie('zollify_a1_tax');
+    tax.version(2).stores({ work: 'key', outbox: 'id, createdAt' });
+    await tax.table('outbox').put({ id: 'quick-1', createdAt: 1, createdBy: 'u1', body: { amount: 7.5 }, receipt: null });
+    // Sent: the queue empties itself; the cash-up's copy keeps the sent one for a while.
+    await tax.table('outbox').delete('quick-1');
+    tax.close();
+    storage.set('zollify.cashup.waiting.a1', '[{"id":"quick-1","eventId":"ev","amount":7.5,"currency":"EUR","createdBy":"u1","vendor":"","category":"food","sentAt":1}]');
+    expect(await wipe.unsyncedCount('a1')).toBe(0);
+    expect(await wipe.wipeAccountFromDevice('a1', 'Booth')).toEqual({ wiped: true });
+    expect((await Dexie.getDatabaseNames()).filter((n) => n.startsWith('zollify_a1_'))).toEqual([]);
+    expect(storage.has('zollify.cashup.waiting.a1')).toBe(false);
+  });
+
   it('cannot count the outbox: treated as unsynced, nothing deleted', async () => {
     const { wipe } = await signedInTill(0);
     const moduleDb = await import('../module-db');

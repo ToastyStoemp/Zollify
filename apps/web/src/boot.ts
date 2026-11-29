@@ -33,6 +33,7 @@ import {
   signOutQuestion,
   signOutWarnings,
   wipeAccountFromDevice,
+  unsyncedCount,
   syncNow,
   syncState,
   onAccountChange,
@@ -210,7 +211,9 @@ export async function signOutAndReload(): Promise<boolean> {
   // it can be, within a few seconds; what cannot is said, and the person may wait instead.
   const lost = await signOutWarnings();
   if (lost.length && !(await shellConfirm(`${lost.join(' ')} Wait, and sign out once connected - or sign out anyway?`, 'Not everything reached the server', { confirm: 'Sign out anyway', cancel: 'Wait' }))) return false;
-  const ask = signOutQuestion(pendingCount.value, syncState.value === 'offline');
+  // Counted as the wipe will count them: the sync outbox and what modules hold back (a quick expense typed in offline).
+  const waiting = device ? await unsyncedCount(device.accountId).catch(() => null) : null;
+  const ask = signOutQuestion(Math.max(pendingCount.value, waiting ?? 0), syncState.value === 'offline');
   if (!(await shellConfirm(ask.message, ask.title, { confirm: ask.confirm, cancel: ask.cancel }))) {
     // "Sync first": try again now; the badge shows how it went.
     if (pendingCount.value > 0) void syncNow().catch(() => undefined);

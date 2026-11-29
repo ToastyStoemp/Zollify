@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
-import { SALES_HEADER, SALE_LINES_HEADER, coveredByPerDiem, csvRow as row, saleCells, saleLineCells, type ExpenseDetail, type SalesEvent, type Transaction } from '@zollify/shared';
+import { SALES_HEADER, SALE_LINES_HEADER, coveredByPerDiem, csvRow as row, saleCells, saleLineCells, sniffFileKind, type ExpenseDetail, type SalesEvent, type Transaction } from '@zollify/shared';
 
 /**
  * A period's books as one zip for the accountant: every sale and every sale
@@ -53,7 +53,13 @@ export interface ExportCounts {
 const utcDay = (ts: number): string => new Date(ts).toISOString().slice(0, 10);
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 const slug = (s: string): string => s.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-const extOf = (name: string): string => {
+/** The attached file's extension: from its bytes when they are at hand (a receipt photo or a PDF), else its name. */
+const extOf = (name: string, bytes?: Uint8Array): string => {
+  const kind = bytes ? sniffFileKind(bytes.subarray(0, 64)) : null;
+  if (kind === 'pdf') return '.pdf';
+  if (kind === 'jpeg') return '.jpg';
+  if (kind === 'png') return '.png';
+  if (kind === 'webp') return '.webp';
   const m = /\.([a-z0-9]{1,5})$/i.exec(name);
   return m ? `.${m[1]!.toLowerCase()}` : '.pdf';
 };
@@ -92,7 +98,7 @@ export function buildBooksZip(input: ExportInput): { filename: string; bytes: Ui
     if (e.invoice) {
       const bytes = input.invoiceBytes(e.id);
       if (bytes) {
-        path = `invoices/${e.date}_${slug(e.vendor) || 'invoice'}_${e.id.slice(0, 8)}${extOf(e.invoice.filename)}`;
+        path = `invoices/${e.date}_${slug(e.vendor) || 'invoice'}_${e.id.slice(0, 8)}${extOf(e.invoice.filename, bytes)}`;
         files[path] = bytes;
         invoices += 1;
       }

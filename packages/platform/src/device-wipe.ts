@@ -21,7 +21,8 @@ import { createShellUi } from './shell-ui';
  * reached the server yet. Those are the merchant's bookkeeping records - a
  * sale the customer paid for - and no button, and certainly no remote action,
  * destroys them. When the outbox holds any, the account's database stays
- * whole (picking the outbox out of it and keeping only that would leave the
+ * whole (the same goes for a module's own `outbox` table - quick expenses
+ * typed in offline - see moduleOutboxCount; picking the outbox out of it and keeping only that would leave the
  * sync state inconsistent, and a sale is worth more than tidiness), the app
  * is locked behind sign-in, and the sign-in screen says how many changes
  * wait. Signing in to the same account sends them; the same local database
@@ -72,11 +73,30 @@ function lsRemove(key: string): void {
 export async function unsyncedCount(accountId: string): Promise<number | null> {
   try {
     const names = await listZollifyDbs();
-    if (!names.includes(`${dbPrefix(accountId)}core`)) return 0;
-    return await openCoreDb(accountId).ops.where('synced').equals(0).count();
+    const core = `${dbPrefix(accountId)}core`;
+    let count = names.includes(core) ? await openCoreDb(accountId).ops.where('synced').equals(0).count() : 0;
+    for (const name of names.filter((n) => n.startsWith(dbPrefix(accountId)) && n !== core)) count += await moduleOutboxCount(name);
+    return count;
   } catch (err) {
     logDiagnostic(`wipe: could not count unsynced changes (${err instanceof Error ? err.message : String(err)})`);
     return null;
+  }
+}
+
+/**
+ * Records a module keeps on the device until its server half has them: a
+ * module database's table named `outbox` holds only those (the tax module's
+ * quick expenses typed in offline, with their receipts). They are the
+ * merchant's bookkeeping like an unsent sale, and count the same. The
+ * database is opened as it is, whatever its version, and closed again.
+ */
+async function moduleOutboxCount(name: string): Promise<number> {
+  const db = new Dexie(name);
+  try {
+    await db.open();
+    return db.tables.some((t) => t.name === 'outbox') ? await db.table('outbox').count() : 0;
+  } finally {
+    db.close();
   }
 }
 

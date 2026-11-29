@@ -79,8 +79,8 @@ export { theme, setTheme, applyStoredTheme, type Theme } from './theme';
 export * from './core';
 export { isNative, getServerUrl, setServerUrl, saveFile, openDocument, openFileBlob, copyText, clearSharedFiles } from './native';
 export { nativeHeaders } from './session';
-export { selfUpdates, currentAppVersion, checkForUpdate, downloadUpdate, installDownloadedUpdate, updateDownload, type UpdateCheck, type Flavor } from './updates';
-export { notifyShellUpdateReady, checkAndQueueShellUpdate, announceShellUpdate, currentShellVersion, shellUpdaterStatus, checkShellUpdate, queueShellUpdate, shellUpdateQueued, reloadShellNow, type ShellUpdateCheck } from './shell-updates';
+export { selfUpdates, currentAppVersion, checkForUpdate, downloadUpdate, installDownloadedUpdate, updateDownload, updateRefusal, type UpdateCheck, type Flavor } from './updates';
+export { notifyShellUpdateReady, checkAndQueueShellUpdate, announceShellUpdate, currentShellVersion, shellUpdaterStatus, checkShellUpdate, queueShellUpdate, shellUpdateQueued, reloadShellNow, shellUpdateRefusal, type ShellUpdateCheck } from './shell-updates';
 export {
   tillSettings,
   canLockTill,

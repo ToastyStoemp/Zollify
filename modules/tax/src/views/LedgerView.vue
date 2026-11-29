@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { checkPickedFile, coveredByPerDiem } from '@zollify/shared';
 import { api, type Expense, type InvoiceScan, type PaidFrom, type PnlRow } from '../api';
 import { refreshStatus, status } from '../state';
@@ -7,6 +7,7 @@ import { sdk } from '../runtime';
 import { Icon } from '@zollify/ui';
 import { localIsoDay } from '@zollify/shared';
 import { vatByEvent } from '../ledger-vat';
+import { waiting, sentHere } from '../outbox';
 import ComputedCostForm from './ComputedCostForm.vue';
 import SharedCostForm from './SharedCostForm.vue';
 import RatesForm from './RatesForm.vue';
@@ -98,6 +99,13 @@ const canScan = computed(() => Boolean(status.value?.ai.configured));
 const expenseTotal = computed(() => expenses.value.reduce((s, e) => s + e.amount, 0));
 /** Food bought on days a per diem on this event covers: in the profit, but the flat rate already stands for it at tax time. */
 const covered = computed(() => new Set(coveredByPerDiem(expenses.value)));
+/** Quick expenses for this event still on this phone: not in the server's list (or its totals) until sent. */
+const waitingHere = computed(() => (current.value ? waiting.value.filter((q) => q.body.eventId === current.value!.eventId) : []));
+// One sent while the event is open joins the list without a reload.
+watch(sentHere, (list) => {
+  const fresh = list.filter((e) => e.eventId === current.value?.eventId && !expenses.value.some((x) => x.id === e.id));
+  if (fresh.length) expenses.value = [...fresh, ...expenses.value];
+});
 const expensesMixed = computed(() => expenses.value.some((e) => e.currency && e.currency !== (current.value?.currency || 'EUR')));
 
 async function loadPnl(): Promise<void> {
@@ -346,6 +354,13 @@ async function openInvoice(e: Expense): Promise<void> {
         </div>
       </form>
 
+      <div v-if="waitingHere.length" class="waiting-here">
+        <strong>Waiting to sync on this phone</strong>
+        <ul>
+          <li v-for="q in waitingHere" :key="q.id">{{ q.body.vendor || q.body.category }} · {{ fmt(q.body.amount, q.body.currency) }}<template v-if="q.problem"> - {{ q.problem }}</template></li>
+        </ul>
+        <span class="sub">Not in the totals below until the server has {{ waitingHere.length === 1 ? 'it' : 'them' }}.</span>
+      </div>
       <p v-if="!expenses.length" class="empty">No costs recorded for this event yet.</p>
       <div v-else class="table-scroll">
         <table>
@@ -373,6 +388,8 @@ async function openInvoice(e: Expense): Promise<void> {
 </template>
 
 <style scoped>
+.waiting-here { display: flex; flex-direction: column; gap: .25rem; padding: .6rem .8rem; border: 1px dashed var(--zfy-warning, #c08a2e); border-radius: 10px; font-size: .85rem; color: var(--zfy-warning-ink, #8a5a1e); }
+.waiting-here ul { margin: 0; padding-left: 1.1rem; }
 .ledger { display: flex; flex-direction: column; gap: 1rem; }
 h1 { margin: 0; font-size: 1.35rem; }
 h2 { margin: 0; font-size: 1.05rem; }

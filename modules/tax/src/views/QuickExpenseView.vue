@@ -3,7 +3,9 @@ import { computed, nextTick, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { checkPickedFile, fmtPrice, localIsoDay, type SalesEvent } from '@zollify/shared';
 import { Icon } from '@zollify/ui';
-import { api, type CardPayment, type Expense, type PaidFrom } from '../api';
+import { KNOWN_CATEGORIES, api, type CardPayment, type Expense, type PaidFrom } from '../api';
+import { QueueFullError } from '../expense-queue';
+import { expenseQueue, sentHere, waiting } from '../outbox';
 import { syncWalletPayments, walletAccess } from '../wallet';
 import { sdk } from '../runtime';
 
@@ -14,6 +16,12 @@ import { sdk } from '../runtime';
  * so its profit is right. Reached from the Home card and the Android
  * launcher shortcut "Add expense". Anyone on the team may add one; the
  * expense keeps who did, and only admins change or delete it.
+ *
+ * Adding never waits for the server: the expense (and its receipt) is kept
+ * on the phone first and sent in the background (outbox.ts), so a booth with
+ * no signal adds it as fast as one with. Until the server has it the list
+ * marks it "Waiting to sync", says why when a send failed, and it can still
+ * be removed; the cash-up counts it either way.
  */
 
 const router = useRouter();
@@ -40,7 +48,8 @@ const currency = ref('EUR');
 
 /** The ones bought on the spot most often first; the rest under "More". */
 const QUICK = ['food', 'travel', 'furniture', 'marketing', 'shipping', 'other'];
-const categories = ref<{ id: string; label: string }[]>([]);
+/** Known without a connection; the server's list replaces it when it answers. */
+const categories = ref<{ id: string; label: string }[]>(KNOWN_CATEGORIES);
 const quick = computed(() => QUICK.map((id) => categories.value.find((c) => c.id === id)).filter((c): c is { id: string; label: string } => !!c));
 const category = ref('food');
 /** Card by default; cash when it came out of the till's box - cash up takes it off what the box should hold. */
@@ -52,7 +61,7 @@ const PAID: { id: PaidFrom; label: string }[] = [
 ];
 const amount = ref('');
 const what = ref('');
-const photo = ref<{ base64: string; name: string } | null>(null);
+const photo = ref<{ bytes: Uint8Array; name: string } | null>(null);
 const busy = ref(false);
 const error = ref<string | null>(null);
 const added = ref<Expense[]>([]);
@@ -76,8 +85,8 @@ onMounted(async () => {
   try {
     categories.value = (await api.categories()).categories;
     if (!categories.value.some((c) => c.id === category.value)) category.value = 'other';
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Could not load the categories.';
+  } catch {
+    // No connection: the categories this app knows serve, and the expense waits to be sent.
   }
   await refreshPayments();
 });
@@ -129,22 +138,23 @@ async function pickPhoto(e: Event): Promise<void> {
     error.value = problem;
     return;
   }
-  const buf = new Uint8Array(await file.arrayBuffer());
-  let bin = '';
-  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  photo.value = { base64: btoa(bin), name: file.name };
+  photo.value = { bytes: new Uint8Array(await file.arrayBuffer()), name: file.name };
 }
 
 async function save(): Promise<void> {
+  // Set before anything is awaited: a second tap while this one is stored adds nothing.
+  if (busy.value) return;
   const value = Number(String(amount.value).replace(',', '.'));
   if (!eventId.value) return void (error.value = 'Pick the event this was for.');
   if (!(value > 0)) return void (error.value = 'How much was it?');
   error.value = null;
   busy.value = true;
   try {
-    let saved = (await api.addExpense({ eventId: eventId.value, category: category.value, amount: value, currency: currency.value, date: today, vendor: what.value.trim(), note: '', paidFrom: paidFrom.value })).expense;
-    if (photo.value) saved = (await api.attachInvoice(saved.id, photo.value.base64, photo.value.name)).expense;
-    added.value = [saved, ...added.value];
+    // Stored on the phone, then sent in the background: no waiting on the connection here.
+    await expenseQueue().add(
+      { eventId: eventId.value, category: category.value, amount: value, currency: currency.value, date: today, vendor: what.value.trim(), note: '', paidFrom: paidFrom.value },
+      photo.value,
+    );
     sdk().ui.toast(`${fmtPrice(value, currency.value)} ${labelOf(category.value).toLowerCase()} added to ${event.value?.name ?? 'the event'}.`, { kind: 'success' });
     amount.value = '';
     what.value = '';
@@ -152,17 +162,49 @@ async function save(): Promise<void> {
     await nextTick();
     amountInput.value?.focus();
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Could not add the expense.';
+    error.value = err instanceof QueueFullError || err instanceof Error ? err.message : 'Could not add the expense.';
   } finally {
     busy.value = false;
   }
 }
 
+/** One line of the list: an expense sent, or one still on this phone. */
+interface Row {
+  id: string;
+  vendor: string;
+  category: string;
+  amount: number;
+  currency: string;
+  waiting: boolean;
+  problem: string | null;
+  mine: boolean;
+}
+const me = computed(() => sdk().account()?.userId ?? null);
+const rows = computed<Row[]>(() => {
+  const queued: Row[] = [...waiting.value].reverse().map((q) => ({ id: q.id, vendor: q.body.vendor, category: q.body.category, amount: q.body.amount, currency: q.body.currency, waiting: true, problem: q.problem, mine: q.createdBy === me.value }));
+  const ids = new Set(queued.map((r) => r.id));
+  const sent = [...sentHere.value, ...added.value].filter((e, i, all) => !ids.has(e.id) && all.findIndex((x) => x.id === e.id) === i);
+  return [...queued, ...sent.map((e) => ({ id: e.id, vendor: e.vendor, category: e.category, amount: e.amount, currency: e.currency, waiting: false, problem: null, mine: true }))];
+});
+const removing = ref<string | null>(null);
+/** Takes a waiting expense back before it is sent; one that got there first is in the ledger, for an admin. */
+async function removeWaiting(r: Row): Promise<void> {
+  if (!(await sdk().ui.confirm(`Remove ${r.vendor || labelOf(r.category)} (${fmtPrice(r.amount, r.currency)})? It has not been sent yet.`, 'Remove expense', { confirm: 'Remove', cancel: 'Keep' }))) return;
+  removing.value = r.id;
+  try {
+    const outcome = await expenseQueue().remove(r.id);
+    if (outcome === 'sent') sdk().ui.toast(isAdmin ? 'It reached the server just now - delete it in the event\'s profit.' : 'It reached the server just now - ask an admin to delete it.', { kind: 'warning' });
+  } finally {
+    removing.value = null;
+  }
+}
+
 const labelOf = (id: string) => categories.value.find((c) => c.id === id)?.label ?? id;
 const addedTotal = computed(() => {
-  const same = added.value.filter((e) => e.currency === currency.value);
-  return same.length === added.value.length ? same.reduce((s, e) => s + e.amount, 0) : null;
+  const same = rows.value.filter((e) => e.currency === currency.value);
+  return same.length === rows.value.length ? same.reduce((s, e) => s + e.amount, 0) : null;
 });
+const waitingCount = computed(() => rows.value.filter((r) => r.waiting).length);
 function done(): void {
   if (window.history.state?.back) router.back();
   else void router.push({ name: 'home' });
@@ -231,10 +273,20 @@ function done(): void {
       </ul>
     </article>
 
-    <article v-if="added.length" class="card">
+    <article v-if="rows.length" class="card">
       <h2>Just added<template v-if="addedTotal !== null"> · {{ fmtPrice(addedTotal, currency) }}</template></h2>
+      <p v-if="waitingCount" class="hint">{{ waitingCount === 1 ? 'One is' : `${waitingCount} are` }} kept on this phone and sent by itself once there is a connection. Cash up counts {{ waitingCount === 1 ? 'it' : 'them' }} already.</p>
       <ul class="added">
-        <li v-for="e in added" :key="e.id"><span>{{ e.vendor || labelOf(e.category) }}</span><span class="muted">{{ labelOf(e.category) }}</span><strong>{{ fmtPrice(e.amount, e.currency) }}</strong></li>
+        <li v-for="e in rows" :key="e.id" :class="{ waiting: e.waiting }">
+          <span class="what">
+            <span>{{ e.vendor || labelOf(e.category) }}</span>
+            <small v-if="e.waiting" class="mark"><Icon name="clock" :size="12" /> Waiting to sync</small>
+            <small v-if="e.waiting && e.problem" class="why">{{ e.problem }}</small>
+          </span>
+          <span class="muted">{{ labelOf(e.category) }}</span>
+          <strong>{{ fmtPrice(e.amount, e.currency) }}</strong>
+          <button v-if="e.waiting && (e.mine || isAdmin)" type="button" class="quiet remove" :disabled="removing === e.id" :aria-label="`Remove ${e.vendor || labelOf(e.category)}`" @click="removeWaiting(e)">Remove</button>
+        </li>
       </ul>
       <router-link v-if="isAdmin" :to="{ name: 'tax:ledger' }" class="ledger">Open the event's profit</router-link>
     </article>
@@ -266,7 +318,11 @@ header h1 { margin: 0; font-size: 1.3rem; }
 .save { min-height: 3rem; font-size: 1rem; font-weight: 700; }
 .error { margin: 0; color: var(--zfy-danger, #c6512f); font-size: .85rem; }
 .added { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; font-size: .875rem; }
-.added li { display: grid; grid-template-columns: 1fr auto auto; gap: .6rem; align-items: center; }
+.added li { display: grid; grid-template-columns: 1fr auto auto auto; gap: .6rem; align-items: center; }
+.added .what { display: flex; flex-direction: column; min-width: 0; }
+.added .mark { display: inline-flex; align-items: center; gap: .25rem; width: fit-content; padding: .05rem .45rem; border-radius: 999px; font-size: .72rem; font-weight: 600; background: color-mix(in srgb, var(--zfy-warning, #c08a2e) 16%, transparent); color: var(--zfy-warning-ink, #8a5a1e); }
+.added .why { font-size: .74rem; color: var(--zfy-muted, #5a6472); }
+.added .remove { min-height: 2.2rem; padding: 0 .6rem; font-size: .8rem; }
 .muted { color: var(--zfy-muted, #5a6472); font-size: .78rem; }
 .ledger { font-size: .85rem; }
 .hint { margin: 0; font-size: .8rem; color: var(--zfy-muted, #5a6472); }

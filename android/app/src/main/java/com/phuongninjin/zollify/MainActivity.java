@@ -27,6 +27,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureStorePlugin.class);
         // The folder automatic backups go to - see auto-backup/ in @zollify/platform.
         registerPlugin(BackupFolderPlugin.class);
+        // The phone's own screen lock, for the app lock of a shop on this phone only - see lib/app-lock.ts.
+        registerPlugin(DeviceLockPlugin.class);
         // Flavor-specific payment plugins (SumUp + Glass on "full", CarbonPayment on "carbon")
         PaymentSdks.INSTANCE.registerPlugins(this);
         super.onCreate(savedInstanceState);

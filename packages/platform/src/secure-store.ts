@@ -40,7 +40,7 @@ export interface NativeSecureStore {
 }
 
 /** Keys that hold a secret. Everything else in localStorage is not touched here. */
-const SECRET_KEYS: RegExp[] = [/^zollify\.refreshToken$/, /^zollify\.till\.(grants|offline|badges)\./];
+const SECRET_KEYS: RegExp[] = [/^zollify\.refreshToken$/, /^zollify\.till\.(grants|offline|badges)\./, /^zollify\.local\.lock$/];
 
 export function isSecretKey(key: string): boolean {
   return SECRET_KEYS.some((re) => re.test(key));

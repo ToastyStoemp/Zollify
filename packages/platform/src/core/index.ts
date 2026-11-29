@@ -43,6 +43,7 @@ export {
   markSynced,
   refreshPendingCount,
   pruneSynced,
+  pruneOutboxInBackground,
   pendingCount,
   type PendingOp,
 } from './outbox';

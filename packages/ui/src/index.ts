@@ -24,6 +24,7 @@ export { typeColor } from './type-color';
 export { errorText, useAsyncAction } from './async-action';
 export type { AsyncAction, AsyncActionOptions, AsyncResult } from './async-action';
 export { DialogHeading, DialogLayer, DialogPanel, DialogSummary } from './dialog';
+export { ZSheet } from './sheet';
 export { default as ZButton } from './ZButton.vue';
 export { ZTabPanel } from './tabs';
 export { default as ZTabs } from './ZTabs.vue';

@@ -419,6 +419,9 @@ export function openDb(dataDir: string): Database.Database {
   const db = new Database(join(dataDir, 'zollify.db'));
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
+  // Deleted rows are overwritten at once instead of lingering in the file's free pages (and in copies
+  // of it) until it is next compacted: an erased customer or account is gone from the file too.
+  db.pragma('secure_delete = ON');
 
   const applied = db.pragma('user_version', { simple: true }) as number;
   for (let v = applied; v < MIGRATIONS.length; v++) {

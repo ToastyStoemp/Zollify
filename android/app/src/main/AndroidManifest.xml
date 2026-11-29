@@ -10,8 +10,11 @@
         <package android:name="com.mypos.top" />
     </queries>
 
-    <!-- Backups: none, on any Android version - see res/xml/backup_rules.xml. -->
+    <!-- Backups: none, on any Android version - see res/xml/backup_rules.xml.
+         The myPOS slave SDK's own manifest sets allowBackup="true"; tools:replace
+         makes ours win in the merge instead of failing the build. -->
     <application
+        tools:replace="android:allowBackup,android:fullBackupContent,android:dataExtractionRules"
         android:name=".ZollifyApplication"
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"

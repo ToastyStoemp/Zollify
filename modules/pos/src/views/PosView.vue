@@ -1519,7 +1519,8 @@ function lockTill(): void {
 .lines ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
 .lines li { background: var(--zfy-bg, #f1f4f6); border-radius: 10px; padding: .55rem .7rem; display: flex; flex-direction: column; gap: .3rem; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .875rem; }
-.row .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Up to two lines: a module line reads "what · who" (a loyalty card and its member), and the seller needs the who. */
+.row .name { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
 .row.qty { justify-content: flex-start; gap: .5rem; }
 .row.qty button { min-height: 2.2rem; min-width: 2.2rem; padding: 0; font-weight: 700; }
 .row.qty span { min-width: 1.5rem; text-align: center; font-variant-numeric: tabular-nums; }

@@ -75,7 +75,9 @@ export {
   startLocalAccount,
   resumeLocalAccount,
 } from './session';
-export { isLocalMode, localMode, LocalModeError, isLocalModeError, isLocalId, LOCAL_ID_PREFIX, type LocalAccountRecord } from './local-mode';
+export { previewCustomerName, eraseCustomerName, salesCsvNaming, wipeLocalAccount } from './local-tools';
+export { ERASED_LABEL } from './core/local-erasures';
+export { isLocalMode, localMode, LocalModeError, isLocalModeError, isLocalId, LOCAL_ID_PREFIX, DEFAULT_PUBLIC_HOST, localUpdateChecks, setLocalUpdateChecks, type LocalAccountRecord } from './local-mode';
 export { secretsReady, secureStoreMode, getSecret, setSecret, flushSecrets, type SecureMode } from './secure-store';
 export { backupNotice, startAutoBackups, stopAutoBackups, requestAutoBackup, loadAutoBackup, forgetAutoBackup } from './auto-backup/start';
 export type { AutoBackupState, BackupReason, Reminder } from './auto-backup/schedule';

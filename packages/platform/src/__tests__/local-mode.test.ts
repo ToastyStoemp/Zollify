@@ -214,6 +214,71 @@ describe('app updates on this phone only', () => {
   });
 });
 
+describe("a customer's data on this phone only", () => {
+  const sale = (id: string, titles: string[]) => ({
+    id,
+    eventId: 'e1',
+    deviceId: 'd1',
+    timestamp: 1_700_000_000_000,
+    method: 'cash',
+    payments: [],
+    items: titles.map((title) => ({ productId: '', title, qty: 1, unitPrice: 10, lineTotal: 10 })),
+    discounts: [],
+    total: 10 * titles.length,
+    currency: 'EUR',
+  });
+
+  it('erases a name from the sales and their outbox copies, logs only the rule, and erases it again after a restore from before', async () => {
+    const { session } = await localShop();
+    const platform = await import('../index');
+    const { openCoreDb } = await import('../core/db');
+    const db = openCoreDb(session.getAccount()!.accountId);
+    const before = [sale('s1', ['Workshop for Anna Example', 'Print']), sale('s2', ['Print'])];
+    await db.transactions.bulkPut(before as never);
+    await db.ops.add({ opId: 'op-0000000000000001', deviceId: 'd1', ts: 1, type: 'tx.create', payload: before[0], synced: 2 } as never);
+
+    expect(await platform.previewCustomerName('anna example')).toEqual({ sales: 1, lines: 1 });
+    const access = await platform.salesCsvNaming('Anna Example');
+    expect(access.sales).toBe(1);
+    expect(access.csv).toContain('Anna Example');
+
+    expect(await platform.eraseCustomerName('Anna Example')).toEqual({ sales: 1, lines: 1 });
+    const erased = await db.transactions.get('s1');
+    expect(erased?.items.map((i) => i.title)).toEqual(['Workshop for (name erased)', 'Print']);
+    expect(erased?.total).toBe(20);
+    expect(JSON.stringify(await db.ops.toArray())).not.toContain('Anna');
+    const log = JSON.stringify((await db.settings.get('core.localErasures'))?.value);
+    expect(log).toContain('s1');
+    expect(log).not.toMatch(/anna/i);
+
+    // A backup from before the erasure: the sale comes back with the name, and loses it again.
+    await db.transactions.delete('s1');
+    const backup = { format: 'zollify-backup', version: 2, exportedAt: '2026-01-01T00:00:00Z', accountId: session.getAccount()!.accountId, accountName: 'x', products: [], events: [], inventory: [], eventStock: [], transactions: before };
+    await platform.restoreBackup(backup);
+    expect((await db.transactions.get('s1'))?.items[0]?.title).toBe('Workshop for (name erased)');
+    expect(JSON.stringify(await db.transactions.toArray())).not.toContain('Anna');
+    expect(JSON.stringify(await db.ops.toArray())).not.toContain('Anna');
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it('"Erase this phone" deletes the shop and what the device remembers of it, and the next start is signed out', async () => {
+    const { session } = await localShop();
+    const platform = await import('../index');
+    const { openCoreDb } = await import('../core/db');
+    const id = session.getAccount()!.accountId;
+    await openCoreDb(id).transactions.put(sale('s1', ['Print']) as never);
+    store.set(`zollify.local.modules.${id}`, '["pos"]');
+    store.set('zollify.local.lock.settings', '{"enabled":true}');
+    await platform.wipeLocalAccount();
+    expect(session.getAccount()).toBeNull();
+    expect([...store.keys()].filter((k) => k.startsWith('zollify.local'))).toEqual([]);
+    expect((await (await import('dexie')).default.getDatabaseNames()).filter((n) => n.includes(id.replace(/-/g, '-')))).toEqual([]);
+    const again = await restart();
+    expect(again.mode.isLocalMode()).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+  });
+});
+
 describe('the database alias for a moved shop', () => {
   it('opens the local databases under the server id only when the alias points at a local id', async () => {
     store.set('zollify.db-alias.srv-1', 'local-abc');

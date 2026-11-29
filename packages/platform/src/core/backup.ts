@@ -14,6 +14,7 @@ import { loadDiscounts, resetDiscountCache } from './discounts';
 import { queueOp } from './outbox';
 import { Zip, ZipDeflate, ZipPassThrough, strFromU8, strToU8, unzipSync } from 'fflate';
 import { base64ToBlob, importProductImage } from './images';
+import { reapplyLocalErasures } from './local-erasures';
 
 /**
  * Local backup and restore.
@@ -410,6 +411,9 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
     await importProductImage({ id: image.id, productId: image.productId, updatedAt: image.updatedAt, full, thumb });
     restoredImages++;
   }
+
+  // A name erased on this phone (local-erasures.ts) stays erased in sales a backup from before brought back.
+  await reapplyLocalErasures(db);
 
   // Rebuilt rather than patched - a restore touches everything, and reloading
   // from the database is both simpler and impossible to get subtly wrong.

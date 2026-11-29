@@ -153,7 +153,7 @@ const { afterSale, refreshLogo, showAfterSale, printFromAfterSale, dismissAfterS
 </script>
 
 <template>
-  <div class="pos">
+  <div class="pos" :class="{ 'has-cartbar': itemCount }">
     <section class="floor">
       <TillHeader
         v-model:search="search"
@@ -256,7 +256,7 @@ const { afterSale, refreshLogo, showAfterSale, printFromAfterSale, dismissAfterS
 <style scoped>
 /* Only the till's frame is styled here: the two columns, the floor, and the cart bar.
    Everything else is styled in the component that draws it. */
-.pos { display: grid; grid-template-columns: 1fr 20rem; gap: 0; min-height: calc(100dvh - 3rem); margin: -1.5rem; }
+.pos { display: grid; grid-template-columns: 1fr 20rem; gap: 0; min-height: calc(100vh - 3rem); min-height: calc(100dvh - 3rem); margin: -1.5rem; }
 .floor { display: flex; flex-direction: column; min-width: 0; }
 .cartbar { display: none; }
 
@@ -277,14 +277,15 @@ const { afterSale, refreshLogo, showAfterSale, printFromAfterSale, dismissAfterS
      with an empty cart (.cartbar is v-if="itemCount", so it isn't rendered
      at all then). Confirmed live: with an empty cart this left genuinely
      blank space below a short product list, reachable by scrolling past
-     all real content.
-     NOTE for whoever merges the :has() -> class change from the other
-     branch: the two :has(.cartbar) rules below are the only ones, and
-     .cartbar is still rendered by this file (not by a child component). */
-  .pos:not(:has(.cartbar)) { min-height: auto; }
+     all real content. */
+  /* has-cartbar is a class set in the template rather than :has(.cartbar): a
+     WebView older than Chrome 105 drops a whole rule that uses :has(). */
+  .pos:not(.has-cartbar) { min-height: auto; }
   .floor { display: flex; flex-direction: column; }
-  /* Same gating as .pos above and for the same reason - only .floor:has(.cartbar) needs the forced height. */
-  .floor:has(.cartbar) { min-height: calc(100dvh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); }
+  /* Same gating as .pos above and for the same reason - only the floor of a .pos with a cart bar needs the forced height. */
+  .has-cartbar > .floor { min-height: calc(100vh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); }
+  /* In @supports rather than as a second declaration: with var() in the value a WebView without dvh (before Chrome 108) would keep it over the vh line and then find it invalid, leaving no min-height at all. */
+  @supports (height: 100dvh) { .has-cartbar > .floor { min-height: calc(100dvh - 3.1rem - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--zfy-bottom-nav, 0px)); } }
   /* Sticks just above the shell's tab bar, whose height the shell publishes. */
   .cartbar { display: flex; justify-content: space-between; margin: auto 1rem .75rem; min-height: 3rem; font-size: 1rem; position: sticky; bottom: calc(var(--zfy-bottom-nav, 0px) + .5rem); z-index: 3; box-shadow: 0 8px 24px -10px var(--zfy-shadow, rgba(20,26,34,.4)); }
   .cartbar span { display: inline-flex; align-items: center; gap: .4rem; }

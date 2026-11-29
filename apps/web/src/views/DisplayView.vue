@@ -273,7 +273,9 @@ const amount = (n: number): string => n.toFixed(2);
 .tap { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; font-size: 1.2rem; padding: .8rem 1.4rem; }
 .with-video .exit { color: rgba(255, 255, 255, .55); }
 /* The cart over a playing video: on a panel of its own, readable from across the table. */
-.panel { position: relative; z-index: 2; width: 100%; max-width: 48rem; margin: auto; padding: 1.5rem 2rem; border-radius: 16px; color: var(--zfy-ink); background: color-mix(in srgb, var(--zfy-bg) 96%, transparent); backdrop-filter: blur(14px); box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+.panel { position: relative; z-index: 2; width: 100%; max-width: 48rem; margin: auto; padding: 1.5rem 2rem; border-radius: 16px; color: var(--zfy-ink); background: var(--zfy-bg); backdrop-filter: blur(14px); box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+/* The slightly see-through panel only where color-mix() exists (Chrome 111); in @supports because a var() value is never dropped as a plain fallback pair would need. */
+@supports (color: color-mix(in srgb, red 50%, blue)) { .panel { background: color-mix(in srgb, var(--zfy-bg) 96%, transparent); } }
 .cart.panel { flex: 0 1 auto; max-height: calc(100% - 2rem); }
 .panel .lines { margin-top: 1rem; }
 .exit:hover { color: var(--zfy-ink); background: var(--zfy-surface); }

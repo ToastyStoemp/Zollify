@@ -36,7 +36,13 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'es2022',
+    // The oldest WebView the app runs on, so esbuild rewrites any newer syntax
+    // (class static blocks, say) instead of shipping a parse error to it. The
+    // number is the import-map floor - see MIN_CHROME in public/webview-check.js,
+    // which tells a device below it why nothing loads; src/compat.ts fills in
+    // the newer calls. Costs about 2 kB of startup JS: below Chrome 91 esbuild
+    // spells out optional chaining, around a V8 bug in it.
+    target: 'chrome89',
     sourcemap: true,
     rollupOptions: {
       input: {

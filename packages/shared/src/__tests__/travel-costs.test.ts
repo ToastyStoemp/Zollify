@@ -33,6 +33,17 @@ describe('per diems', () => {
     expect(TravelRatesSchema.safeParse(fr).success).toBe(true);
     expect(defaultTravelRates('DE')).not.toBe(defaultTravelRates('DE'));
   });
+
+  it('hands out a copy all the way down, so editing one account\'s table leaves the defaults alone', () => {
+    const mine = defaultTravelRates('DE');
+    const untouched = defaultTravelRates('DE');
+    mine.domestic.full = 99;
+    mine.abroad.DK!.full = 1;
+    mine.auto.on = true;
+    delete mine.abroad.NL;
+    expect(defaultTravelRates('DE')).toEqual(untouched);
+    expect(TravelRatesSchema.parse(untouched)).toEqual(untouched);
+  });
 });
 
 describe('mileage', () => {

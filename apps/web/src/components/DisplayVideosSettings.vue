@@ -216,7 +216,9 @@ function size(bytes: number): string {
 .preview { position: relative; aspect-ratio: 16 / 9; max-width: 26rem; border-radius: 8px; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
 .preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .pdim { position: absolute; inset: 0; }
-.ppanel { position: relative; width: 70%; padding: .6rem .8rem; border-radius: 8px; display: flex; flex-direction: column; gap: .25rem; font-size: .72rem; color: var(--zfy-ink); background: color-mix(in srgb, var(--zfy-bg) 96%, transparent); box-shadow: 0 6px 20px rgba(0, 0, 0, .35); }
+.ppanel { position: relative; width: 70%; padding: .6rem .8rem; border-radius: 8px; display: flex; flex-direction: column; gap: .25rem; font-size: .72rem; color: var(--zfy-ink); background: var(--zfy-bg); box-shadow: 0 6px 20px rgba(0, 0, 0, .35); }
+/* The slightly see-through panel only where color-mix() exists (Chrome 111); in @supports because a var() value is never dropped as a plain fallback pair would need. */
+@supports (color: color-mix(in srgb, red 50%, blue)) { .ppanel { background: color-mix(in srgb, var(--zfy-bg) 96%, transparent); } }
 .pline, .ptotal { display: flex; justify-content: space-between; gap: .5rem; }
 .ptotal { border-top: 1px solid var(--zfy-line); padding-top: .3rem; margin-top: .1rem; color: var(--zfy-muted); }
 .ptotal strong { color: var(--zfy-accent); font-size: .95rem; }

@@ -124,11 +124,21 @@ export const TRAVEL_RATE_DEFAULTS: Record<string, TravelRates> = {
   },
 };
 
+/**
+ * A table the caller may edit without touching the defaults. The rates are
+ * numbers, strings and booleans all the way down, so JSON carries every bit of
+ * them - and unlike structuredClone (Chrome 98) it works on the oldest WebView
+ * the app runs on.
+ */
+function copyOfRates(rates: TravelRates): TravelRates {
+  return JSON.parse(JSON.stringify(rates)) as TravelRates;
+}
+
 /** The account's starting table for its home country; Germany's shape with no destinations elsewhere. */
 export function defaultTravelRates(homeCountry: string): TravelRates {
   const code = countryCodeOf(homeCountry) || homeCountry.toUpperCase();
   const base = TRAVEL_RATE_DEFAULTS[code];
-  if (base) return structuredClone(base);
+  if (base) return copyOfRates(base);
   return TravelRatesSchema.parse({ homeCountry: code.length === 2 ? code : 'DE' });
 }
 

@@ -5,8 +5,14 @@
  * Each fill is guarded: a browser that has the real thing keeps it.
  *
  *   Object.hasOwn          Chrome 93 - every Reka primitive, on render
- *   Array.prototype.at     Chrome 92 - arrow-key navigation (tabs, menus)
+ *   Array.prototype.at     Chrome 92 - arrow-key navigation (tabs, menus,
+ *                          the combobox list) and the calendar's month grid
  *   String.prototype.at    Chrome 92 - kept in step with the array one
+ *
+ * Checked and needing nothing: the calendar's date library uses Intl.Locale
+ * (74) and its getWeekInfo only when present, and DateTimeFormat's
+ * formatRange (76) behind a check; `:popover-open` is only ever matched
+ * inside try/catch.
  */
 function define(target: object, name: string, value: unknown): void {
   if (name in target) return;

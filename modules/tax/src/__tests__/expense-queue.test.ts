@@ -284,3 +284,23 @@ describe('what the phone keeps', () => {
     expect(server.recorded.size).toBe(1);
   });
 });
+
+describe('an expense restored from a backup', () => {
+  it('is held: shown as waiting, never sent by itself, and goes once released', async () => {
+    const store = memoryStore();
+    const server = fakeServer();
+    const { queue, timers } = makeQueue(store, server);
+    await store.put({ id: 'restored-0001-0000-0000', createdAt: 1, createdBy: 'u1', body: pretzels, receipt: null, attempts: 0, nextAt: 0, problem: 'Restored from a backup', held: true });
+    await queue.drain();
+    await queue.retryNow();
+    expect(server.calls).toBe(0);
+    expect(timers).toHaveLength(0);
+    expect((await queue.list())[0]).toMatchObject({ held: true });
+    // It still counts as cash waiting for the cash-up (the restore announces it).
+    await queue.announce();
+    expect(readWaitingCash('acc').map((e) => e.id)).toEqual(['restored-0001-0000-0000']);
+    await queue.release('restored-0001-0000-0000');
+    expect([...server.recorded.keys()]).toEqual(['restored-0001-0000-0000']);
+    expect(await queue.list()).toEqual([]);
+  });
+});

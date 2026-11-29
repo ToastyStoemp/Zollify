@@ -51,6 +51,8 @@ export default defineModule({
     // The customs hub's "export all documents" buttons ask each country module for its documents.
     sdk.events.on(CUSTOMS_BUNDLE_REQUEST, (req) => (req as CustomsBundleRequest).providers.push(germanBundleProvider));
 
+    // Its settings go into every backup (backup.ts, loaded only when one is made or restored).
+    sdk.backup?.({ label: 'declarant details', load: () => import('./backup').then((m) => m.default) });
     sdk.log.info('customs-de module ready');
   },
 

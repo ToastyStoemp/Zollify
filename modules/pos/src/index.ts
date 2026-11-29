@@ -68,6 +68,9 @@ export default defineModule({
       order: 100,
     });
 
+    // Its receipt and terminal set-up and the late-card warnings go into every backup (backup.ts, loaded only then).
+    sdk.backup?.({ label: 'receipt and card terminal settings, late card warnings', load: () => import('./backup').then((m) => m.default) });
+
     // A card charged without a sale stays on the till's screen across reloads until someone deals with it.
     void loadLateApprovals().catch(() => undefined);
 

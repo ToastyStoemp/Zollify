@@ -25,6 +25,8 @@ export default defineModule({
     sdk.nav.add({ routeName: 'index', group: 'stock', label: 'Print labels', icon: 'tag', order: 150 });
     // Labels asked for elsewhere - a staff badge from Settings.
     sdk.events.on('label:print', queueJob);
+    // Its settings go into every backup (backup.ts, loaded only when one is made or restored).
+    sdk.backup?.({ label: 'label size and print settings', load: () => import('./backup').then((m) => m.default) });
     sdk.log.info('label-printer module ready');
   },
 

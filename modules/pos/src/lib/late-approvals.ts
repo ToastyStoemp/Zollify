@@ -26,7 +26,7 @@ export interface LateApproval {
   txRef?: string;
 }
 
-const LATE_APPROVALS_KEY = 'payments.lateApprovals';
+export const LATE_APPROVALS_KEY = 'payments.lateApprovals';
 
 export const lateApprovals = ref<LateApproval[]>([]);
 

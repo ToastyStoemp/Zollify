@@ -26,6 +26,8 @@ export default defineModule({
     sdk.nav.add({ routeName: 'index', group: 'stock', label: 'Price sheet', icon: 'tag', order: 140 });
     sdk.nav.add({ routeName: 'cards', group: 'stock', label: 'Price cards', icon: 'tag', order: 141 });
     sdk.settings.panel({ id: 'plugin', label: 'Photoshop plugin', minRole: 'admin', component: () => import('./views/PluginSettings.vue') });
+    // Its settings go into every backup (backup.ts, loaded only when one is made or restored).
+    sdk.backup?.({ label: 'price card size and layout', load: () => import('./backup').then((m) => m.default) });
     sdk.log.info('price-cards module ready');
   },
 

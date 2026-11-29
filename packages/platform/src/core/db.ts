@@ -30,8 +30,13 @@ export interface ImageRec {
 /** An operation waiting to be pushed to the server. */
 export interface OutboxOp extends Op {
   seq?: number;
-  /** 0 = not yet pushed, 1 = acknowledged. */
-  synced: 0 | 1;
+  /**
+   * 0 = not yet pushed, 1 = acknowledged, 2 = made on this phone only
+   * (local-mode.ts): never pushed, never counted as waiting, pruned like
+   * an acknowledged op. The move to a sync account builds its upload from a
+   * snapshot of the data, not from these.
+   */
+  synced: 0 | 1 | 2;
   /** Who made the change, on a till several people share - pushed with their own token where possible. */
   userId?: string;
 }
@@ -68,8 +73,31 @@ export type CoreDb = Dexie & {
 
 const open = new Map<string, CoreDb>();
 
+/**
+ * The account whose databases this account's data lives in. Normally itself;
+ * a phone-only shop that moved to a sync account keeps its databases under
+ * its old `local-` id, and `zollify.db-alias.<server account id>` says so -
+ * the one switch the move writes, so nothing is copied. Only a local id is
+ * accepted as a target.
+ */
+const DB_ALIAS_PREFIX = 'zollify.db-alias.';
+const aliases = new Map<string, string>();
+export function dbAccountId(accountId: string): string {
+  const known = aliases.get(accountId);
+  if (known !== undefined) return known;
+  let target = accountId;
+  try {
+    const stored = localStorage.getItem(`${DB_ALIAS_PREFIX}${accountId}`);
+    if (stored && stored.startsWith('local-')) target = stored;
+  } catch {
+    /* no storage: no alias */
+  }
+  aliases.set(accountId, target);
+  return target;
+}
+
 export function coreDbName(accountId: string): string {
-  return `zollify_${accountId.replace(/[^A-Za-z0-9_-]/g, '_')}_core`;
+  return `zollify_${dbAccountId(accountId).replace(/[^A-Za-z0-9_-]/g, '_')}_core`;
 }
 
 export function openCoreDb(accountId: string): CoreDb {

@@ -1,4 +1,5 @@
 import { reactive } from 'vue';
+import { isLocalMode } from '../local-mode';
 import { AUTO_EVENT_DEFAULTS, cleanAutoEventSettings, localIsoDay, tillEventCheck, type AutoEventSettings } from '@zollify/shared';
 import { getAccount } from '../session';
 import { getSyncedSetting, setSyncedSetting } from './synced-settings';
@@ -58,6 +59,8 @@ const onVisible = (): void => {
 
 /** Starts the checks; calling again is harmless. */
 export function startAutoEvents(): void {
+  // The opening and closing half runs on the server (see above); on this phone only the whole feature stays off.
+  if (isLocalMode()) return;
   void runAutoEvents().catch((err) => console.error('[zollify] automatic events failed', err));
   if (timer) return;
   timer = setInterval(() => void runAutoEvents().catch(() => undefined), EVERY_MS);

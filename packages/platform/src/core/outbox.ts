@@ -5,6 +5,7 @@ import { openCoreDb, type CoreDb, type OutboxOp } from './db';
 import { getAccount } from '../session';
 import { deviceId } from './device';
 import { toPlain } from './plain';
+import { isLocalMode } from '../local-mode';
 
 /**
  * The sync outbox.
@@ -43,7 +44,9 @@ function outboxRow(op: PendingOp, device: string): OutboxOp {
     type: op.type,
     payload: toPlain(op.payload),
   };
-  return { ...wire, synced: 0, userId: getAccount()?.userId } as OutboxOp;
+  // On this phone only an op is still written, in the same transaction as its change, but
+  // marked local (2): it is never pushed or counted as waiting, and is pruned after a week.
+  return { ...wire, synced: isLocalMode() ? 2 : 0, userId: getAccount()?.userId } as OutboxOp;
 }
 
 /** Queues an op from inside a `transactWithOutbox` write. */
@@ -115,14 +118,16 @@ export async function refreshPendingCount(): Promise<void> {
 /**
  * Drops acknowledged ops older than the cutoff. Deliberately conservative: the
  * outbox is the only local record that a change was made, so anything still
- * unacknowledged is never touched.
+ * unacknowledged is never touched. Ops made on this phone only (2) go the
+ * same way: the data itself is the record there, and keeping every whole
+ * sale and photo twice would only fill the phone.
  */
 export async function pruneSynced(olderThanMs = 7 * 24 * 3600 * 1000): Promise<number> {
   const db = openCoreDb(requireAccountId());
   const cutoff = Date.now() - olderThanMs;
   const doomed = await db.ops
     .where('synced')
-    .equals(1)
+    .anyOf(1, 2)
     .filter((op) => op.ts > 0 && op.ts < cutoff)
     .primaryKeys();
   if (doomed.length) await db.ops.bulkDelete(doomed as number[]);

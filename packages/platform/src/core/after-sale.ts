@@ -2,6 +2,7 @@ import { reactive } from 'vue';
 import { receiptLink } from '@zollify/shared';
 import { openCoreDb } from './db';
 import { getAccount, getApiBase } from '../session';
+import { isLocalMode } from '../local-mode';
 
 /**
  * What this screen shows once a sale is paid: a thank-you, a QR code to the
@@ -35,6 +36,8 @@ export async function loadAfterSalePrefs(): Promise<AfterSalePrefs> {
     ...(typeof stored.thankYou === 'boolean' ? { thankYou: stored.thankYou } : {}),
     ...(typeof stored.receiptQr === 'boolean' ? { receiptQr: stored.receiptQr } : {}),
   });
+  // An online receipt lives on a server: on this phone only there is none to point to.
+  if (isLocalMode()) afterSalePrefs.receiptQr = false;
   return { ...afterSalePrefs };
 }
 
@@ -49,11 +52,14 @@ export async function setAfterSalePrefs(patch: Partial<AfterSalePrefs>): Promise
  * shell the configured server - since that server is what answers it.
  */
 export function receiptUrlFor(token: string): string {
+  // No server, no online receipt: '' means none, and no QR code is made (POS checks for it).
+  if (isLocalMode()) return '';
   return receiptLink(serverRoot(), token);
 }
 
 /** A public page of that same server, from its path (`/p/...`). */
 export function publicUrlFor(path: string): string {
+  if (isLocalMode()) return '';
   return `${serverRoot()}${path.startsWith('/') ? path : `/${path}`}`;
 }
 

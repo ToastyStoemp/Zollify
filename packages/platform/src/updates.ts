@@ -1,5 +1,6 @@
 import { reactive } from 'vue';
 import { getServerUrl, isNative } from './native';
+import { updateServer } from './local-mode';
 
 /**
  * Self-update of the Android app, through the Updater plugin.
@@ -83,7 +84,7 @@ export async function currentAppVersion(): Promise<{ versionCode: number; versio
 /** Compares this install against what the server publishes; null when self-update is not possible here. */
 export async function checkForUpdate(): Promise<UpdateCheck | null> {
   const plugin = updater();
-  const server = getServerUrl();
+  const server = updateServer(getServerUrl);
   if (!plugin || !server) return null;
   const current = await plugin.getCurrentVersion();
   const flavor = current.flavor as Flavor;
@@ -132,7 +133,7 @@ export async function downloadUpdate(check: UpdateCheck): Promise<void> {
       updateDownload.totalBytes = e.totalBytes;
     });
   }
-  const refused = updateRefusal(check, getServerUrl());
+  const refused = updateRefusal(check, updateServer(getServerUrl));
   if (refused) {
     Object.assign(updateDownload, { active: false, ready: false, error: refused, versionName: check.versionName });
     return;

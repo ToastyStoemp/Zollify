@@ -1,5 +1,6 @@
 import Dexie from 'dexie';
 import type { StoreSchema } from '@zollify/sdk';
+import { dbAccountId } from './core/db';
 
 /**
  * Per-module local storage.
@@ -17,7 +18,8 @@ const DB_PREFIX = 'zollify';
 
 /** `zollify_<accountId>_<moduleId>` - per account, so two logins on one device never mix. */
 export function moduleDbName(accountId: string, moduleId: string): string {
-  return `${DB_PREFIX}_${sanitise(accountId)}_${sanitise(moduleId)}`;
+  // Through the same alias as core's database (core/db.ts dbAccountId): a moved phone-only shop keeps its module data.
+  return `${DB_PREFIX}_${sanitise(dbAccountId(accountId))}_${sanitise(moduleId)}`;
 }
 
 function sanitise(part: string): string {

@@ -33,6 +33,12 @@ export interface AccountSnapshot {
   profile: AccountProfile;
   /** Leads the store (its lead admin, or the server owner in their own account): may wipe or delete it. Absent from older servers. */
   lead?: boolean;
+  /**
+   * The account lives on this device only, with no sync server ("Use on this
+   * phone only"). Anything that needs a server (sdk.http, realtime, online
+   * receipts) fails or is hidden; say "Needs a sync account". Absent otherwise.
+   */
+  localOnly?: boolean;
 }
 
 // ── Shell contributions ─────────────────────────────────────────────────────

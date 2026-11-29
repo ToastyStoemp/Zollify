@@ -1,4 +1,5 @@
 import { authFetch, withTimeout, type ServerRequest } from '../session';
+import { isLocalMode } from '../local-mode';
 
 /**
  * Free, keyless exchange-rate lookup - ported from ZollTool. Only ever
@@ -9,6 +10,8 @@ export async function fetchExchangeRate(base: string, target: string, signal?: A
   const from = base.trim().toUpperCase();
   const to = target.trim().toUpperCase();
   if (!from || !to) return null;
+  // On this phone only the app contacts nobody: the event's own rate, or the last one kept, is used.
+  if (isLocalMode()) return null;
   try {
     // A stalled connection never fails by itself: without a limit this waited for as long as the browser let it.
     return await withTimeout(RATE_LOOKUP_TIMEOUT_MS, signal, async (limit) => {

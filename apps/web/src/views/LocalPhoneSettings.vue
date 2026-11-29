@@ -133,7 +133,13 @@ async function eraseCustomer(): Promise<void> {
     { confirm: 'Erase the name', cancel: 'Cancel' },
   );
   if (!ok) return;
-  const done = await eraseCustomerName(name);
+  let done: { sales: number; lines: number };
+  try {
+    done = await eraseCustomerName(name);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'The name could not be erased.';
+    return;
+  }
   customer.value = '';
   preview.value = null;
   status.value = `Erased from ${done.lines} line${done.lines === 1 ? '' : 's'} in ${done.sales} sale${done.sales === 1 ? '' : 's'}. Backup files made before today still hold the name: delete or replace them if you have to.`;

@@ -35,7 +35,8 @@ const modules = Object.values(SERVER_ONLY_MODULES).sort((a, b) => a.localeCompar
 
     <h3>Moving to a sync account</h3>
     <p class="hint">
-      Moving this shop, with its sales, to a sync account (zollify.app or your own server) comes in a later update. Until then nothing leaves this phone -
+      This shop, with its sales, can move into a new, empty sync account on zollify.app or your own server:
+      <RouterLink :to="{ name: 'settings', query: { panel: 'core.move' } }">Settings, Move to a sync account</RouterLink>. Until you do, nothing leaves this phone -
       keep the automatic backups on (Settings → Backup &amp; restore), so a lost or broken phone does not take the shop with it.
     </p>
   </section>

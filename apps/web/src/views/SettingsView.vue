@@ -96,7 +96,7 @@ const corePanels: Omit<Panel, 'group'>[] = [
  */
 const GROUPS = ['Business', 'Selling', 'Books & paperwork', 'Connections', 'Data & devices', 'Advanced', 'More'];
 const GROUP_OF: [RegExp, string][] = [
-  [/^core\.(profile|team|security|phone|sync-account)$/, 'Business'],
+  [/^core\.(profile|team|security|phone|sync-account|move)$/, 'Business'],
   // The Photoshop plugin is a Price cards extra for designers, not a selling setting.
   [/^price-cards\.plugin$/, 'Advanced'],
   [/^core\.vat$|^pos\.|^public-events\.|^label-printer\.|^price-cards\./, 'Selling'],
@@ -148,7 +148,11 @@ function localPanels(): Omit<Panel, 'group'>[] {
     if (p.id in SERVER_ONLY_PANELS) return [{ ...p, component: NEEDS_SYNC, needsSync: true }];
     return [p];
   });
-  return [...list, { id: 'core.sync-account', label: 'Sync account', component: NEEDS_SYNC }];
+  return [
+    ...list,
+    { id: 'core.sync-account', label: 'Sync account', component: NEEDS_SYNC },
+    { id: 'core.move', label: 'Move to a sync account', component: () => import('./MoveToServer.vue'), minRole: 'owner' },
+  ];
 }
 
 const route = useRoute();

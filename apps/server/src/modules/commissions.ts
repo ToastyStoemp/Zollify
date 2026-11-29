@@ -33,7 +33,7 @@ import {
   type PublicCommission,
   type Transaction,
 } from '@zollify/shared';
-import { isEnabled, redactSaleLines, reduceTransactions, type ModuleContext, type PublicModuleContext, type RedactionTarget, type ServerModule } from '@zollify/server-core';
+import { isEnabled, redactSaleLines, reduceTransactions, runLinkCleanup, type LinkCleanup, type ModuleContext, type PublicModuleContext, type RedactionTarget, type ServerModule } from '@zollify/server-core';
 import { renderCommission, renderNotFound } from './commissions-page';
 import { deleteCustomerSide, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
 
@@ -278,6 +278,27 @@ export function migrateCustomers(db: Database.Database, now = Date.now()): numbe
   })();
   return made;
 }
+
+/**
+ * The one-off clean-up of tracking links in sales already recorded.
+ *
+ * Tills used to put a commission's tracking page on its payment line, and
+ * that page's address is the token that opens it. Sales made since refer to
+ * the commission by id; this takes the link off the older ones, for every
+ * account, customer erased or not. Only the link: the line's label is left
+ * as it was written. A label is the kind of payment and the commission's
+ * title, which the shop typed and the commission itself still shows - it is
+ * not the secret, and where it happens to name the customer it goes when the
+ * customer is erased (eraseCustomer), which knows the name to look for. This
+ * job knows no names and does not guess.
+ */
+export const TRACKING_LINK_CLEANUP: LinkCleanup = {
+  name: 'commission-tracking-links-v1',
+  moduleId: MODULE_ID,
+  kind: COMMISSION_REF_KIND,
+  pidPrefix: `module:${commissionLineKey('')}`,
+  what: 'commission tracking link',
+};
 
 /** How commissionLineName starts: a payment line already written without a link or a name is left as it is. */
 const PAYMENT_NEUTRAL_PREFIX = 'Commission ';
@@ -608,7 +629,13 @@ export const commissionsServerModule: ServerModule = {
     app.addHook('onReady', async () => sweep());
     const timer = setInterval(sweep, SWEEP_MS);
     timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    // In steps, in the background: a large log must not hold the server's start. Carries on after a restart.
+    let closing = false;
+    app.addHook('onReady', async () => void runLinkCleanup(db, TRACKING_LINK_CLEANUP, { stop: () => closing }).catch(() => undefined));
+    app.addHook('onClose', async () => {
+      closing = true;
+      clearInterval(timer);
+    });
 
     app.get<{ Querystring: { test?: string } }>('/commissions', async (req) => {
       const who = ctx.identity(req);

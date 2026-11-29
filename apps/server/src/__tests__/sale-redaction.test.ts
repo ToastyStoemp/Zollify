@@ -52,6 +52,13 @@ const push = async (ops: unknown[], deviceId = 'till-1', t = owner) => {
 const pull = async (since: number, device?: string): Promise<{ ops: ServerOp[]; latestSeq: number }> =>
   (await app.inject({ method: 'GET', url: `/api/sync/pull?since=${since}${device ? `&device=${device}` : ''}`, headers: auth(owner) })).json();
 
+/** An op written straight into the log, the way a server from before this change had stored it. */
+function storedLongAgo(o: { opId: string; deviceId: string; ts: number; type: string; payload: unknown }): void {
+  const db = app.zollify.db;
+  const seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM ops WHERE accountId = ?').get(accountId) as { m: number }).m + 1;
+  db.prepare('INSERT INTO ops (accountId, seq, opId, deviceId, ts, type, payload, receivedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(accountId, seq, o.opId, o.deviceId, o.ts, o.type, JSON.stringify(o.payload), 1);
+}
+
 interface OpRow { seq: number; opId: string; deviceId: string; ts: number; type: string; payload: string; receivedAt: number }
 const opRows = (): OpRow[] => app.zollify.db.prepare('SELECT seq, opId, deviceId, ts, type, payload, receivedAt FROM ops WHERE accountId = ? ORDER BY seq').all(accountId) as OpRow[];
 const saleRow = (txId: string): OpRow => opRows().find((r) => r.type === 'tx.create' && (JSON.parse(r.payload) as Transaction).id === txId)!;
@@ -236,7 +243,7 @@ describe('erasing a loyalty member', () => {
   });
 
   it('puts the redaction on record: who, when, which sales - not what was taken out', () => {
-    const log = redactionLog(app.zollify.db, accountId);
+    const log = redactionLog(app.zollify.db, accountId).filter((r) => r.what === 'loyalty member');
     expect(log).toHaveLength(1);
     expect(log[0]).toMatchObject({ what: 'loyalty member', sales: ['t1'] });
     expect(log[0]!.by).toBeTruthy();
@@ -250,7 +257,7 @@ describe('erasing a loyalty member', () => {
     const again = redactSaleLines(app.zollify.db, { accountId, what: 'loyalty member', by: null, targets: [{ moduleId: 'loyalty', kind: 'member', refId: ANNELIES.id, label: 'Loyalty card', keepPrefix: 'Loyalty card - ' }] });
     expect(again).toEqual({ sales: [], lines: 0 });
     expect(opRows()).toEqual(was);
-    expect(redactionLog(app.zollify.db, accountId)).toHaveLength(1);
+    expect(redactionLog(app.zollify.db, accountId).filter((r) => r.what === 'loyalty member')).toHaveLength(1);
   });
 
   it('does not let a till that was offline bring her back', async () => {
@@ -311,11 +318,10 @@ describe('erasing a commission customer', () => {
     // From before lines had a ref: only the product id says which commission.
     const olderLine = { pid: `module:commission:${commission.id}`, vid: null, title: 'Balance · Dog portrait for Mirela Castellanos', qty: 1, unitPrice: 40, lineTotal: 40, link: { label: 'Follow your commission', path: commission.publicPath } };
     const newLine = { pid: `module:commission:${fresh.id}`, vid: null, title: 'Commission deposit - Cat portrait', qty: 1, unitPrice: 10, lineTotal: 10, ref: { moduleId: 'commissions', kind: 'commission', id: fresh.id } };
-    await push([
-      op('c1', 'tx.create', sale('c1', [oldLine], { receiptToken: COMMISSION_RECEIPT })),
-      op('c2', 'tx.create', sale('c2', [olderLine])),
-      op('c3', 'tx.create', sale('c3', [newLine], { receiptToken: NEW_COMMISSION_RECEIPT })),
-    ]);
+    // The two old sales are put in the log as an earlier server stored them: one pushed today would lose its link on arrival.
+    storedLongAgo(op('c1', 'tx.create', sale('c1', [oldLine], { receiptToken: COMMISSION_RECEIPT })));
+    storedLongAgo(op('c2', 'tx.create', sale('c2', [olderLine])));
+    await push([op('c3', 'tx.create', sale('c3', [newLine], { receiptToken: NEW_COMMISSION_RECEIPT }))]);
     expect(wholeLog()).toContain(commission.token);
     expect((await receipt(COMMISSION_RECEIPT)).follow).toEqual([{ label: 'Follow your commission', path: commission.publicPath }]);
   });

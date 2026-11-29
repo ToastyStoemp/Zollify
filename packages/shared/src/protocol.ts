@@ -36,13 +36,18 @@ export const OpTypeSchema = z.enum([
 /** Op types only the server writes. A push carrying one has it refused, whoever sends it. */
 export const SERVER_ONLY_OP_TYPES: readonly string[] = ['tx.redact'];
 
-/** What `tx.redact` carries: the lines of one sale, by position, and what each now reads. Their links go too. */
+/**
+ * What `tx.redact` carries: the lines of one sale, by position. A named line
+ * always loses its `link`; it gets a new label only when `title` is given.
+ * A line whose label was not changed is sent without one, so the op never
+ * repeats a label that a later redaction may have to take out.
+ */
 export interface TxRedactPayload {
   id: string;
   eventId?: string;
   redactionId: string;
   at: number;
-  lines: { index: number; title: string }[];
+  lines: { index: number; title?: string }[];
 }
 
 export const OpSchema = z.object({

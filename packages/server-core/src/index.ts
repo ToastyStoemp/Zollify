@@ -44,7 +44,19 @@ export {
 } from './modules/mount';
 export { registerModuleRoutes } from './routes/modules';
 export { appendOps, type ServerOpInput } from './routes/sync';
-export { redactSaleLines, redactionLog, REDACT_OP_TYPE, type RedactionInput, type RedactionResult, type RedactionTarget } from './redaction';
+export {
+  redactSaleLines,
+  redactionLog,
+  runLinkCleanup,
+  linkCleanupStep,
+  ANY_RECORD,
+  LINK_CLEANUP_SPAN,
+  REDACT_OP_TYPE,
+  type LinkCleanup,
+  type RedactionInput,
+  type RedactionResult,
+  type RedactionTarget,
+} from './redaction';
 export { createMailer, isPlainEmail, type Mailer, type MailMessage } from './mailer';
 export { createNotifier, type Notify, type NotificationInput } from './notifications';
 export { createProblems, sanitizeText, reasonOf, decideReport, type Problems, type Problem, type ProblemInput, type ModuleProblems, type Severity } from './problems';

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { Transaction, TxDiscount, TxItem } from '@zollify/shared';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL, chargedLineTotals, fmtPrice, localIsoDay, needsRateLookup, round2, seesSalesTotals, toBaseFactor } from '@zollify/shared';
-import { Icon, ModalShell, TypeaheadPicker, typeColor, type PickerOption } from '@zollify/ui';
+import { Icon, ModalShell, TypeaheadPicker, ZSegmented, typeColor, type PickerOption } from '@zollify/ui';
 import {
   activeEventId,
   allProducts,
@@ -424,10 +424,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
         <option v-for="e in visibleEvents" :key="e.id" :value="e.id">{{ e.name }}{{ e.id === activeEventId ? ' (active)' : '' }}</option>
         <option v-if="testEvent" :value="testEvent.id">{{ testEvent.name }} (test)</option>
       </select>
-      <div v-if="showCurrencyToggle" class="seg" role="group" aria-label="Revenue currency">
-        <button type="button" :class="{ on: revenueMode === 'local' }" @click="revenueMode = 'local'">{{ currency }}</button>
-        <button type="button" :class="{ on: revenueMode === 'base' }" @click="revenueMode = 'base'">{{ baseCurrency }}</button>
-      </div>
+      <ZSegmented v-if="showCurrencyToggle" v-model="revenueMode" :options="[{ value: 'local', label: currency }, { value: 'base', label: baseCurrency }]" label="Revenue currency" />
       <span class="spacer"></span>
       <div v-if="showTotals" class="tools">
         <button type="button" :disabled="!scoped.length" @click="exportCsv"><Icon name="download" :size="14" /> Export CSV</button>
@@ -474,9 +471,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
       <article class="card">
         <div class="cardhead">
           <h2>Best sellers</h2>
-          <div class="seg">
-            <button v-for="m in bestModes" :key="m.id" type="button" :class="{ on: bestMode === m.id }" @click="bestMode = m.id">{{ m.label }}</button>
-          </div>
+          <ZSegmented v-model="bestMode" :options="bestModes.map((m) => ({ value: m.id, label: m.label }))" label="Best sellers by" />
         </div>
         <p v-if="!bestSellers.length" class="hint">No sales yet.</p>
         <ol v-else class="best">
@@ -553,9 +548,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
 
     <div class="filters">
       <input v-model="txSearch" type="search" placeholder="Find an item or discount…" aria-label="Find a sale" class="txsearch" />
-      <div class="seg">
-        <button v-for="m in methodOptions" :key="m" type="button" :class="{ on: methodFilter === m }" @click="methodFilter = m">{{ methodName(m) }}</button>
-      </div>
+      <ZSegmented v-model="methodFilter" :options="methodOptions.map((m) => ({ value: m, label: methodName(m) }))" label="Payment method" />
       <select v-if="sellerOptions.length > 1" v-model="sellerFilter" aria-label="Sold by">
         <option value="">Everyone</option>
         <option v-for="s in sellerOptions" :key="s.id" :value="s.id">{{ s.email }}</option>

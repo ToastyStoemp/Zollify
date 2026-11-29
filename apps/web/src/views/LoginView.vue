@@ -23,7 +23,7 @@ import {
   startTillLock,
   startRealtime,
 } from '@zollify/platform';
-import { QrCode, errorText } from '@zollify/ui';
+import { QrCode, ZSegmented, errorText, type ChoiceOption } from '@zollify/ui';
 import { loadEnabledModules } from '../boot';
 import GoogleMark from '../components/GoogleMark.vue';
 
@@ -36,6 +36,15 @@ const router = useRouter();
 const route = useRoute();
 
 const mode = ref<'login' | 'register'>('login');
+const MODES: ChoiceOption<'login' | 'register'>[] = [
+  { value: 'login', label: 'Sign in' },
+  { value: 'register', label: 'Create account' },
+];
+/** The other half of the form starts clean: the last error was about the half just left. */
+function switchMode(next: 'login' | 'register'): void {
+  mode.value = next;
+  error.value = null;
+}
 /** Android app only: which Zollify server this device talks to. */
 const native = isNative();
 /** Pre-filled with the hosted server; still editable for anyone self-hosting. */
@@ -530,10 +539,8 @@ async function register(): Promise<void> {
     <form v-else class="panel" @submit.prevent="mode === 'login' ? login() : register()">
       <h1><img src="/favicon.svg" alt="" class="mark" />Zollify<span>.</span></h1>
       <p v-if="firstRun" class="hint setup">First run - the account you create now owns this server.</p>
-      <div v-if="!firstRun" class="seg" role="tablist">
-        <button type="button" role="tab" :aria-selected="mode === 'login'" :class="{ on: mode === 'login' }" @click="mode = 'login'; error = null">Sign in</button>
-        <button type="button" role="tab" :aria-selected="mode === 'register'" :class="{ on: mode === 'register' }" @click="mode = 'register'; error = null">Create account</button>
-      </div>
+      <!-- One form whose fields are shared; the choice only changes what it does, so it is a choice, not tabs. -->
+      <ZSegmented v-if="!firstRun" :model-value="mode" :options="MODES" label="Sign in or create an account" @update:model-value="switchMode" />
 
       <label v-if="native"><span>Server</span><input v-model="server" type="url" inputmode="url" autocomplete="url" placeholder="https://zollify.example.com" required @change="pointAtServer() && (checkFirstRun(), loadProviders())" /></label>
       <label><span>Email</span><input v-model="email" type="email" autocomplete="username" autofocus required /></label>
@@ -580,7 +587,7 @@ label.inline { flex-direction: row; align-items: center; gap: .4rem; }
 .google { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; border: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); color: inherit; border-radius: 8px; font-weight: 500; }
 .google:hover { background: var(--zfy-surface-2, #e9edf1); }
 .seg { display: flex; }
-.seg button { flex: 1; }
+.seg :deep(button) { flex: 1; }
 .qr-panel { align-items: stretch; text-align: center; }
 .qr-panel h1 { justify-content: center; }
 .lede { margin: 0; font-size: .875rem; text-align: left; }

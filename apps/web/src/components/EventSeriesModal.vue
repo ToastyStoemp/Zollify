@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import type { SalesEvent } from '@zollify/shared';
 import { editionLabelOf, fmtDayRange, isStore, suggestEditionLabels } from '@zollify/shared';
-import { DateRangePicker, Icon, ModalShell } from '@zollify/ui';
+import { DateRangePicker, Icon, ModalShell, ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
 import {
   activeEventId,
   claimsForEvent,
@@ -129,6 +129,10 @@ const create = () =>
 const linkTarget = ref('');
 const linkLabel = ref('');
 const linkable = computed(() => visibleEvents.value.filter((e) => e.id !== props.eventId && !e.seriesId && !isStore(e)));
+const modes = computed<ChoiceOption<Mode>[]>(() => [
+  { value: 'copy', label: 'New edition' },
+  { value: 'link', label: 'Link an existing event', disabled: !linkable.value.length },
+]);
 const linkPick = computed(() => linkable.value.find((e) => e.id === linkTarget.value));
 const link = () =>
   guard(async () => {
@@ -194,13 +198,11 @@ async function guard(work: () => Promise<void>): Promise<void> {
         </p>
       </section>
 
-      <section v-if="canEdit" class="add">
-        <div class="tabs" role="tablist">
-          <button type="button" role="tab" :aria-selected="mode === 'copy'" :class="{ on: mode === 'copy' }" @click="mode = 'copy'">New edition</button>
-          <button type="button" role="tab" :aria-selected="mode === 'link'" :class="{ on: mode === 'link' }" :disabled="!linkable.length" @click="mode = 'link'">Link an existing event</button>
-        </div>
+      <ZTabs v-if="canEdit" v-model="mode">
+      <section class="add">
+        <ZTabList look="underline" :tabs="modes" label="Add an edition" />
 
-        <template v-if="mode === 'copy'">
+        <ZTabPanel value="copy" class="tabpanel">
           <p class="hint">
             A new event for the next time {{ event.name }} runs. Venue, currency, prices, VAT and notes are copied from the edition you pick; dates and stock start fresh. Files and customs papers stay with the old one.
           </p>
@@ -231,9 +233,9 @@ async function guard(work: () => Promise<void>): Promise<void> {
           </fieldset>
           <p v-if="next.stock === 'same' && sourceRunning" class="warn">{{ source ? labelOf(source) : 'That edition' }} is still running, so the same items would be held for both until it is over.</p>
           <div class="row"><button type="button" class="primary" :disabled="busy || !canCreate" @click="create">Create {{ event.name }} {{ next.label.trim() }}</button></div>
-        </template>
+        </ZTabPanel>
 
-        <template v-else>
+        <ZTabPanel value="link" class="tabpanel">
           <p class="hint">Already made the event for another year? Pick it and it joins {{ event.name }}'s editions. Nothing about it changes except the edition name.</p>
           <label>
             <span>Event</span>
@@ -248,8 +250,9 @@ async function guard(work: () => Promise<void>): Promise<void> {
             <small v-if="!linkLabel.trim() && editionLabelOf(linkPick)">Left blank, it is called {{ editionLabelOf(linkPick) }} after its dates.</small>
           </label>
           <div class="row"><button type="button" class="primary" :disabled="busy || !linkPick" @click="link">Add {{ linkPick ? linkPick.name : 'it' }} as an edition</button></div>
-        </template>
+        </ZTabPanel>
       </section>
+      </ZTabs>
     </div>
     <p v-else class="hint">That event is no longer available.</p>
   </ModalShell>
@@ -258,6 +261,8 @@ async function guard(work: () => Promise<void>): Promise<void> {
 <style scoped>
 .series { display: flex; flex-direction: column; gap: 1rem; }
 section { display: flex; flex-direction: column; gap: .6rem; }
+/* A panel stands where its contents stood, so it carries the section's column and gap on. */
+.tabpanel { display: flex; flex-direction: column; gap: .6rem; }
 .hint { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .82rem; }
 .hint strong { color: var(--zfy-ink); }
 .warn { color: var(--zfy-warning-ink, #8a5a1e); font-size: .82rem; margin: 0; }
@@ -280,9 +285,6 @@ label em { font-style: normal; font-size: .72rem; padding: .05rem .4rem; border-
 .acts .hint { flex-basis: 100%; }
 .rename { display: flex; flex-wrap: wrap; gap: .4rem; width: 100%; }
 .rename input { flex: 1; min-width: 8rem; }
-.tabs { display: flex; gap: .3rem; border-bottom: 1px solid var(--zfy-line); }
-.tabs button { min-height: 0; padding: .45rem .7rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--zfy-muted); font-size: .875rem; margin-bottom: -1px; }
-.tabs button.on { color: var(--zfy-ink); border-bottom-color: var(--zfy-accent, #0e7c66); font-weight: 600; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 .chip { min-height: 2rem; padding: .1rem .7rem; border-radius: 999px; font-size: .8rem; }

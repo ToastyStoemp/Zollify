@@ -7,7 +7,7 @@ import BoothLayoutModal from './BoothLayoutModal.vue';
 import EventNotesModal from './EventNotesModal.vue';
 import EventSeriesModal from '../components/EventSeriesModal.vue';
 import StoreSetupWizard from '../components/StoreSetupWizard.vue';
-import { CountryPicker, CurrencyPicker, DateRangePicker, Icon, ModalShell, ZButton, errorText } from '@zollify/ui';
+import { CountryPicker, CurrencyPicker, DateRangePicker, Icon, ModalShell, ZButton, ZMenu, errorText, type MenuItem } from '@zollify/ui';
 import {
   autoEventSettings,
   loadAutoEventSettings,
@@ -202,11 +202,36 @@ const posOn = (): boolean => hasRoute('pos:index');
 
 // ── The "more" menu ─────────────────────────────────────────────────────────
 // A tile keeps its main action and History; the rest lives in a menu.
-const menuFor = ref<string | null>(null);
-const closeMenu = (): void => {
-  menuFor.value = null;
-};
-onMounted(() => window.addEventListener('click', closeMenu));
+interface TileAction extends MenuItem {
+  /** Whether this tile offers it at all. */
+  show: boolean;
+  run: () => void;
+}
+/** Everything the menu can hold for a tile, in the order shown. */
+function tileActions(e: SalesEvent): TileAction[] {
+  const edit = canEdit.value;
+  const notes = notesBadge(e);
+  return [
+    { id: 'notes', icon: 'paperclip', label: notes ? `Notes & files · ${notes}` : 'Notes & files', show: edit || Boolean(notes), run: () => (notesFor.value = e.id) },
+    { id: 'layout', icon: 'layers', label: layoutNote(e) ? 'Booth layout · set' : 'Booth layout', show: edit || Boolean(layoutNote(e)), run: () => (layoutFor.value = e.id) },
+    { id: 'prices', icon: 'coins', label: 'Prices', show: edit && Boolean(e.localCurrency), run: () => void router.push({ name: 'prices', params: { eventId: e.id } }) },
+    { id: 'customs', icon: 'file-text', label: 'Customs', show: customsOn() && !isStore(e), run: () => void router.push({ name: 'customs-hub:index', query: { event: e.id } }) },
+    { id: 'edit', icon: 'settings', label: 'Edit', show: edit, run: () => openEdit(e) },
+    { id: 'duplicate', icon: 'copy', label: 'Duplicate', show: edit, run: () => openDuplicate(e) },
+    { id: 'editions', icon: 'calendar', label: 'Editions', show: (edit || Boolean(e.seriesId)) && !isStore(e), run: () => (seriesFor.value = e.id) },
+    // Only meaningful for an active event - close() on a planned one just
+    // re-confirms 'planned' (it parks a not-yet-started event back there
+    // instead of closing it), so showing it there was a dead-end button.
+    { id: 'close', icon: 'x', label: 'Close', show: edit && e.status === 'active', run: () => void close(e) },
+    // Deleting an active event is two steps on purpose: close first, then
+    // delete - it may have real sales/claims to protect. A planned event
+    // can't have any of that yet (it was never opened), so it deletes
+    // directly; it could never reach 'closed' anyway (see close()).
+    { id: 'delete', icon: 'trash', label: 'Delete', danger: true, show: edit && (e.status === 'closed' || e.status === 'planned'), run: () => void remove(e) },
+  ];
+}
+const menuItems = (e: SalesEvent): TileAction[] => tileActions(e).filter((action) => action.show);
+const runTileAction = (e: SalesEvent, id: string): void => tileActions(e).find((action) => action.id === id)?.run();
 
 /**
  * New event opens the form. The shared pool (Find events) is offered inside
@@ -226,7 +251,6 @@ onMounted(() => {
   if (typeof route.query.name === 'string') form.name = route.query.name.slice(0, 120);
   void router.replace({ query: {} });
 });
-onBeforeUnmount(() => window.removeEventListener('click', closeMenu));
 /** Whether the menu has anything in it for this tile (a helper may have nothing). */
 const hasMore = (e: SalesEvent): boolean =>
   canEdit.value || Boolean(notesBadge(e)) || Boolean(layoutNote(e)) || (customsOn() && !isStore(e));
@@ -617,32 +641,9 @@ async function save(): Promise<void> {
             <button v-else-if="e.status === 'active' && posOn()" type="button" class="primary" @click="sell(e)"><Icon name="shopping-cart" :size="14" /> Sell</button>
             <button v-else-if="e.status === 'closed' && canEdit" type="button" @click="sell(e)">Reopen</button>
             <router-link :to="{ name: 'history', query: { event: e.id } }" class="btn"><Icon name="bar-chart" :size="14" /> History</router-link>
-            <div v-if="hasMore(e)" class="more" @click.stop>
-              <button type="button" :aria-expanded="menuFor === e.id" aria-haspopup="menu" aria-label="More actions" @click="menuFor = menuFor === e.id ? null : e.id"><Icon name="more" :size="16" /></button>
-              <div v-if="menuFor === e.id" class="menu" role="menu" @click="menuFor = null">
-                <button v-if="canEdit || notesBadge(e)" type="button" role="menuitem" @click="notesFor = e.id"><Icon name="paperclip" :size="14" /> Notes &amp; files<template v-if="notesBadge(e)"> · {{ notesBadge(e) }}</template></button>
-                <button v-if="canEdit || layoutNote(e)" type="button" role="menuitem" @click="layoutFor = e.id"><Icon name="layers" :size="14" /> Booth layout<template v-if="layoutNote(e)"> · set</template></button>
-                <router-link v-if="canEdit && e.localCurrency" :to="{ name: 'prices', params: { eventId: e.id } }" role="menuitem"><Icon name="coins" :size="14" /> Prices</router-link>
-                <router-link v-if="customsOn() && !isStore(e)" :to="{ name: 'customs-hub:index', query: { event: e.id } }" role="menuitem"><Icon name="file-text" :size="14" /> Customs</router-link>
-                <button v-if="canEdit" type="button" role="menuitem" @click="openEdit(e)"><Icon name="settings" :size="14" /> Edit</button>
-                <button v-if="canEdit" type="button" role="menuitem" @click="openDuplicate(e)"><Icon name="copy" :size="14" /> Duplicate</button>
-                <button v-if="(canEdit || e.seriesId) && !isStore(e)" type="button" role="menuitem" @click="seriesFor = e.id"><Icon name="calendar" :size="14" /> Editions</button>
-                <!-- Only meaningful for an active event - close() on a planned one
-                     just re-confirms 'planned' (it parks a not-yet-started event
-                     back there instead of closing it), so showing it there was
-                     a dead-end button doing nothing. -->
-                <button v-if="canEdit && e.status === 'active'" type="button" role="menuitem" @click="close(e)"><Icon name="x" :size="14" /> Close</button>
-                <!-- Deleting an active event is two steps on purpose: close first,
-                     then delete - it may have real sales/claims to protect. A
-                     planned event can't have any of that yet (it was never
-                     opened), so it deletes directly; forcing "close" on it first
-                     was also a dead end anyway - close() parks a not-yet-started
-                     event straight back to 'planned' (see close() above) instead
-                     of ever reaching 'closed', so the button below would never
-                     have appeared for it. -->
-                <button v-if="canEdit && (e.status === 'closed' || e.status === 'planned')" type="button" role="menuitem" class="danger" @click="remove(e)"><Icon name="trash" :size="14" /> Delete</button>
-              </div>
-            </div>
+            <ZMenu v-if="hasMore(e)" class="more" :items="menuItems(e)" @select="(id) => runTileAction(e, id)">
+              <template #trigger><button type="button" aria-label="More actions"><Icon name="more" :size="16" /></button></template>
+            </ZMenu>
           </div>
         </li>
       </ul>
@@ -813,18 +814,7 @@ header button { display: inline-flex; align-items: center; gap: .4rem; }
 .actions button, .actions .btn { min-height: 2.2rem; padding: .2rem .7rem; font-size: .78rem; display: inline-flex; align-items: center; gap: .3rem; }
 .btn { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 8px; background: var(--zfy-surface, #fff); color: var(--zfy-ink, #1a2230); font-weight: 500; text-decoration: none; }
 .btn:hover { background: var(--zfy-bg, #f1f4f6); }
-.more { position: relative; margin-left: auto; }
-.menu { position: absolute; right: 0; top: calc(100% + .25rem); z-index: 5; min-width: 11rem; display: flex; flex-direction: column; padding: .3rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; background: var(--zfy-surface, #fff); box-shadow: 0 12px 28px -12px var(--zfy-shadow, rgba(20,26,34,.4)); }
-.menu button, .menu a { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 2.4rem; padding: .3rem .6rem; border: 0; border-radius: 6px; background: none; color: var(--zfy-ink, #1a2230); font-size: .85rem; text-align: left; text-decoration: none; cursor: pointer; }
-.menu button:hover, .menu a:hover { background: var(--zfy-bg, #f1f4f6); }
-.menu .danger { color: var(--zfy-danger, #c6512f); }
-/* On a phone the menu is a sheet above the bottom nav bar: dropped under the
-   card it slid behind the fixed bar (z-index 6), so the last items - Editions,
-   Close, Delete - could not be tapped on the lowest card in view. */
-@media (max-width: 900px) {
-  .menu { position: fixed; left: .75rem; right: .75rem; top: auto; bottom: calc(.5rem + var(--zfy-bottom-nav, 0px) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); z-index: 7; padding: .5rem; border-radius: 14px; }
-  .menu button, .menu a { min-height: 2.8rem; font-size: .95rem; }
-}
+.more { margin-left: auto; }
 .form { display: flex; flex-direction: column; gap: .7rem; }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
 label.check { flex-direction: row; align-items: center; gap: .5rem; }

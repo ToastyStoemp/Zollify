@@ -4,6 +4,7 @@ import type { Signup, Workshop } from '@zollify/shared';
 import { SIGNUP_REF_KIND, fmtPrice, isStore, workshopLineSplit } from '@zollify/shared';
 import { addSignup, errorText, tillWorkshops, today } from '../api';
 import { sdk } from '../runtime';
+import { BOOKING_BUDGET_MS, SHEET_BUDGET_MS, askAtTill, isNoAnswer } from '../till-server';
 
 /**
  * Over the till: take payment for a workshop. Pick someone who is booked and
@@ -31,9 +32,10 @@ const paidHere = computed(() => {
 async function refresh(): Promise<void> {
   if (!store.value || !isStore(store.value)) return;
   try {
-    rows.value = await tillWorkshops(store.value.id);
+    const id = store.value.id;
+    rows.value = await askAtTill(SHEET_BUDGET_MS, (signal) => tillWorkshops(id, signal));
   } catch (err) {
-    error.value = errorText(err, 'Could not load workshops - this needs a connection.');
+    error.value = isNoAnswer(err) ? 'No connection - workshop places need one to be charged here. Carry on with the sale; take payment for the place once connected.' : errorText(err, 'Could not load workshops - this needs a connection.');
   }
 }
 onMounted(refresh);
@@ -64,7 +66,8 @@ async function sellPlace(w: Row): Promise<void> {
   error.value = null;
   try {
     // Booked first, so the place is really theirs - then charged.
-    const { signup } = await addSignup(w.id, { name: walkIn.name.trim(), email: walkIn.email.trim(), seats: Math.max(1, Math.floor(Number(walkIn.seats) || 1)), note: '', paid: false });
+    const input = { name: walkIn.name.trim(), email: walkIn.email.trim(), seats: Math.max(1, Math.floor(Number(walkIn.seats) || 1)), note: '', paid: false };
+    const { signup } = await askAtTill(BOOKING_BUDGET_MS, (signal) => addSignup(w.id, input, signal));
     if (signup.status !== 'booked') {
       error.value = `${signup.name} is on the waitlist - the workshop is full, so there is nothing to charge yet.`;
       await refresh();
@@ -72,7 +75,8 @@ async function sellPlace(w: Row): Promise<void> {
     }
     charge(w, signup);
   } catch (err) {
-    error.value = errorText(err, 'Could not book the place.');
+    // No answer is not "not booked": the server may have taken it - say so, and charge nothing.
+    error.value = isNoAnswer(err) ? 'No answer from the server - nothing was charged. The place may or may not be booked: check the sign-up list once connected.' : errorText(err, 'Could not book the place.');
   } finally {
     busy.value = false;
   }

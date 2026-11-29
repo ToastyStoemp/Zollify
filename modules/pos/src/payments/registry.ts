@@ -46,7 +46,7 @@ export async function setActiveProvider(id: PaymentProviderId): Promise<void> {
 }
 
 export async function availableProviders(): Promise<PaymentProvider[]> {
-  const flags = await Promise.all(providers.map((p) => (serverOnlyHere(p.id) ? false : p.isAvailable())));
+  const flags = await Promise.all(providers.map((p) => (serverOnlyHere(p.id) ? Promise.resolve(false) : p.isAvailable())));
   return providers.filter((_, i) => flags[i]);
 }
 

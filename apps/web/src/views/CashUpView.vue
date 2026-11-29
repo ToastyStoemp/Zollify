@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { CURRENCY_COINS, denominationsFor, fmtPrice, round2, seesSalesTotals } from '@zollify/shared';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { CURRENCY_COINS, WAITING_CASH_EVENT, denominationsFor, fmtPrice, readWaitingCash, round2, seesSalesTotals, waitingCashKey, type WaitingCashExpense } from '@zollify/shared';
 import {
   activeEventId,
   authFetch,
@@ -10,7 +10,7 @@ import {
   testEvent,
   visibleEvents,
 } from '@zollify/platform';
-import { expensesOf, isProvisional, loadCashSpent, type CashSpent } from '../lib/cash-spent';
+import { cashOutItems, cashSpentFor, expectedInBox, isProvisional, loadCashSpent, type CashSpent } from '../lib/cash-spent';
 
 /**
  * Cash up.
@@ -125,28 +125,54 @@ const countedTotal = computed(() =>
  * sees all of it, or the one whose drawer is being counted.
  */
 const spent = ref<CashSpent | null>(null);
+async function readSpent(id: string): Promise<void> {
+  const accountId = currentAccount.value?.accountId;
+  const next: CashSpent = id && accountId ? await loadCashSpent(authFetch, accountId, id) : { kind: 'off' };
+  // Switching events while this loads must not leave the last event's expenses on this one.
+  if (id === eventId.value) spent.value = next;
+}
 watch(
   eventId,
-  async (id) => {
+  (id) => {
     spent.value = null;
-    const accountId = currentAccount.value?.accountId;
-    const next: CashSpent = id && accountId ? await loadCashSpent(authFetch, accountId, id) : { kind: 'off' };
-    // Switching events while this loads must not leave the last event's expenses on this one.
-    if (id === eventId.value) spent.value = next;
+    void readSpent(id);
   },
   { immediate: true },
 );
-const cashSpent = computed(() => {
-  const mine = expensesOf(spent.value ?? { kind: 'off' }).filter((e) => !seller.value || e.createdBy === seller.value);
-  const sameCurrency = mine.filter((e) => e.currency === currency.value);
-  return { total: round2(sameCurrency.reduce((n, e) => n + e.amount, 0)), items: sameCurrency, otherCurrency: mine.length - sameCurrency.length };
+/**
+ * Cash this device paid out and has not sent yet (a quick expense typed in offline), or sent a
+ * moment ago: counted as it will be once the server has it. It changes as the queue sends; the
+ * server's figure is read again then, quietly, without clearing what is on screen.
+ */
+const local = ref<WaitingCashExpense[]>([]);
+const readLocal = (): void => {
+  const accountId = currentAccount.value?.accountId;
+  local.value = accountId ? readWaitingCash(accountId) : [];
+};
+readLocal();
+watch(() => currentAccount.value?.accountId, readLocal);
+const onLocalChange = (): void => {
+  readLocal();
+  if (eventId.value) void readSpent(eventId.value);
+};
+const onStorage = (e: StorageEvent): void => {
+  const accountId = currentAccount.value?.accountId;
+  if (accountId && e.key === waitingCashKey(accountId)) onLocalChange();
+};
+window.addEventListener(WAITING_CASH_EVENT, onLocalChange);
+window.addEventListener('storage', onStorage);
+onBeforeUnmount(() => {
+  window.removeEventListener(WAITING_CASH_EVENT, onLocalChange);
+  window.removeEventListener('storage', onStorage);
 });
+const cashSpent = computed(() => cashSpentFor(cashOutItems(spent.value ?? { kind: 'unknown' }, local.value, eventId.value), seller.value, currency.value));
+const spentLine = (e: { vendor: string; category: string; amount: number; waiting: boolean }): string => `${e.vendor || e.category} ${fmtPrice(e.amount, currency.value)}${e.waiting ? ' (waiting to sync)' : ''}`;
 /** The expected amount rests on an old expense figure, or on none: shown as provisional, never as a firm number. */
 const provisional = computed(() => spent.value === null || isProvisional(spent.value));
 const spentAsOf = computed(() => (spent.value?.kind === 'stale' ? new Date(spent.value.at).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : ''));
 
 /** What should be in the box: the float you started with, plus the cash taken, less the cash paid out for expenses. */
-const expected = computed(() => round2(float.value + takings.value.cash - cashSpent.value.total));
+const expected = computed(() => expectedInBox(float.value, takings.value.cash, cashSpent.value.total));
 
 const variance = computed(() => round2(countedTotal.value - expected.value));
 
@@ -223,19 +249,21 @@ function isCoin(value: number): boolean {
           <span class="label">Reverted</span>
           <strong class="bad">{{ fmtPrice(reverted, currency) }}</strong>
         </li>
-        <li v-if="spent === null">
+        <li v-if="spent === null && !cashSpent.items.length">
           <span class="label">Cash spent on expenses</span>
           <strong class="pending">Checking…</strong>
         </li>
-        <li v-else-if="spent.kind === 'unknown'" class="provisional">
+        <li v-else-if="spent === null || spent.kind === 'unknown'" class="provisional">
           <span class="label">Cash spent on expenses</span>
-          <strong class="pending">Unknown</strong>
-          <span class="sub">unknown without a connection - not taken off the expected amount</span>
+          <strong v-if="cashSpent.items.length" class="bad">−{{ fmtPrice(cashSpent.total, currency) }}</strong>
+          <strong v-else class="pending">Unknown</strong>
+          <span v-if="cashSpent.items.length" class="sub">{{ cashSpent.items.map(spentLine).join(' · ') }}</span>
+          <span class="sub">{{ cashSpent.items.length ? 'what this device paid out - anything else is unknown without a connection' : 'unknown without a connection - not taken off the expected amount' }}</span>
         </li>
         <li v-else-if="cashSpent.items.length || spent.kind === 'stale'" :class="{ provisional: spent.kind === 'stale' }">
           <span class="label">Cash spent on expenses</span>
           <strong class="bad">−{{ fmtPrice(cashSpent.total, currency) }}</strong>
-          <span class="sub">{{ cashSpent.items.map((e) => `${e.vendor || e.category} ${fmtPrice(e.amount, currency)}`).join(' · ') }}<template v-if="cashSpent.otherCurrency"> · {{ cashSpent.otherCurrency }} in another currency not taken off</template></span>
+          <span class="sub">{{ cashSpent.items.map(spentLine).join(' · ') }}<template v-if="cashSpent.otherCurrency"> · {{ cashSpent.otherCurrency }} in another currency not taken off</template></span>
           <span v-if="spent.kind === 'stale'" class="sub stale">as of {{ spentAsOf }} - not updated, no connection</span>
         </li>
       </ul>

@@ -16,6 +16,7 @@ import {
   setDisplaySubscribed,
 } from '@zollify/platform';
 import { AfterSalePanel, BrandLogo, Icon } from '@zollify/ui';
+import { keepLogo, keptLogo } from '../lib/display-logo';
 
 /**
  * Customer display - ZollTool's. This device mirrors another register's cart
@@ -40,12 +41,17 @@ let wakeLock: { release(): Promise<void> } | null = null;
 const boothName = computed(() => account.value?.profile.artist.companyName || account.value?.accountName || '');
 /** The logo set under POS → Receipts, shared through the server; none if POS is off or nothing is set. */
 const logo = ref<string | undefined>();
+const asImage = (b64: string | undefined): string | undefined => (b64 ? `data:image/png;base64,${b64}` : undefined);
 async function loadLogo(): Promise<void> {
+  const accountId = account.value?.accountId;
+  // The copy from the last time first: with no connection the display still looks like the booth's.
+  if (accountId) logo.value = asImage(keptLogo(accountId));
   try {
     const branding = (await authFetch('/m/pos/branding')) as { logo?: string | null };
-    logo.value = branding.logo ? `data:image/png;base64,${branding.logo}` : undefined;
+    logo.value = asImage(branding.logo ?? undefined);
+    if (accountId) keepLogo(accountId, branding.logo ?? null);
   } catch {
-    /* no POS, or offline: the name alone still shows */
+    /* no POS, or offline: the kept logo, or the name alone, still shows */
   }
 }
 

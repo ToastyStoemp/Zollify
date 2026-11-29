@@ -73,6 +73,28 @@ export function storeRefreshToken(token: string | null): void {
 
 // ── Files ───────────────────────────────────────────────────────────────────
 
+const MAX_NAME = 100;
+
+/**
+ * A plain file name for the device: no folders, only letters, digits, space
+ * and . _ - ( ), no leading dot, at most 100 characters with the extension
+ * kept. The FileShare plugin applies the same rule (FileSharePlugin.kt
+ * safeFileName) and checks the path again, since any module can call it; this
+ * copy keeps the name the person sees the same as the one written.
+ */
+export function safeFileName(name: string): string {
+  const base = name.split('/').pop()!.split('\\').pop()!;
+  let clean = base.replace(/[^\p{L}\p{N}._() -]/gu, '_').replace(/^[. ]+/, '').replace(/[ .]+$/, '');
+  while (clean.includes('..')) clean = clean.replace(/\.\./g, '.');
+  if (!clean) clean = 'file';
+  if (clean.length > MAX_NAME) {
+    const dot = clean.lastIndexOf('.');
+    const ext = dot > 0 && clean.length - dot <= 10 ? clean.slice(dot) : '';
+    clean = clean.slice(0, MAX_NAME - ext.length) + ext;
+  }
+  return clean;
+}
+
 function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -93,8 +115,9 @@ async function toBase64(blob: Blob): Promise<string> {
 const SAVE_CHUNK = 3 * 256 * 1024;
 
 /** Hands the user a file: a download on the web, the Android save dialog in the app. */
-export async function saveFile(filename: string, content: string | Blob, mimeType: string): Promise<void> {
+export async function saveFile(name: string, content: string | Blob, mimeType: string): Promise<void> {
   const share = nativePlugin('FileShare');
+  const filename = share ? safeFileName(name) : name;
   // A large file (a backup with every photo) goes to the device in pieces: as
   // one base64 string it can take more memory than the app has.
   if (share?.beginSave && typeof content !== 'string' && content.size > SAVE_CHUNK) {
@@ -129,8 +152,9 @@ export async function saveFile(filename: string, content: string | Blob, mimeTyp
  * device's own viewer in the app. Returns false when the web tab was blocked
  * so the caller can show the content inline instead.
  */
-export async function openDocument(filename: string, content: string, mimeType = 'text/html;charset=utf-8'): Promise<boolean> {
+export async function openDocument(name: string, content: string, mimeType = 'text/html;charset=utf-8'): Promise<boolean> {
   const share = nativePlugin('FileShare');
+  const filename = safeFileName(name);
   if (share?.openFile) {
     // Android picks a viewer by the bare type; a charset parameter matches
     // nothing but a plain-text editor, which shows the markup as text.
@@ -153,8 +177,9 @@ export async function openDocument(filename: string, content: string, mimeType =
  * new tab on the web, the Android viewer in the app. Falls back to saving it
  * when nothing can show it, and returns false only if a web tab was blocked.
  */
-export async function openFileBlob(filename: string, blob: Blob, mimeType: string): Promise<boolean> {
+export async function openFileBlob(name: string, blob: Blob, mimeType: string): Promise<boolean> {
   const share = nativePlugin('FileShare');
+  const filename = safeFileName(name);
   if (share?.openFile) {
     const body = { filename, content: await toBase64(blob), mimeType, encoding: 'base64' };
     try {

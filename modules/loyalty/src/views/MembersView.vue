@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { loyaltyUnit, rewardLabel, fmtPrice, type LoyaltySettings } from '@zollify/shared';
 import { Icon, QrCode } from '@zollify/ui';
 import { api, errorText, type LedgerRow, type MemberView } from '../api';
+import { forgetMember as forgetKnownCard } from '../lib/known-cards';
 import { sdk } from '../runtime';
 import { forgetMember } from '../line-people';
 
@@ -99,6 +100,8 @@ async function erase(m: MemberView): Promise<void> {
   try {
     await api.erase(m.id);
     forgetMember(m.id);
+    // Out of this device's copy of read cards too (other tills drop it when the redaction of its sales reaches them).
+    await forgetKnownCard(sdk().config, m.id);
     members.value = members.value.filter((x) => x.id !== m.id);
     if (open.value?.member.id === m.id) open.value = null;
   } catch (err) {

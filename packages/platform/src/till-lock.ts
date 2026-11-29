@@ -206,6 +206,34 @@ export async function setOwnPin(password: string, pin: string | null): Promise<v
 // ── Locking and unlocking ───────────────────────────────────────────────────
 
 /**
+ * How long an unlock waits for the server before the PIN or badge check kept
+ * on this device is used. On a stalled connection the request would hang for
+ * the shell's 30 s (plus up to 20 s renewing the device's token) with the
+ * next customer waiting; the offline check that follows asks exactly what it
+ * always did.
+ */
+export const UNLOCK_SERVER_WAIT_MS = 3000;
+/** How long locking or handing over waits for the last sales to sync; the sync carries on behind it. */
+export const HANDOVER_SYNC_WAIT_MS = 2500;
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** An unlock request that gives up after UNLOCK_SERVER_WAIT_MS with a status-less error - "offline" to the callers. */
+function unlockRequest(path: string, body: unknown): Promise<unknown> {
+  const work = deviceFetch(path, { method: 'POST', body: JSON.stringify(body), timeoutMs: UNLOCK_SERVER_WAIT_MS });
+  // A late answer, once the offline check has taken over, is not acted on.
+  work.catch(() => undefined);
+  const limit = pause(UNLOCK_SERVER_WAIT_MS).then(() => Promise.reject(new Error('No answer from the server.')));
+  limit.catch(() => undefined);
+  return Promise.race([work, limit]);
+}
+
+/** Sends what was sold so far, waiting only briefly: whatever is left goes with the next sync, under its seller's name. */
+async function syncBriefly(): Promise<void> {
+  await Promise.race([syncNow().catch(() => undefined), pause(HANDOVER_SYNC_WAIT_MS)]);
+}
+
+/**
  * Unlocks the till as a person. Throws the server's refusal (wrong PIN, too
  * many tries, removed from the device) for the PIN pad to show.
  */
@@ -215,7 +243,7 @@ export async function unlockTill(userId: string, pin: string): Promise<void> {
   const id = await deviceId();
   if (userId === device.userId) {
     try {
-      await deviceFetch('/auth/unlock', { method: 'POST', body: JSON.stringify({ deviceId: id, userId, pin }) });
+      await unlockRequest('/auth/unlock', { deviceId: id, userId, pin });
       void rememberOffline(device, pin);
     } catch (err) {
       if (!isOffline(err) || !(await offlineUnlock(userId, pin))) throw err;
@@ -225,7 +253,7 @@ export async function unlockTill(userId: string, pin: string): Promise<void> {
     const grant = grants()[userId];
     if (!grant) throw Object.assign(new Error('Not on this device - add them again.'), { status: 404 });
     try {
-      const res = (await deviceFetch('/auth/unlock', { method: 'POST', body: JSON.stringify({ deviceId: id, userId, pin, grant }) })) as { accessToken: string; user: TokenResponse['user'] };
+      const res = (await unlockRequest('/auth/unlock', { deviceId: id, userId, pin, grant })) as { accessToken: string; user: TokenResponse['user'] };
       const session = personFrom(res, grant);
       setActivePerson(session);
       void rememberOffline(session.snapshot, pin);
@@ -268,10 +296,7 @@ export async function unlockWithBadge(code: string, pin?: string): Promise<void>
   const device = getDeviceAccount();
   if (!device) throw new Error('This device is signed out.');
   try {
-    const res = (await deviceFetch('/auth/unlock-badge', {
-      method: 'POST',
-      body: JSON.stringify({ deviceId: await deviceId(), code: code.trim(), grants: grants(), ...(pin ? { pin } : {}) }),
-    })) as { ok?: boolean; userId?: string; accessToken?: string; user?: TokenResponse['user'] };
+    const res = (await unlockRequest('/auth/unlock-badge', { deviceId: await deviceId(), code: code.trim(), grants: grants(), ...(pin ? { pin } : {}) })) as { ok?: boolean; userId?: string; accessToken?: string; user?: TokenResponse['user'] };
     if (res.accessToken && res.user) {
       const session = personFrom({ accessToken: res.accessToken, user: res.user }, grants()[res.user.id] ?? '');
       setActivePerson(session);
@@ -320,7 +345,7 @@ export async function switchByBadge(code: string): Promise<void> {
   }
   const previous = getAccount();
   const device = getDeviceAccount();
-  await syncNow().catch(() => undefined);
+  await syncBriefly();
   await unlockWithBadge(code);
   if (previous && device && previous.userId !== device.userId && previous.userId !== getAccount()?.userId) {
     void deviceFetch('/auth/lock', { method: 'POST', body: JSON.stringify({ deviceId: await deviceId(), userId: previous.userId }) }).catch(() => undefined);
@@ -350,7 +375,7 @@ export async function lockTill(): Promise<void> {
   const who = getAccount();
   const device = getDeviceAccount();
   tillLocked.value = true;
-  await syncNow().catch(() => undefined);
+  await syncBriefly();
   setActivePerson(null);
   if (who && device && who.userId !== device.userId) {
     void deviceFetch('/auth/lock', { method: 'POST', body: JSON.stringify({ deviceId: await deviceId(), userId: who.userId }) }).catch(() => undefined);

@@ -220,6 +220,36 @@ describe('waiting for a product another module makes available', () => {
   });
 });
 
+/** The modules may take a moment over an unknown code; the box is free for the next scan meanwhile. */
+describe('the search box while the modules are asked', () => {
+  it('is cleared at once, and a miss puts the code back to be corrected', async () => {
+    let answer!: (v: unknown) => void;
+    lookup.mockReturnValue(new Promise((r) => (answer = r)));
+    const t = till();
+    t.enter('ART-0042');
+    expect(t.search.value).toBe('');
+    answer(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.search.value).toBe('ART-0042');
+    expect(t.toasts).toEqual([['No product found for that code.', 'bad']]);
+  });
+
+  it('keeps what was scanned next, and that ends the wait for the first code', async () => {
+    let answer!: (v: unknown) => void;
+    lookup.mockReturnValue(new Promise((r) => (answer = r)));
+    const t = till();
+    t.enter('ART-0042');
+    t.search.value = 'STK';
+    await vi.advanceTimersByTimeAsync(0);
+    answer({ productId: 'p9', variantId: null });
+    t.arrives();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.search.value).toBe('STK');
+    expect(t.add).not.toHaveBeenCalled();
+    expect(t.toasts).toEqual([]);
+  });
+});
+
 describe('timers', () => {
   it('the flash of a just-added tile is not left running when the till is left', () => {
     const t = till();

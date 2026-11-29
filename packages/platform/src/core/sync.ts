@@ -52,6 +52,23 @@ export const syncProgress = ref<{ done: number; total: number } | null>(null);
 /** Ops behind before a pull counts as a backlog worth showing progress for. */
 const BACKLOG_OPS = 300;
 export const lastSyncAt = ref(0);
+
+/** Told after every sync that went through - proof the server answers. */
+type SyncCompleted = (done: { at: number; pulled: number; pushed: number }) => void;
+const completedListeners = new Set<SyncCompleted>();
+export function onSyncCompleted(listener: SyncCompleted): () => void {
+  completedListeners.add(listener);
+  return () => void completedListeners.delete(listener);
+}
+function announceCompleted(done: Parameters<SyncCompleted>[0]): void {
+  for (const listener of [...completedListeners]) {
+    try {
+      listener(done);
+    } catch {
+      // A listener failing is its own trouble; the sync went through.
+    }
+  }
+}
 export const lastSyncError = ref<string | null>(null);
 
 /** A sale made on this device that the server refused (PushResponse.refused). */
@@ -573,6 +590,7 @@ export async function syncNow(): Promise<SyncResult> {
 
       lastSyncAt.value = Date.now();
       syncState.value = 'idle';
+      announceCompleted({ at: lastSyncAt.value, pulled, pushed });
       if (failuresInRow > 0) logDiagnostic(`sync working again after ${failuresInRow} failed attempt${failuresInRow === 1 ? '' : 's'} (network: ${networkKind()})`);
       failuresInRow = 0;
       if (retryTimer) clearTimeout(retryTimer);

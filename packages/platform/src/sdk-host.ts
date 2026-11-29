@@ -24,6 +24,9 @@ import type { PlatformEventBus } from './events';
 import { closeModuleDb, openModuleDb } from './module-db';
 import { authFetch, getAccount, getApiBase, onAccountChange } from './session';
 import { canLockTill, lockTill, switchByBadge } from './till-lock';
+import { askLookups } from './till-lookup';
+import { onSyncCompleted } from './core/sync';
+import { onLinesRedacted } from './core/redactions';
 import {
   allProducts,
   deleteProduct,
@@ -238,7 +241,22 @@ let tillLines: TillLineAccess | null = null;
 onAccountChange(() => forgetLineDetails());
 const tillLookups = new Set<(code: string) => Promise<TillLookup | TillHandled | null>>();
 
+/**
+ * Every finished sync is announced to the modules as `sync:completed` - how
+ * one that stopped asking a server that did not answer learns it is back -
+ * and every sale line taken out for an erased person as `sale:lines-redacted`.
+ * Wired once, to the one bus all module hosts share.
+ */
+let syncsAnnounced = false;
+function announceSyncs(events: PlatformEventBus): void {
+  if (syncsAnnounced) return;
+  syncsAnnounced = true;
+  onSyncCompleted((done) => events.emit('sync:completed', done));
+  onLinesRedacted((refs) => events.emit('sale:lines-redacted', { refs }));
+}
+
 export function createModuleHost(moduleId: string, services: HostServices): ModuleHost {
+  announceSyncs(services.events);
   const subscriptions: Unsubscribe[] = [];
   let ownDb: Dexie | null = null;
   let configDb: Dexie | null = null;
@@ -456,17 +474,8 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
         subscriptions.push(off);
         return off;
       },
-      async lookup(code) {
-        for (const handler of [...tillLookups]) {
-          try {
-            const found = await handler(code);
-            if (found) return found;
-          } catch {
-            /* one module failing must not stop the next one answering */
-          }
-        }
-        return null;
-      },
+      // Bounded: a module waiting on a stalled connection must not hold the till's search (see till-lookup.ts).
+      lookup: (code) => askLookups([...tillLookups], code),
     },
     testMode: {
       state: testState,

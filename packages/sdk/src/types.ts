@@ -301,6 +301,13 @@ export interface CoreEvents {
   'event:activated': { eventId: string | null };
   'sync:completed': { at: number; pulled: number; pushed: number };
   /**
+   * Lines of sales this device holds were taken out for a person a module
+   * erased (a loyalty member, say - the server's redaction, on any device).
+   * The refs those lines had, so a module can drop what it keeps about that
+   * person on this device too.
+   */
+  'sale:lines-redacted': { refs: SaleLineRef[] };
+  /**
    * Someone opened a notification under the bell. Announced after the shell
    * has navigated to its link, so a module whose screen was already open can
    * show what the notification was about.

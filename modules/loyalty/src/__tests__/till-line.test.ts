@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Sdk, TillLine } from '@zollify/sdk';
 import module from '../index';
 import { describeMemberLines, forgetMember, memberTillLine } from '../line-people';
+import { KNOWN_CARDS_KEY } from '../lib/known-cards';
+import { resetCardReads } from '../card-read';
 
 /**
  * A sale is kept for years, copied to every device and never erased, so the
@@ -32,8 +34,17 @@ const http = {
   },
 };
 const noop = (): void => {};
+/** The module's device-local config, where the cards this till has read are kept. */
+const config = new Map<string, unknown>();
+const handlers: Record<string, (payload: never) => void> = {};
 const fake = {
   http,
+  config: {
+    get: async (key: string) => config.get(key),
+    set: async (key: string, value: unknown) => void config.set(key, value),
+    remove: async (key: string) => void config.delete(key),
+  },
+  events: { on: (name: string, handler: (payload: never) => void) => ((handlers[name] = handler), noop) },
   routes: { add: noop },
   nav: { add: noop },
   settings: { panel: noop },
@@ -50,7 +61,9 @@ beforeEach(() => {
   online = true;
   erased = false;
   added.length = 0;
+  config.clear();
   forgetMember(MEMBER.id);
+  resetCardReads();
   module.setup(fake);
 });
 
@@ -82,5 +95,23 @@ describe('the loyalty line on a sale', () => {
     await lookup!(MEMBER.code);
     online = false;
     expect(await describeMemberLines([{ kind: 'member', id: MEMBER.id }, { kind: 'member', id: 'someone-else' }])).toEqual({ [MEMBER.id]: { person: MEMBER.name } });
+  });
+});
+
+describe('a member erased on another device', () => {
+  it('is forgotten on this till when the redaction of their sales arrives: the read card and the name', async () => {
+    await lookup!(MEMBER.code);
+    // rememberCard runs in the background after a live read.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(config.get(KNOWN_CARDS_KEY)).toHaveLength(1);
+    handlers['sale:lines-redacted']!({ refs: [{ moduleId: 'commissions', kind: 'member', id: MEMBER.id }] } as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Another module's record of the same id is not this member.
+    expect(config.get(KNOWN_CARDS_KEY)).toHaveLength(1);
+    handlers['sale:lines-redacted']!({ refs: [{ moduleId: 'loyalty', kind: 'member', id: MEMBER.id }] } as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(config.has(KNOWN_CARDS_KEY)).toBe(false);
+    online = false;
+    expect(await describeMemberLines([{ kind: 'member', id: MEMBER.id }])).toEqual({});
   });
 });

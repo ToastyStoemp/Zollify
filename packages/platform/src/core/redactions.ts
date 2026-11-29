@@ -38,6 +38,43 @@ function redacted<T extends Pick<Transaction, 'items'>>(sale: T, lines: TxRedact
   return changed ? { ...sale, items } : null;
 }
 
+/** A sale line's ref: which module record the line was for. */
+export type SaleLineRef = NonNullable<Transaction['items'][number]['ref']>;
+type LinesRedacted = (refs: SaleLineRef[]) => void;
+const redactedListeners = new Set<LinesRedacted>();
+
+/** Told the refs of the lines a redaction took out on this device - the modules hear it as `sale:lines-redacted`. */
+export function onLinesRedacted(listener: LinesRedacted): () => void {
+  redactedListeners.add(listener);
+  return () => void redactedListeners.delete(listener);
+}
+
+/**
+ * Announced on a timer, outside the sync's database transaction: a listener
+ * writes to its own module's storage, which that transaction does not cover.
+ */
+function announceRedacted(refs: SaleLineRef[]): void {
+  if (!refs.length || !redactedListeners.size) return;
+  setTimeout(() => {
+    for (const listener of [...redactedListeners]) {
+      try {
+        listener(refs);
+      } catch {
+        // A module failing to forget is its own trouble; the sale is rewritten.
+      }
+    }
+  }, 0);
+}
+
+/** The refs of the lines a redaction names, as this device's copy of the sale has them. */
+function refsOf(sale: Pick<Transaction, 'items'> | undefined, lines: TxRedactPayload['lines']): SaleLineRef[] {
+  if (!sale || !Array.isArray(sale.items)) return [];
+  return lines.flatMap((l) => {
+    const ref = sale.items[l.index]?.ref;
+    return ref && typeof ref.moduleId === 'string' && typeof ref.id === 'string' ? [ref] : [];
+  });
+}
+
 /** The sale as this device recorded it. */
 async function redactLocalSale(db: CoreDb, p: TxRedactPayload): Promise<number> {
   const sale = await db.transactions.get(p.id);
@@ -64,6 +101,8 @@ async function redactQueuedSale(db: CoreDb, p: TxRedactPayload): Promise<void> {
  */
 export async function applyRedaction(db: CoreDb, payload: unknown): Promise<number> {
   if (!isRedaction(payload)) return 0;
+  // A redaction keeps every line's ref, so the refs can be read before or after; read first, once.
+  announceRedacted(refsOf(await db.transactions.get(payload.id), payload.lines));
   await redactQueuedSale(db, payload);
   return redactLocalSale(db, payload);
 }

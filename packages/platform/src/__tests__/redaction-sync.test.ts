@@ -136,6 +136,18 @@ describe('a device that already holds the sale', () => {
     expect((await db().ops.toArray())[0]!.payload).toEqual(sale('t4', 'Deposit · Dog portrait'));
   });
 
+  it('tells the modules which records the rewritten lines were for, so they can forget the person here', async () => {
+    const { onLinesRedacted } = await import('../core/redactions');
+    const heard: unknown[] = [];
+    const off = onLinesRedacted((refs) => heard.push(...refs));
+    pullResponses = [{ ops: [redact(5, 't1')], latestSeq: 5 }];
+    await sync.syncNow();
+    // Outside the sync's database transaction, on a timer.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    off();
+    expect(heard).toEqual([{ moduleId: 'loyalty', kind: 'member', id: 'mem-1' }]);
+  });
+
   it('ignores a redaction that names no sale or line it has', async () => {
     const before = await everything();
     pullResponses = [{ ops: [redact(5, 'unknown-sale'), { ...redact(6, 't1'), payload: { id: 't1', lines: [{ index: 9, title: 'x' }] } }, { ...redact(7, 't1'), payload: null }], latestSeq: 7 }];

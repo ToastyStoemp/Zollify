@@ -94,11 +94,12 @@ export function useScanSubmit({ search, products, toast, add, canLock, seller }:
   }
 
   /**
-   * Starts a lookup that ends when the seller moves on: something else typed
-   * in the box, the cart cleared or the sale finished (the cart empties), a
-   * new scan (submitSearch) or leaving the till (onScopeDispose below).
+   * Starts a lookup that ends when the seller moves on: anything typed or
+   * scanned into the box (cleared when the lookup began), the cart cleared or
+   * the sale finished (the cart empties), a new scan (submitSearch) or
+   * leaving the till (onScopeDispose below).
    */
-  function beginLookup(code: string): Lookup {
+  function beginLookup(): Lookup {
     let live = true;
     const cleanups: (() => void)[] = [];
     const end = (): void => {
@@ -109,7 +110,7 @@ export function useScanSubmit({ search, products, toast, add, canLock, seller }:
     };
     const current: Lookup = { live: () => live, onEnd: (cleanup) => cleanups.push(cleanup), end };
     cleanups.push(
-      watch(search, (now) => now.trim() !== code && end()),
+      watch(search, (now) => now.trim() !== '' && end()),
       watch(itemCount, (now, before) => now === 0 && before > 0 && end()),
     );
     lookup = current;
@@ -139,15 +140,21 @@ export function useScanSubmit({ search, products, toast, add, canLock, seller }:
    * wait a few seconds for it before adding - while the seller is still on it.
    */
   async function lookupUnknown(code: string): Promise<void> {
-    const current = beginLookup(code);
+    // Cleared at once, so the next scan does not land on the end of this code while the modules are asked.
+    if (search.value.trim() === code) search.value = '';
+    const current = beginLookup();
+    // Bounded by the platform (till-lookup.ts): a module on a stalled connection answers "no answer in time".
     const found = await sdk().till.lookup(code);
     if (!current.live()) return;
     if (!found || 'handled' in found) {
       current.end();
-      if (!found) return toast('No product found for that code.', 'bad');
+      if (!found) {
+        // Typed by hand, it comes back to be corrected - unless something else has been typed or scanned since.
+        if (!search.value) search.value = code;
+        return toast('No product found for that code.', 'bad');
+      }
       // A module took the code itself - a loyalty card attached to the sale, say.
       toast(found.message ?? 'Done.');
-      search.value = '';
       beep();
       return;
     }

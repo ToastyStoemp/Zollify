@@ -1,5 +1,6 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
+import { refreshReceiptCopies } from './lib/branding';
 import { listenForRemotePayments } from './payments/satellite';
 import { loadLateApprovals } from './lib/late-approvals';
 import { allProviders, onActiveProviderChanged, defaultProviderId, setActiveProvider } from './payments/registry';
@@ -85,6 +86,10 @@ export default defineModule({
       const fallback = defaultProviderId();
       if (fallback !== 'manual') await setActiveProvider(fallback);
     });
+
+    // Receipt branding set on another device: fetched while this one is online, so the till has it when it is not.
+    void refreshReceiptCopies();
+    sdk.events.on('sync:completed', () => void refreshReceiptCopies());
 
     sdk.log.info('pos module ready');
   },

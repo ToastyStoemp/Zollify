@@ -303,8 +303,16 @@ export interface ModuleBackup {
 export interface ModuleBackupHook {
   /** What the part holds, in a few words, for the restore preview: "quick expenses waiting to be sent". */
   label: string;
-  /** Loads the part, as a dynamic import, so none of it is in the module's start-up code. */
-  load(): Promise<ModuleBackup>;
+  /**
+   * Keys of this module's `sdk.config` to carry, by name: the shell copies
+   * them out and, on a restore, sets those of them not set on the device
+   * yet (config rows carry no time, so a value already here counts as the
+   * newer). A key not listed never goes, and a file cannot set one - so
+   * list settings only, never a key, a token or a copy of server data.
+   */
+  config?: readonly string[];
+  /** Loads the rest of the part (rows, files), as a dynamic import, so none of it is in the module's start-up code. */
+  load?(): Promise<ModuleBackup>;
 }
 
 /** A line a module put in the cart, as it stands now. */

@@ -1,10 +1,16 @@
-import type { BackupReader, BackupRestoreResult, BackupWriter, ModuleBackup } from '@zollify/sdk';
+import type { BackupReader, BackupRestoreResult, BackupWriter, ModuleBackup, ModuleBackupHook } from '@zollify/sdk';
 import { strFromU8 } from 'fflate';
 import { backupPart, backupParts } from './backup-parts';
 import { logDiagnostic } from './diagnostics';
+import { getAccount } from '../session';
+import { MODULE_CONFIG_TABLE, openModuleConfigDb } from '../module-db';
 
 /**
  * The modules' own parts of a backup (Sdk.backup), beside core's data.
+ *
+ * A module's settings in `sdk.config` it names by key (ModuleBackupHook.config)
+ * are copied by the shell itself and kept in the data file; nothing else of
+ * the config goes, and a restore sets only listed keys not set yet.
  *
  * In the zip each module has a folder, `modules/<id>/`: its rows as JSON
  * files, one per chunk it handed over (`<table>.<n>.json`), and its binary
@@ -31,6 +37,8 @@ export interface ModulePartEntry {
   rows: number;
   /** Every binary file it wrote, as paths in the zip. */
   files: string[];
+  /** The listed `sdk.config` keys that held a value (ModuleBackupHook.config). */
+  config?: { key: string; value: unknown }[];
   /** Set when the part could not be written: nothing of it restores. */
   failed?: string;
 }
@@ -95,8 +103,8 @@ function rowsJson(rows: unknown[]): string {
   });
 }
 
-async function writeOne(id: string, part: ModuleBackup, label: string, sink: PartSink, control: PartControl): Promise<ModulePartEntry> {
-  const entry: ModulePartEntry = { label, version: part.version, tables: {}, rows: 0, files: [] };
+async function writeOne(id: string, part: ModuleBackup, entry: ModulePartEntry, sink: PartSink, control: PartControl): Promise<ModulePartEntry> {
+  entry.version = part.version;
   const root = `modules/${id}`;
   const usedNames = new Set<string>();
   let closed = false;
@@ -138,6 +146,36 @@ async function writeOne(id: string, part: ModuleBackup, label: string, sink: Par
   }
 }
 
+const configDb = (moduleId: string) => {
+  const account = getAccount();
+  if (!account) throw new Error('Backup was used while signed out.');
+  return openModuleConfigDb(account.accountId, moduleId).table<{ key: string; value: unknown }>(MODULE_CONFIG_TABLE);
+};
+
+/** The listed keys that hold a value - plain JSON, so a stray Blob fails here and not in the file. */
+async function readConfig(moduleId: string, keys: readonly string[]): Promise<{ key: string; value: unknown }[]> {
+  const rows = await configDb(moduleId).bulkGet([...new Set(keys)]);
+  return rows.filter((r): r is { key: string; value: unknown } => !!r && r.value !== undefined && r.value !== null).map((r) => ({ key: r.key, value: (JSON.parse(rowsJson([r.value])) as unknown[])[0] }));
+}
+
+/** Sets the listed keys from the file that are not set here; resolves to how many. */
+async function restoreConfig(moduleId: string, hook: ModuleBackupHook, rows: unknown): Promise<number> {
+  const allowed = new Set(hook.config ?? []);
+  if (!allowed.size || !Array.isArray(rows)) return 0;
+  const table = configDb(moduleId);
+  let set = 0;
+  for (const row of rows as unknown[]) {
+    if (!row || typeof row !== 'object') continue;
+    const { key, value } = row as { key?: unknown; value?: unknown };
+    if (typeof key !== 'string' || !allowed.has(key) || value === undefined || value === null) continue;
+    const here = await table.get(key);
+    if (here && here.value !== undefined && here.value !== null) continue;
+    await table.put({ key, value });
+    set++;
+  }
+  return set;
+}
+
 /**
  * Asks every module that takes part for its data, one after the other, and
  * writes it into the zip. Throws an AbortError when cancelled; a module that
@@ -149,8 +187,13 @@ export async function writeModuleParts(sink: PartSink, control: PartControl = {}
     if (control.signal?.aborted) throw aborted();
     if (control.yieldBetween) await control.yieldBetween();
     try {
-      const part = await orCancelled(hook.load(), control.signal);
-      out[id] = await writeOne(id, part, hook.label, sink, control);
+      const entry: ModulePartEntry = { label: hook.label, version: 0, tables: {}, rows: 0, files: [] };
+      if (hook.config?.length) {
+        entry.config = await orCancelled(readConfig(id, hook.config), control.signal);
+        entry.rows += entry.config.length;
+      }
+      if (hook.load) await writeOne(id, await orCancelled(hook.load(), control.signal), entry, sink, control);
+      out[id] = entry;
     } catch (err) {
       if (isAbort(err) || control.signal?.aborted) throw aborted();
       logDiagnostic(`backup: module ${id} left out: ${message(err)}`);
@@ -175,16 +218,20 @@ export interface ModuleRestoreReport {
   note?: string;
 }
 
-/** A module's folder in the zip, as BackupReader: only the paths its entry lists. */
-export function partReader(entry: ModulePartEntry, files: Record<string, Uint8Array>): BackupReader {
-  const own = new Set(entry.files);
+/** A module's folder in the zip, as BackupReader: only the paths its entry lists, and only inside its own folder. */
+export function partReader(moduleId: string, entry: ModulePartEntry, files: Record<string, Uint8Array>): BackupReader {
+  const root = `modules/${moduleId}/`;
+  const inside = (path: unknown): path is string => typeof path === 'string' && path.startsWith(root) && !path.includes('..');
+  const own = new Set((Array.isArray(entry.files) ? entry.files : []).filter(inside));
   const cache = new Map<string, unknown[]>();
   return {
     rows<T>(table: string): T[] {
       const name = tableName(table);
       if (!cache.has(name)) {
         const rows: unknown[] = [];
-        for (const path of entry.tables?.[name] ?? []) {
+        const paths = entry.tables?.[name];
+        for (const path of Array.isArray(paths) ? paths : []) {
+          if (!inside(path)) continue;
           const bytes = files[path];
           if (!bytes) continue;
           const parsed = JSON.parse(strFromU8(bytes)) as unknown;
@@ -226,13 +273,16 @@ export async function restoreModuleParts(
       continue;
     }
     try {
-      const part = await hook.load();
-      if (raw.version > part.version) {
+      const part = hook.load ? await hook.load() : null;
+      if (part && raw.version > part.version) {
         report('newer');
         continue;
       }
-      const result = await part.restore(partReader(raw, files), { version: raw.version, sameAccount: ctx.sameAccount, exportedAt: ctx.exportedAt });
-      report('restored', result);
+      // Settings first: a module's own restore may read them.
+      const config = await restoreConfig(moduleId, hook, raw.config);
+      const wrote = Object.keys(raw.tables ?? {}).length > 0 || (raw.files ?? []).length > 0;
+      const result = part && wrote ? await part.restore(partReader(moduleId, raw, files), { version: raw.version, sameAccount: ctx.sameAccount, exportedAt: ctx.exportedAt }) : { restored: 0 };
+      report('restored', { ...result, restored: config + (result.restored ?? 0) });
     } catch (err) {
       logDiagnostic(`restore: module ${moduleId} failed: ${message(err)}`);
       report('failed', { note: message(err) });

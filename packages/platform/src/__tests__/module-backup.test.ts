@@ -32,7 +32,7 @@ const OTHER: AccountSnapshot = { ...OWNER, accountId: 'acct-2', accountName: 'Ot
 const { deleteCoreDb, openCoreDb } = await import('../core/db');
 const { createBackupZip, readBackupFile, restoreBackup, inspectBackup, BACKUP_DATA_FILE } = await import('../core/backup');
 const { registerBackupPart, resetBackupParts } = await import('../core/backup-parts');
-const { openModuleDb, deleteModuleDb } = await import('../module-db');
+const { openModuleDb, deleteModuleDb, openModuleConfigDb } = await import('../module-db');
 const { KEY_KEY, STATE_KEY } = await import('../auto-backup/keys');
 
 /** A module keeping rows and receipts in memory, as a real one keeps them in its database. */
@@ -113,6 +113,7 @@ describe('a module part', () => {
     a.state.receipts.set('x', new Uint8Array([1, 2, 3]));
     registerBackupPart('a', { label: 'a', load: async () => a.part });
     let peeked: Uint8Array | null | undefined;
+    let crossRows: unknown[] | undefined;
     registerBackupPart('b', {
       label: 'b',
       load: async () => ({
@@ -120,16 +121,18 @@ describe('a module part', () => {
         export: async () => undefined,
         restore: async (input) => {
           peeked = input.file('modules/a/files/x.jpg') ?? input.file(BACKUP_DATA_FILE);
+          crossRows = input.rows('t');
           return { restored: 0 };
         },
       }),
     });
     const { blob } = await createBackupZip();
     const loaded = await readBackupFile(blob);
-    // b wrote nothing, so it has no entry and is not asked; give it one by hand to try.
-    (loaded.raw as { modules: Record<string, unknown> }).modules.b = { label: 'b', version: 1, tables: {}, rows: 0, files: [] };
+    // b wrote nothing, so it has no entry and is not asked; give it one by hand that points into a's folder.
+    (loaded.raw as { modules: Record<string, unknown> }).modules.b = { label: 'b', version: 1, tables: { t: ['modules/a/items.0.json'] }, rows: 0, files: ['modules/a/files/x.jpg'] };
     await restoreBackup(loaded.raw, loaded.files);
     expect(peeked).toBeNull();
+    expect(crossRows).toEqual([]);
   });
 
   it('rows holding bytes are refused: the module is left out, the backup goes on', async () => {
@@ -169,6 +172,34 @@ describe('a module part', () => {
     expect((await createBackupZip({ eventIds: ['ev1'] })).backup.modules).toBeUndefined();
     expect((await createBackupZip({ modules: false })).backup.modules).toBeUndefined();
     expect((await createBackupZip()).backup.modules).toBeDefined();
+  });
+});
+
+describe("a module's settings by name", () => {
+  it('carries only the listed keys, and a restore sets only listed keys not set here', async () => {
+    const config = openModuleConfigDb(OWNER.accountId, 'pos').table('config');
+    await config.bulkPut([
+      { key: 'receipt.footerText', value: 'Thanks!' },
+      { key: 'receipt.autoPrint', value: true },
+      { key: 'sumup.affiliateKey', value: 'sup_sk_TOPSECRET' },
+    ]);
+    const hook = { label: 'receipt', config: ['receipt.footerText', 'receipt.autoPrint', 'receipt.logoSize'] };
+    registerBackupPart('pos', hook);
+    const { blob, backup } = await createBackupZip();
+    expect(backup.modules?.pos).toMatchObject({ rows: 2, config: [{ key: 'receipt.footerText', value: 'Thanks!' }, { key: 'receipt.autoPrint', value: true }] });
+    expect(JSON.stringify(backup)).not.toContain('TOPSECRET');
+
+    // Here since: the footer changed; a file that also tries to set the key.
+    await config.clear();
+    await config.put({ key: 'receipt.footerText', value: 'Newer' });
+    const loaded = await readBackupFile(blob);
+    (loaded.raw as { modules: { pos: { config: unknown[] } } }).modules.pos.config.push({ key: 'sumup.affiliateKey', value: 'planted' });
+    const result = await restoreBackup(loaded.raw, loaded.files);
+    expect(result.modules).toEqual([{ moduleId: 'pos', label: 'receipt', status: 'restored', restored: 1, skipped: 0 }]);
+    expect((await config.get('receipt.footerText'))?.value).toBe('Newer');
+    expect((await config.get('receipt.autoPrint'))?.value).toBe(true);
+    expect(await config.get('sumup.affiliateKey')).toBeUndefined();
+    await deleteModuleDb(OWNER.accountId, 'pos-config');
   });
 });
 

@@ -53,4 +53,3 @@ export * from './loyalty';
 export * from './retention';
 export * from './books-csv';
 export * from './waiting-cash';
-export * from './backup-config';

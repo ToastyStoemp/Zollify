@@ -2,15 +2,23 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { BackupReader, BackupWriter, Sdk } from '@zollify/sdk';
 
 /**
- * The till's part of a backup: the receipt and terminal set up by hand, and
- * the warnings about cards charged without a sale. Never the SumUp key,
- * copies of the server's branding and rates, or the printer and camera
- * this phone paired with.
+ * The till's part of a backup: the receipt and terminal set up by hand (by
+ * name, copied by the shell) and the warnings about cards charged without a
+ * sale (backup.ts). Never the SumUp key, copies of the server's branding and
+ * rates, or the printer and camera this phone paired with.
  */
 
 const { setSdk } = await import('../runtime');
-const { default: posBackup, POS_BACKUP_KEYS } = await import('../backup');
+const { default: posBackup } = await import('../backup');
+const { POS_BACKUP_KEYS } = await import('../backup-keys');
 const { lateApprovals } = await import('../lib/late-approvals');
+const { RECEIPT_KEYS } = await import('../receipt');
+const { CARD_IN_BASE_KEY } = await import('../cart');
+const go2 = await import('../payments/mypos-go2');
+const { SMARTPOS_TERMINAL_SETTING } = await import('../payments/nexi-smartpos');
+const { SUMUP_READER_SETTING } = await import('../payments/sumup-cloud');
+const { SUMUP_KEY_SETTING } = await import('../payments/sumup');
+const { REMOTE_CARBON_DEVICE_KEY } = await import('../payments/mypos-carbon-remote');
 
 function memory() {
   const tables = new Map<string, unknown[]>();
@@ -42,66 +50,40 @@ const late = { id: 'late-1', at: 5, terminal: 'GO2', amount: 25, currency: 'EUR'
 
 beforeEach(() => useDevice());
 
-describe("the till's part", () => {
-  it('round-trips the receipt, the terminal and the late-card warnings onto a new phone', async () => {
-    useDevice({
-      activeProvider: 'mypos-go2',
-      customMethods: ['TWINT'],
-      'receipt.footerText': 'Thanks!',
-      'receipt.logoB64': 'iVBORw0KGgo=',
-      'receipt.fields': { address: true },
-      'mypos.go2.host': '192.168.1.20',
-      'payments.lateApprovals': [late],
-    });
+describe("the till's settings in a backup", () => {
+  it('are the receipt and terminal keys as the code names them', () => {
+    const { printerAddress: _a, printerName: _n, ...receipt } = RECEIPT_KEYS;
+    expect([...POS_BACKUP_KEYS].sort()).toEqual(
+      ['activeProvider', 'customMethods', CARD_IN_BASE_KEY, ...Object.values(receipt), go2.GO2_TRANSPORT_SETTING, go2.GO2_HOST_SETTING, go2.GO2_PORT_SETTING, SMARTPOS_TERMINAL_SETTING, SUMUP_READER_SETTING, REMOTE_CARBON_DEVICE_KEY].sort(),
+    );
+  });
+
+  it('never name a key, a copy of the server, or a paired device', () => {
+    for (const key of [SUMUP_KEY_SETTING, 'sumup.serverAffiliateKey', 'cache.branding', 'cache.receiptLinks', 'receipt.serverLogoCache', 'receipt.serverPrintLogoCache', RECEIPT_KEYS.printerAddress, RECEIPT_KEYS.printerName, 'cameraDeviceId', 'testMode', 'payments.lateApprovals']) {
+      expect(POS_BACKUP_KEYS).not.toContain(key);
+    }
+    expect(POS_BACKUP_KEYS.some((k) => k.startsWith('fx.') || k.startsWith('cache.'))).toBe(false);
+  });
+});
+
+describe('the late-card warnings', () => {
+  it('round-trip onto a new phone and show at once', async () => {
+    useDevice({ 'payments.lateApprovals': [late], 'sumup.affiliateKey': 'sup_sk_SECRET' });
     const m = memory();
     await posBackup.export(m.writer);
+    expect(JSON.stringify([...m.tables.values()])).not.toContain('SECRET');
 
     useDevice();
-    const result = await posBackup.restore(m.reader, { version: 1, sameAccount: true, exportedAt: 'x' });
-    expect(result.restored).toBe(7);
-    expect(store.get('activeProvider')).toBe('mypos-go2');
-    expect(store.get('receipt.footerText')).toBe('Thanks!');
-    expect(store.get('mypos.go2.host')).toBe('192.168.1.20');
+    expect(await posBackup.restore(m.reader, { version: 1, sameAccount: true, exportedAt: 'x' })).toEqual({ restored: 1 });
     expect(store.get('payments.lateApprovals')).toEqual([late]);
-    // On the till's screen at once.
     expect(lateApprovals.value.map((a) => a.id)).toEqual(['late-1']);
   });
 
-  it('never carries a key, a copy of the server, or a paired device', async () => {
-    useDevice({
-      'sumup.affiliateKey': 'sup_sk_SECRET',
-      'sumup.serverAffiliateKey': 'sup_sk_SERVER',
-      'cache.branding': { logo: 'x', footer: 'y' },
-      'cache.receiptLinks': { instagram: 'z' },
-      'receipt.serverLogoCache': 'abc',
-      'receipt.serverPrintLogoCache': 'abc',
-      'fx.latest.EUR-CHF': { rate: 0.9, at: 1 },
-      'receipt.printerAddress': 'AA:BB:CC',
-      'receipt.printerName': 'Thermal',
-      cameraDeviceId: 'cam-1',
-      testMode: true,
-      'receipt.autoPrint': true,
-    });
+  it('are added to those here, never replacing one', async () => {
     const m = memory();
-    await posBackup.export(m.writer);
-    const written = JSON.stringify([...m.tables.values()]);
-    expect(written).not.toMatch(/SECRET|SERVER|AA:BB|cam-1|fx\.latest|cache\.|serverLogo|testMode/);
-    expect(m.tables.get('config')).toEqual([{ key: 'receipt.autoPrint', value: true }]);
-    for (const key of ['sumup.affiliateKey', 'receipt.printerAddress', 'cameraDeviceId']) expect(POS_BACKUP_KEYS).not.toContain(key);
-  });
-
-  it('keeps what is set here, ignores keys it does not list, and adds warnings it does not have', async () => {
-    const m = memory();
-    await m.writer.rows('config', [
-      { key: 'receipt.footerText', value: 'Old footer' },
-      { key: 'sumup.affiliateKey', value: 'planted' },
-    ]);
-    await m.writer.rows('lateApprovals', [late, { ...late, id: 'late-2' }]);
-    useDevice({ 'receipt.footerText': 'New footer', 'payments.lateApprovals': [late] });
-    const result = await posBackup.restore(m.reader, { version: 1, sameAccount: false, exportedAt: 'x' });
-    expect(result.restored).toBe(1);
-    expect(store.get('receipt.footerText')).toBe('New footer');
-    expect(store.has('sumup.affiliateKey')).toBe(false);
+    await m.writer.rows('lateApprovals', [late, { ...late, id: 'late-2' }, { junk: true }]);
+    useDevice({ 'payments.lateApprovals': [late] });
+    expect(await posBackup.restore(m.reader, { version: 1, sameAccount: false, exportedAt: 'x' })).toEqual({ restored: 1 });
     expect((store.get('payments.lateApprovals') as { id: string }[]).map((a) => a.id)).toEqual(['late-1', 'late-2']);
   });
 });

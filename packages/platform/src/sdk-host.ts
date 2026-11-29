@@ -21,7 +21,7 @@ import {
 } from '@zollify/sdk';
 import type { ContributionRegistry } from './contributions';
 import type { PlatformEventBus } from './events';
-import { closeModuleDb, openModuleDb } from './module-db';
+import { MODULE_CONFIG_TABLE, closeModuleDb, openModuleConfigDb, openModuleDb } from './module-db';
 import { authFetch, getAccount, getApiBase, onAccountChange } from './session';
 import { canLockTill, lockTill, switchByBadge } from './till-lock';
 import { askLookups } from './till-lookup';
@@ -231,8 +231,7 @@ const coreData: import('@zollify/sdk').DataApi = {
   },
 };
 
-const CONFIG_STORE = 'config';
-const CONFIG_SCHEMA: StoreSchema = { [CONFIG_STORE]: 'key' };
+const CONFIG_STORE = MODULE_CONFIG_TABLE;
 
 /** The open till, when there is one - the module that sells registers here. */
 let tillReceiver: ((line: Omit<TillLine, 'ref'> & { ref?: SaleLineRef }) => boolean) | null = null;
@@ -275,7 +274,7 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
 
   const configTable = (): Dexie => {
     const account = requireAccount();
-    configDb ??= openModuleDb(account.accountId, `${moduleId}-config`, CONFIG_SCHEMA);
+    configDb ??= openModuleConfigDb(account.accountId, moduleId);
     return configDb;
   };
 

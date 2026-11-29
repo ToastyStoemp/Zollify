@@ -1,6 +1,9 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
 
+/** The settings a backup carries. The sheet's order is the browser's own (localStorage) and stays out. */
+export const BACKUP_CONFIG_KEYS: readonly string[] = ['cardSize', 'showSku'];
+
 /**
  * Price Cards - printable price tags for the table.
  *
@@ -26,8 +29,8 @@ export default defineModule({
     sdk.nav.add({ routeName: 'index', group: 'stock', label: 'Price sheet', icon: 'tag', order: 140 });
     sdk.nav.add({ routeName: 'cards', group: 'stock', label: 'Price cards', icon: 'tag', order: 141 });
     sdk.settings.panel({ id: 'plugin', label: 'Photoshop plugin', minRole: 'admin', component: () => import('./views/PluginSettings.vue') });
-    // Its settings go into every backup (backup.ts, loaded only when one is made or restored).
-    sdk.backup?.({ label: 'price card size and layout', load: () => import('./backup').then((m) => m.default) });
+    // Its settings go into every backup, by name (BACKUP_CONFIG_KEYS).
+    sdk.backup?.({ label: 'price card size and layout', config: BACKUP_CONFIG_KEYS });
     sdk.log.info('price-cards module ready');
   },
 

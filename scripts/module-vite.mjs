@@ -74,7 +74,7 @@ export function moduleViteConfig(dir) {
     plugins: [vue(), inlineCss(moduleName)],
     build: {
       // Same floor as the shell (apps/web/vite.config.ts): a module runs in the same WebView.
-      target: 'chrome92',
+      target: 'chrome89',
       outDir: resolve(dir, 'dist'),
       emptyOutDir: true,
       // Sourcemaps are published alongside the bundle; they make a failure in a

@@ -25,13 +25,14 @@
 
   /**
    * The oldest Chrome / Android System WebView the app runs on. Only shown in
-   * the notice - what decides is the feature checks below. What sets it:
-   * crypto.randomUUID (Chrome 92), used for every sale's id; import maps
-   * (Chrome 89) and the build's syntax (logical assignment, Chrome 85) are
-   * below it. Keep it the same as `build.target` in apps/web/vite.config.ts
-   * and scripts/module-vite.mjs.
+   * the notice - what decides is the feature checks below. What sets it is
+   * import maps (Chrome 89), which nothing can stand in for. The newer calls
+   * the app makes (crypto.randomUUID, .at(), Object.hasOwn - Chrome 92 and 93)
+   * are filled in by src/compat.ts, so they are not checked here. Keep it the
+   * same as `build.target` in apps/web/vite.config.ts and
+   * scripts/module-vite.mjs.
    */
-  var MIN_CHROME = 92;
+  var MIN_CHROME = 89;
 
   /**
    * How long after the page's load event the app may still be unmounted. The
@@ -78,24 +79,12 @@
     return browser.version !== null && browser.version >= 89;
   }
 
-  /**
-   * crypto.randomUUID names every sale, device and outbox entry. It also only
-   * exists on a secure origin, whatever the browser's age - a page opened over
-   * plain http on a LAN address is a set-up problem, not an old WebView, and
-   * is not this notice's to report.
-   */
-  function supportsRandomUuid(win) {
-    if (win.isSecureContext === false) return true;
-    return !!win.crypto && typeof win.crypto.randomUUID === 'function';
-  }
-
   /** What the app needs that this browser does not have, in plain names. Empty means it can run. */
   function findProblems(win) {
     var browser = parseBrowser(win.navigator && win.navigator.userAgent);
     var problems = [];
     if (!supportsModules(win)) problems.push('JavaScript modules');
     if (!supportsImportMaps(win, browser)) problems.push('import maps');
-    if (!supportsRandomUuid(win)) problems.push('crypto.randomUUID');
     return problems;
   }
 

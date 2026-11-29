@@ -40,7 +40,7 @@ const find = (root: FakeNode, id: string): FakeNode | null =>
   root.id === id ? root : root.children.reduce<FakeNode | null>((hit, child) => hit ?? find(child, id), null);
 const textOf = (root: FakeNode): string => [root.text, ...root.children.map(textOf)].join(' ');
 
-interface Env { ua?: string; modules?: boolean; supports?: ((type: string) => boolean) | null; randomUuid?: boolean; secure?: boolean }
+interface Env { ua?: string; modules?: boolean; supports?: ((type: string) => boolean) | null; randomUuid?: boolean }
 
 /** A window and document as some browser would offer them, and the script already run against them. */
 function run(env: Env = {}) {
@@ -59,7 +59,6 @@ function run(env: Env = {}) {
   const window: Record<string, unknown> = {
     navigator: { userAgent: env.ua ?? UA_MODERN },
     HTMLScriptElement,
-    isSecureContext: env.secure ?? true,
     crypto: env.randomUuid === false ? {} : { randomUUID: () => 'id' },
     addEventListener: listen,
     setTimeout: (fn: () => void) => timers.push(fn),
@@ -121,12 +120,12 @@ describe('webview start check', () => {
 
   it('names the WebView and what to do when import maps are missing', () => {
     const page = run({ ua: UA_CARBON, supports: null, randomUuid: false });
-    expect(page.api.findProblems(page.window)).toEqual(['import maps', 'crypto.randomUUID']);
+    expect(page.api.findProblems(page.window)).toEqual(['import maps']);
     page.finishLoading();
     expect(page.notice()).toContain('Zollify cannot run on this device yet');
     expect(page.notice()).toContain(`Found: Android System WebView 69 on Android 9. Needed: version ${page.api.minChrome} or newer.`);
     expect(page.notice()).toContain('Play Store');
-    expect(page.notice()).toContain('Missing: import maps, crypto.randomUUID');
+    expect(page.notice()).toContain('Missing: import maps');
   });
 
   it('believes the browser over its version when it can say whether it has import maps', () => {
@@ -136,20 +135,21 @@ describe('webview start check', () => {
 
   it('goes by version for Chrome 89 to 95, which have import maps but cannot say so', () => {
     const old = run({ ua: uaChrome(88), supports: null });
-    const fine = run({ ua: uaChrome(92), supports: null });
+    const fine = run({ ua: uaChrome(89), supports: null });
     expect(old.api.findProblems(old.window)).toEqual(['import maps']);
     expect(fine.api.findProblems(fine.window)).toEqual([]);
   });
 
   it('reports a browser without module scripts', () => {
     const page = run({ ua: UA_CARBON, modules: false, supports: null, randomUuid: false });
-    expect(page.api.findProblems(page.window)).toEqual(['JavaScript modules', 'import maps', 'crypto.randomUUID']);
+    expect(page.api.findProblems(page.window)).toEqual(['JavaScript modules', 'import maps']);
   });
 
-  it('does not call a plain-http page an old browser', () => {
-    // crypto.randomUUID is missing there on every browser; that is a set-up problem with its own symptoms.
-    const page = run({ secure: false, randomUuid: false });
+  it('does not hold a missing crypto.randomUUID against the browser', () => {
+    // Chrome 89 to 91 lack it, and so does any browser on plain http; src/compat.ts fills it in either way.
+    const page = run({ ua: uaChrome(89), supports: null, randomUuid: false });
     expect(page.api.findProblems(page.window)).toEqual([]);
+    expect(page.api.minChrome).toBe(89);
   });
 
   it('says the app did not start, with the first error, when the page loaded and nothing mounted', () => {

@@ -1,6 +1,7 @@
 import type { ExpenseDetail, SalesEvent, SplitMethod, TravelRates } from '@zollify/shared';
 import { sdk } from './runtime';
 import type { BookingPayload } from './engine/clusters';
+import type { QueuedExpense } from './expense-queue';
 
 /** Typed wrapper over this module's server half at `/api/m/tax/…`. */
 
@@ -111,6 +112,38 @@ export interface InvoiceScan {
   remainingToday: number;
 }
 
+/**
+ * The categories as the server knows them (ids are stable: added, never renamed), so Add an
+ * expense works with no connection. The server's own list replaces this whenever it answers.
+ */
+export const KNOWN_CATEGORIES: { id: string; label: string }[] = [
+  { id: 'booth', label: 'Booth / table fee' },
+  { id: 'travel', label: 'Travel (tickets, fuel, tolls)' },
+  { id: 'mileage', label: 'Mileage (own car)' },
+  { id: 'accommodation', label: 'Accommodation' },
+  { id: 'perdiem', label: 'Per diems (meals)' },
+  { id: 'food', label: 'Food and drinks' },
+  { id: 'shipping', label: 'Shipping and freight' },
+  { id: 'customs', label: 'Customs and duties' },
+  { id: 'marketing', label: 'Marketing and printing' },
+  { id: 'furniture', label: 'Booth furniture and rental' },
+  { id: 'staff', label: 'Staff and helpers' },
+  { id: 'insurance', label: 'Insurance' },
+  { id: 'fees', label: 'Fees (payment, platform)' },
+  { id: 'stock', label: 'Stock bought for the event' },
+  { id: 'other', label: 'Other' },
+];
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** A receipt of up to 10 MB on a weak connection takes longer than an ordinary request may. */
+const SEND_TIMEOUT_MS = 20_000;
+const SEND_WITH_RECEIPT_TIMEOUT_MS = 120_000;
+
 const q = (params: Record<string, string | undefined>): string =>
   '?' + new URLSearchParams(Object.fromEntries(Object.entries(params).filter((e): e is [string, string] => Boolean(e[1])))).toString();
 
@@ -172,6 +205,14 @@ export const api = {
   expenses: (eventId?: string) => sdk().http.get<{ categories: { id: string; label: string }[]; expenses: Expense[] }>('ledger/expenses' + q({ eventId })),
   /** The categories alone - all a staff member's quick expense may read. */
   categories: () => sdk().http.get<{ categories: { id: string; label: string }[] }>('ledger/categories'),
+  /** A queued quick expense, under its own id and with its receipt: sending it again records nothing new. */
+  sendQueuedExpense: (row: QueuedExpense) =>
+    sdk().http.post<{ expense: Expense; duplicate: boolean }>(
+      'ledger/expenses',
+      { ...row.body, id: row.id, ...(row.receipt ? { invoice: { base64: toBase64(row.receipt.bytes), filename: row.receipt.name } } : {}) },
+      // The shell's request takes a time limit beside the fetch options.
+      { timeoutMs: row.receipt ? SEND_WITH_RECEIPT_TIMEOUT_MS : SEND_TIMEOUT_MS } as RequestInit,
+    ),
   addExpense: (e: Partial<Expense>) => sdk().http.post<{ expense: Expense }>('ledger/expenses', e),
   updateExpense: (id: string, e: Partial<Expense>) => sdk().http.put<{ expense: Expense }>(`ledger/expenses/${id}`, e),
   deleteExpense: (id: string) => sdk().http.del<{ ok: true }>(`ledger/expenses/${id}`),

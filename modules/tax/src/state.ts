@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
-import type Dexie from 'dexie';
 import { sdk } from './runtime';
+import { forgetLocalDb, localDb } from './local-db';
 import { api, type Booking, type TaxStatus } from './api';
 import type { Cluster, MatchedEvent } from './engine/types';
 import type { TidNames } from './engine/parse';
@@ -12,19 +12,8 @@ import type { TidNames } from './engine/parse';
  * over, which at month-end was the most annoying thing about it.
  */
 
-interface ClusterRow {
-  key: string;
-  clusters: Cluster[];
-  tidNames: TidNames;
-  updatedAt: number;
-}
-
-let db: (Dexie & { work: Dexie.Table<ClusterRow, string> }) | null = null;
 const WORK_KEY = 'current';
-
-function store() {
-  return (db ??= sdk().db({ work: 'key' }, 1) as Dexie & { work: Dexie.Table<ClusterRow, string> });
-}
+const store = localDb;
 
 export const clusters = ref<Cluster[]>([]);
 export const tidNames = ref<TidNames>({});
@@ -76,7 +65,7 @@ export function refreshEvents(): void {
 }
 
 export function resetState(): void {
-  db = null;
+  forgetLocalDb();
   clusters.value = [];
   tidNames.value = {};
   status.value = null;

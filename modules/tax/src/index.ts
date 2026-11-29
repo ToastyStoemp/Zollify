@@ -1,6 +1,7 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
 import { resetState } from './state';
+import { startOutbox, stopOutbox } from './outbox';
 
 /**
  * Tax - the books (the ZollTax port).
@@ -49,10 +50,13 @@ export default defineModule({
       minRole: 'admin',
       order: 200,
     });
+    // Quick expenses typed in without a connection go out from here, in the background.
+    startOutbox();
     sdk.log.info('tax module ready');
   },
 
   teardown() {
+    stopOutbox();
     resetState();
     clearSdk();
   },

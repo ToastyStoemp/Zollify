@@ -1,3 +1,5 @@
+// First, before anything that might call what it fills in - see compat.ts.
+import './compat';
 import { createApp } from 'vue';
 import {
   applyStoredTheme,

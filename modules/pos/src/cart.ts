@@ -182,7 +182,18 @@ const marketRateNow = (): { rate: number; at: number } | null =>
     : null;
 export const cardInBase = computed(() => cardFx.enabled && isConverting.value);
 /** Cards are to be charged in the base currency, but this device has never had a rate for the pair. */
-export const cardRateMissing = computed(() => cardInBase.value && !cardFx.rate);
+/**
+ * A kept rate older than this is not used for a card: a tablet that was
+ * offline for weeks must not charge at a weeks-old rate. The card is then
+ * charged as if the device had no rate at all (see noCardRateText).
+ */
+export const CARD_RATE_MAX_AGE_MS = 7 * 86_400_000;
+/** The kept card rate, when it is recent enough to charge at; null otherwise. */
+function usableCardRate(): number | null {
+  return cardFx.rate && Date.now() - cardFx.at < CARD_RATE_MAX_AGE_MS ? cardFx.rate : null;
+}
+/** Cards are to be charged in the base currency, but this device has no rate for the pair recent enough to use. */
+export const cardRateMissing = computed(() => cardInBase.value && !usableCardRate());
 /**
  * Said when cards are to be charged in the base currency and this device has
  * never had a market rate for the pair. The card is then charged in the
@@ -192,7 +203,10 @@ export const cardRateMissing = computed(() => cardInBase.value && !cardFx.rate);
  * another). The event's own rate is never used for a card - it is a pricing
  * convenience, often a round 1:1, and would over- or undercharge.
  */
-export const noCardRateText = (): string => `No ${cart.baseCurrency}/${cart.currency} rate on this device yet - the card is charged in ${cart.currency}, the price as shown.`;
+export const noCardRateText = (): string =>
+  cardFx.rate
+    ? `The ${cart.baseCurrency}/${cart.currency} rate on this device is from ${new Date(cardFx.at).toLocaleDateString()}, too old to use - the card is charged in ${cart.currency}, the price as shown.`
+    : `No ${cart.baseCurrency}/${cart.currency} rate on this device yet - the card is charged in ${cart.currency}, the price as shown.`;
 
 /**
  * Which rate a card was charged at, for the sale record: the market rate this
@@ -202,7 +216,7 @@ export const noCardRateText = (): string => `No ${cart.baseCurrency}/${cart.curr
  */
 export function cardRateSource(): CardRateSource | undefined {
   if (!cardInBase.value) return undefined;
-  return cardFx.rate ? 'market' : 'none';
+  return usableCardRate() ? 'market' : 'none';
 }
 
 /**
@@ -242,8 +256,9 @@ export async function loadCardFx(): Promise<void> {
 
 /** What a local-currency amount comes to on the card, in the base currency. Null when not charging cards in base. */
 export function cardSettlement(localAmount: number): CardSettlement | null {
-  if (!cardInBase.value || !cardFx.rate) return null;
-  return { amount: round2(localAmount / cardFx.rate), currency: cart.baseCurrency, rate: cardFx.rate, rateAt: cardFx.at };
+  const rate = usableCardRate();
+  if (!cardInBase.value || !rate) return null;
+  return { amount: round2(localAmount / rate), currency: cart.baseCurrency, rate, rateAt: cardFx.at };
 }
 
 /**

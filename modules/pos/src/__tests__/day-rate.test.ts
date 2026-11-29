@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Sdk } from '@zollify/sdk';
 import { setSdk } from '../runtime';
 import { REFRESH_TIMEOUT_MS, RETRY_AFTER_MS, keptRate, onDayRate, refreshRate, resetDayRates } from '../lib/day-rate';
-import { cardFx, cardSettlement, cart, loadCardFx, marketFx, CARD_IN_BASE_KEY } from '../cart';
+import { cardFx, cardRateMissing, cardRateSource, cardSettlement, cart, loadCardFx, marketFx, noCardRateText, CARD_IN_BASE_KEY } from '../cart';
 
 /**
  * The day's exchange rate, kept on the device. The till reads the kept rate
@@ -117,11 +117,13 @@ describe('a refresh in the background', () => {
 describe('opening the till on a stalled connection', () => {
   it('has the kept rate at once and charges cards at it, with the refresh still unanswered', async () => {
     store[CARD_IN_BASE_KEY] = true;
-    store['fx.latest.EUR:SEK'] = { rate: 11.13, at: 1000 };
+    // Kept an hour ago: recent enough to charge at (CARD_RATE_MAX_AGE_MS).
+    const at = Date.now() - 3_600_000;
+    store['fx.latest.EUR:SEK'] = { rate: 11.13, at };
     await loadCardFx();
-    expect(cardFx).toMatchObject({ enabled: true, rate: 11.13, at: 1000 });
+    expect(cardFx).toMatchObject({ enabled: true, rate: 11.13, at });
     // What the card is charged, and which rate from when - for the books.
-    expect(cardSettlement(115)).toEqual({ amount: 10.33, currency: 'EUR', rate: 11.13, rateAt: 1000 });
+    expect(cardSettlement(115)).toEqual({ amount: 10.33, currency: 'EUR', rate: 11.13, rateAt: at });
     expect(asked).toBe(1);
   });
 
@@ -143,5 +145,32 @@ describe('opening the till on a stalled connection', () => {
     answer!({ rate: 11.4, at: 9000 });
     await vi.advanceTimersByTimeAsync(0);
     expect(cardFx.rate).toBeNull();
+  });
+});
+
+describe('a kept rate that is too old for a card', () => {
+  const DAY = 86_400_000;
+  const keptAgo = (ms: number): void => {
+    Object.assign(cardFx, { enabled: true, rate: 11.5, at: Date.now() - ms });
+  };
+
+  it('is used up to seven days old', () => {
+    keptAgo(7 * DAY - 60_000);
+    expect(cardSettlement(115)).toMatchObject({ amount: 10, currency: 'EUR', rate: 11.5 });
+    expect(cardRateSource()).toBe('market');
+    expect(cardRateMissing.value).toBe(false);
+  });
+
+  it('is not used past seven days: the card is charged in the event currency, as with no rate', () => {
+    keptAgo(7 * DAY + 60_000);
+    expect(cardSettlement(115)).toBeNull();
+    expect(cardRateSource()).toBe('none');
+    expect(cardRateMissing.value).toBe(true);
+    expect(noCardRateText()).toMatch(/too old to use - the card is charged in SEK, the price as shown/);
+  });
+
+  it('says plainly when there was never a rate', () => {
+    Object.assign(cardFx, { enabled: true, rate: null, at: 0 });
+    expect(noCardRateText()).toMatch(/^No EUR\/SEK rate on this device yet/);
   });
 });

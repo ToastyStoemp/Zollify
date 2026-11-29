@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildGateway, redactSaleLines, redactionLog, saleMessage } from '@zollify/server-core';
-import type { ServerOp, Transaction } from '@zollify/shared';
+import { WORKSHOP_SIGNUP_KEEP_DAYS, type ServerOp, type Transaction } from '@zollify/shared';
 import { loyaltyServerModule, setWalletFetch } from '../modules/loyalty';
 import { resetWalletTokens } from '../modules/google-wallet';
 import { commissionsServerModule } from '../modules/commissions';
@@ -377,16 +377,19 @@ describe('workshop bookings', () => {
   it('are kept for a period after the workshop, then erased by the server itself', () => {
     const db = app.zollify.db;
     const DAY = 86_400_000;
+    // A year, so last year's participants can be invited to this year's workshop.
+    const KEEP = WORKSHOP_SIGNUP_KEEP_DAYS;
+    expect(KEEP).toBe(365);
     const held = Date.parse(`${day}T00:00:00Z`);
     // Not while the workshop is still to come, nor in the months after it.
     expect(sweepSignups(db, Date.now())).toBe(0);
-    expect(sweepSignups(db, held + 179 * DAY)).toBe(0);
+    expect(sweepSignups(db, held + (KEEP - 1) * DAY)).toBe(0);
     // The period also runs from the day the rule arrived on the server: deploying erases nothing.
     db.prepare('UPDATE consignment_signup_retention SET since = ?').run(held + 100 * DAY);
-    expect(sweepSignups(db, held + 250 * DAY)).toBe(0);
+    expect(sweepSignups(db, held + (KEEP + 70) * DAY)).toBe(0);
     db.prepare('UPDATE consignment_signup_retention SET since = 1').run();
-    expect(sweepSignups(db, held + 181 * DAY)).toBe(1);
-    expect(sweepSignups(db, held + 181 * DAY)).toBe(0);
+    expect(sweepSignups(db, held + (KEEP + 1) * DAY)).toBe(1);
+    expect(sweepSignups(db, held + (KEEP + 1) * DAY)).toBe(0);
     expect(signups()).toEqual([]);
     expect(wholeLog()).not.toContain('Bartholomea');
     expect(redactionLog(db, accountId).filter((r) => r.what === 'workshop booking' && r.by === null).length).toBeGreaterThan(0);

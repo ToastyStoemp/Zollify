@@ -153,11 +153,13 @@ export const signupLineKey = (signupId: string): string => `signup:${signupId}`;
 export const workshopPlaceLineName = (workshopTitle: string): string => `Workshop place - ${workshopTitle.trim() || 'workshop'}`;
 /**
  * How long a booking (name, email, note) is kept after the day of its
- * workshop, before the server erases it by itself. Long enough for a refund,
- * a complaint or a waitlist follow-up, far shorter than "for ever", which is
- * what it used to be. The sale that paid for the place stays, without the name.
+ * workshop, before the server erases it by itself. A year: a shop that holds
+ * a workshop every year invites last year's participants to the next one,
+ * and a refund or a complaint is long settled by then. Far shorter than "for
+ * ever", which is what it used to be. The sale that paid for the place stays,
+ * without the name.
  */
-export const WORKSHOP_SIGNUP_KEEP_DAYS = 180;
+export const WORKSHOP_SIGNUP_KEEP_DAYS = 365;
 /** What such a line reads once the booking was erased, and the workshop with it may be gone. */
 export const WORKSHOP_PLACE_REDACTED_LABEL = 'Workshop place';
 

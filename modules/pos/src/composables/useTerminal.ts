@@ -16,8 +16,11 @@ export function useTerminal(toast: Toast) {
   const terminalConnected = ref<boolean | null>(null); // null = still checking
   const terminalDetail = ref('');
   let statusTimer: ReturnType<typeof setInterval> | undefined;
-  async function refreshTerminalStatus(): Promise<void> {
-    if (!hasTerminal.value) return;
+  // An online terminal answers this over the network. On a stalled connection
+  // each check hangs for its full limit, and a new one every 5 s would stack
+  // up on the same few connections the payment itself needs - so one at a time.
+  let checking: Promise<void> | null = null;
+  async function checkStatus(): Promise<void> {
     try {
       const s = await provider.value.getStatus();
       terminalConnected.value = s.connected;
@@ -26,6 +29,11 @@ export function useTerminal(toast: Toast) {
       terminalConnected.value = false;
       terminalDetail.value = String(err);
     }
+  }
+  function refreshTerminalStatus(): Promise<void> {
+    if (!hasTerminal.value) return Promise.resolve();
+    checking ??= checkStatus().finally(() => (checking = null));
+    return checking;
   }
   function tapTerminalState(): void {
     void refreshTerminalStatus();

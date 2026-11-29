@@ -40,6 +40,7 @@ import { imageUrl, importProductImage } from './core/images';
 import { onPaymentMessage, realtimeConnected, sendDisplayCart, sendPaymentMessage } from './core/realtime';
 import { deviceId } from './core/device';
 import { forgetLineDetails, lineDetails, registerLineDescriber } from './core/line-details';
+import { registerSignOutGuard } from './core/sign-out-guards';
 import { fetchHistoricalRates, fetchLatestRate } from './core/exchange-rate';
 import { loadAfterSalePrefs, publicUrlFor, receiptUrlFor } from './core/after-sale';
 import { logDiagnostic, sendDiagnosticLog } from './core/diagnostics';
@@ -375,6 +376,12 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
     onAccountChange(handler) {
       guard();
       const off = onAccountChange(handler);
+      subscriptions.push(off);
+      return off;
+    },
+    beforeSignOut(signOutGuard) {
+      guard();
+      const off = registerSignOutGuard(moduleId, signOutGuard);
       subscriptions.push(off);
       return off;
     },

@@ -48,6 +48,7 @@ export type {
   EventName,
   EventPayload,
   Unsubscribe,
+  SignOutGuard,
   EventBus,
   HttpError,
   HttpClient,

@@ -32,6 +32,7 @@ import { followArtistChanges, migrateSharing, registerSharing, syncShared } from
 import { booksForArtist, booksSettings, feesOf, migrateBooks, registerBooks } from './consignment-books';
 import { migrateStock, registerStock, stockForArtist } from './consignment-stock';
 import { announceConsignedSales, consignmentSummary, followStoreDiscounts, registerArtistDiscounts } from './consignment-discounts';
+import { bookFromOps, migrateTillPlaces } from './consignment-till-places';
 
 /**
  * Consignment - the server half.
@@ -56,7 +57,7 @@ export const ARTIST_MODULE_ID = 'consignment-artist';
 export type Side = 'store' | 'artist';
 
 /** All a staff account may call: the till's view of workshops, rent and artists' items. */
-const TILL_ROUTES = new Set(['GET /till/workshops', 'GET /till/rent', 'POST /workshops/:id/signups', 'POST /signups/names', 'POST /scan']);
+const TILL_ROUTES = new Set(['GET /till/workshops', 'GET /till/rent', 'POST /workshops/:id/signups', 'POST /signups/names', 'POST /signups/details', 'POST /scan']);
 const LINK_TTL = 14 * 24 * 3600 * 1000;
 
 function migrate(db: Database.Database): void {
@@ -142,6 +143,9 @@ const CONSIGNMENT_TABLES: AccountTable[] = [
   erased('consignment_payouts', 'Payouts made to artists', 'artists (consignors)', 'rows', { books: PAYOUT_BOOKS }),
   erased('consignment_planner', 'Shelf plan, workshops and setups per artist', 'artists (consignors)', 'rows'),
   erased('consignment_signups', 'People signed up for a workshop on the public page: name, email', 'customers (workshop visitors)', withoutCredentials('tokenHash')),
+  // Which sale line booked which place at the till (consignment-till-places.ts): ids and counts, never who.
+  // Erased with the booth's data; kept while it lasts so a replayed sale never books a place again, even one erased since.
+  erased('consignment_till_places', 'Workshop places sold at the till: which sale line booked which place, how many, and whether the workshop was already full', 'none', 'rows'),
   erased('consignment_public', 'The token of the public workshop page', 'none', { omit: 'Only the token of a public page: a link that stops working with the account, not a record' }),
   erased('consignment_shares', "Which of an artist's products a store may sell", 'none', 'rows'),
   erased('consignment_pricing', 'Price agreements per artist', 'none', 'rows'),
@@ -290,6 +294,7 @@ export const consignmentServerModule: ServerModule = {
     migrate(db);
     migratePlanner(db);
     migrateProgramme(db);
+    migrateTillPlaces(db);
     migrateSharing(db);
     migrateStock(db);
     migrateBooks(db);
@@ -319,6 +324,12 @@ export const consignmentServerModule: ServerModule = {
     followArtistChanges(svc, accountId, ops);
     followStoreDiscounts(svc, accountId, ops);
     announceConsignedSales(svc, accountId, ops);
+    // Places sold at the till are booked from the sale; a failure here is caught up on the next read.
+    try {
+      bookFromOps(svc, accountId, ops);
+    } catch {
+      // catchUpTillPlaces books it on the next read of the bookings, or at the next start.
+    }
   },
 
   /** Daily and weekly webhook summaries: artists' work in a store, and an artist's sales in stores. */

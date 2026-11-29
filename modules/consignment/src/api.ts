@@ -255,8 +255,12 @@ export const loadSignups = async (workshopId: string): Promise<Signup[]> =>
 /** `signal` lets the till let go of a booking it stopped waiting for (see till-server.ts). */
 export const addSignup = (workshopId: string, input: { name: string; email: string; seats: number; note: string; paid: boolean }, signal?: AbortSignal): Promise<{ signup: Signup; emailed: boolean }> =>
   sdk().http.post(`workshops/${encodeURIComponent(workshopId)}/signups`, input, signal ? { signal } : undefined);
-export const tillWorkshops = async (storeId: string, signal?: AbortSignal): Promise<(Workshop & { booked: number; unpaid: Signup[] })[]> =>
-  (await sdk().http.get<{ workshops: (Workshop & { booked: number; unpaid: Signup[] })[] }>(`till/workshops?storeId=${encodeURIComponent(storeId)}`, signal ? { signal } : undefined)).workshops;
+/** The till's list: workshops, who still owes, and the till sales whose places are counted in `booked` already. */
+export const tillWorkshops = (storeId: string, signal?: AbortSignal): Promise<{ workshops: (Workshop & { booked: number; waiting?: number; unpaid: Signup[] })[]; counted?: string[] }> =>
+  sdk().http.get(`till/workshops?storeId=${encodeURIComponent(storeId)}`, signal ? { signal } : undefined);
+/** Who places sold at the till are for, once the sales have synced - see lib/till-places.ts. */
+export const sendPlaceDetails = (details: { id: string; name: string; email: string }[], signal?: AbortSignal): Promise<{ done: string[]; waiting: string[]; gone: string[] }> =>
+  sdk().http.post('signups/details', { details }, signal ? { signal } : undefined);
 /** A rental the till can take rent for. */
 export interface TillRental {
   id: string;

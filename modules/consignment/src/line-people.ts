@@ -1,4 +1,4 @@
-import { SIGNUP_REF_KIND, signupLineKey, workshopLineSplit, workshopPlaceLineName, type Signup, type Workshop } from '@zollify/shared';
+import { SIGNUP_REF_KIND, signupLineKey, workshopLineSplit, workshopPlaceLineKey, workshopPlaceLineName, type Signup, type Workshop } from '@zollify/shared';
 import type { SaleLineDetail, TillLine } from '@zollify/sdk';
 import { sdk } from './runtime';
 
@@ -32,6 +32,28 @@ export function workshopTillLine(w: Pick<Workshop, 'title' | 'price' | 'hostCons
     unitPrice: w.price,
     ...workshopLineSplit(w),
     ref: { kind: SIGNUP_REF_KIND, id: s.id },
+  };
+}
+
+/**
+ * A place for someone with no booking yet, as the till sells it - with a
+ * connection or without. `signupId` is minted at the till; the server books
+ * the place under it when the sale syncs. As above, the sale keeps the
+ * workshop and the booking's id, never the name.
+ */
+export function walkInTillLine(
+  w: Pick<Workshop, 'id' | 'title' | 'price' | 'hostConsignorId' | 'hostSharePct'>,
+  p: { signupId: string; name: string; seats: number },
+): TillLine {
+  rememberParticipant({ id: p.signupId, name: p.name });
+  return {
+    key: workshopPlaceLineKey(w.id, p.signupId),
+    name: workshopPlaceLineName(w.title),
+    person: p.name,
+    qty: p.seats,
+    unitPrice: w.price,
+    ...workshopLineSplit(w),
+    ref: { kind: SIGNUP_REF_KIND, id: p.signupId },
   };
 }
 

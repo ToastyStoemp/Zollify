@@ -12,14 +12,16 @@ import { sdk } from './runtime';
  *
  * Nothing here is kept on the device: an artist's catalogue is on their own
  * account (the till already finds any item that is shared here), and a
- * stale list of unpaid places or rent owed could be charged twice.
+ * stale list of unpaid places or rent owed could be charged twice. The one
+ * exception is the workshops themselves, without anyone's booking, so a
+ * place sells offline (lib/till-places.ts, till-workshops.ts).
  */
 
 /** A scanned code the catalogue does not know: is it an artist's label? Below the till's 2.5 s for all modules. */
 export const SCAN_BUDGET_MS = 2000;
 /** Opening the Workshop or Rent sheet: the list to charge from. */
 export const SHEET_BUDGET_MS = 2500;
-/** Booking a walk-in's place - a tap, not a scan, so a little longer. */
+/** Handing the server who places sold here are for - a background step, so a little longer. */
 export const BOOKING_BUDGET_MS = 4000;
 /** After one unanswered question, how long the next ones do not even ask. */
 export const SERVER_BACKOFF_MS = 45_000;

@@ -31,6 +31,7 @@ import {
   resumeOffline,
   shellConfirm,
   signOutQuestion,
+  signOutWarnings,
   wipeAccountFromDevice,
   syncNow,
   syncState,
@@ -205,6 +206,10 @@ export const loader = new ModuleLoader({
 export async function signOutAndReload(): Promise<boolean> {
   const device = getDeviceAccount();
   if (pendingCount.value > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) await syncNow().catch(() => undefined);
+  // What modules still hold for the server (workshop names sold offline, say): handed over now if
+  // it can be, within a few seconds; what cannot is said, and the person may wait instead.
+  const lost = await signOutWarnings();
+  if (lost.length && !(await shellConfirm(`${lost.join(' ')} Wait, and sign out once connected - or sign out anyway?`, 'Not everything reached the server', { confirm: 'Sign out anyway', cancel: 'Wait' }))) return false;
   const ask = signOutQuestion(pendingCount.value, syncState.value === 'offline');
   if (!(await shellConfirm(ask.message, ask.title, { confirm: ask.confirm, cancel: ask.cancel }))) {
     // "Sync first": try again now; the badge shows how it went.

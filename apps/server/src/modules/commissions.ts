@@ -631,7 +631,10 @@ export const commissionsServerModule: ServerModule = {
     timer.unref();
     // In steps, in the background: a large log must not hold the server's start. Carries on after a restart.
     let closing = false;
-    app.addHook('onReady', async () => void runLinkCleanup(db, TRACKING_LINK_CLEANUP, { stop: () => closing }).catch(() => undefined));
+    // A failure must be seen: the job stops where it failed and tries again at the next start, and a
+    // step that fails every time would otherwise leave links in place with nobody the wiser.
+    const cleanupFailed = (err: unknown): void => app.log.error({ err }, 'Commission tracking-link clean-up stopped; it carries on at the next start');
+    app.addHook('onReady', async () => void runLinkCleanup(db, TRACKING_LINK_CLEANUP, { stop: () => closing }).catch(cleanupFailed));
     app.addHook('onClose', async () => {
       closing = true;
       clearInterval(timer);

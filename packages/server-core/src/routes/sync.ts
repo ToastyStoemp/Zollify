@@ -39,6 +39,87 @@ export function appendOps(db: Database.Database, rooms: Rooms, accountId: string
   return ops.length;
 }
 
+/** What storing a batch of ops did. */
+export interface StoredOps {
+  accepted: number;
+  /** Sales among the accepted ops, for the metrics. */
+  txCount: number;
+  /** Ops the server did not have yet, as they were stored (a redacted sale without the name). */
+  fresh: WireOp[];
+  /** Op ids `mayStore` turned away. */
+  skipped: string[];
+  latestSeq: number;
+}
+
+/**
+ * The one way a device's ops go into an account's log: a sync push, and a
+ * phone-only shop moving in (routes/sync-import.ts). Call it inside a
+ * transaction. An op the log has already is passed over (its id is unique),
+ * so a batch sent twice stores nothing the second time; a sale naming
+ * someone erased since is stored without them.
+ */
+export function opStore(db: Database.Database): {
+  store(accountId: string, ops: WireOp[], mayStore?: (op: WireOp) => boolean): StoredOps;
+  latestSeq(accountId: string): number;
+} {
+  const insertOp = db.prepare(
+    `INSERT OR IGNORE INTO ops (accountId, seq, opId, deviceId, ts, type, payload, receivedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const maxSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM ops WHERE accountId = ?');
+  // Clearing test data: the test ops made up to then go from the log for good, as on every device.
+  const dropTestOps = db.prepare(
+    `DELETE FROM ops WHERE accountId = ? AND type IN ('tx.test.create', 'tx.test.revert', 'tx.test.end')
+       AND COALESCE(json_extract(payload, '$.timestamp'), json_extract(payload, '$.revertedAt'), json_extract(payload, '$.at'), 0) <= ?`,
+  );
+  const latestSeq = (accountId: string): number => (maxSeq.get(accountId) as { m: number }).m;
+  return {
+    latestSeq,
+    store(accountId, ops, mayStore) {
+      let seq = latestSeq(accountId);
+      let accepted = 0;
+      let txCount = 0;
+      const fresh: WireOp[] = [];
+      const skipped: string[] = [];
+      for (const op of ops) {
+        if (mayStore && !mayStore(op)) {
+          skipped.push(op.opId);
+          continue;
+        }
+        // A sale naming someone erased since (the till was offline, or runs an older build) is stored without them.
+        const incoming = redactIncomingSale(db, accountId, op.type, op.payload);
+        const r = insertOp.run(accountId, seq + 1, op.opId, op.deviceId, op.ts, op.type, JSON.stringify(incoming.payload ?? null), Date.now());
+        if (r.changes > 0) {
+          seq++;
+          accepted++;
+          // Modules (webhooks, the bell) hear the sale as it was stored, not as it was sent.
+          fresh.push(incoming.redact ? { ...op, payload: incoming.payload } : op);
+          if (incoming.redact) {
+            // The sending device still holds the name: this op makes it rewrite its own copy.
+            appendIncomingRedaction(db, accountId, incoming.redact);
+            seq++;
+          }
+          if (op.type === 'tx.create') txCount++;
+          if (op.type === 'tx.test.clear') {
+            const at = (op.payload as { at?: unknown } | null)?.at;
+            if (typeof at === 'number') dropTestOps.run(accountId, at);
+          }
+        }
+      }
+      return { accepted, txCount, fresh, skipped, latestSeq: seq };
+    },
+  };
+}
+
+/** The plain answer a device gets while a phone-only shop is moving into its account. */
+export const IMPORT_LOCK_MESSAGE =
+  'This account is being filled from a phone that is moving its shop here. Changes from this device wait and are sent once the move is finished.';
+
+/** True while a move into the account is under way (routes/sync-import.ts): every other device's push waits. */
+export function importUnderWay(db: Database.Database, accountId: string): boolean {
+  return !!db.prepare("SELECT 1 FROM sync_imports WHERE accountId = ? AND status = 'importing'").get(accountId);
+}
+
 export function registerSyncRoutes(
   app: FastifyInstance,
   db: Database.Database,
@@ -46,11 +127,7 @@ export function registerSyncRoutes(
   onOps: (accountId: string, ops: WireOp[]) => void = () => {},
   problems?: ModuleProblems,
 ): void {
-  const insertOp = db.prepare(
-    `INSERT OR IGNORE INTO ops (accountId, seq, opId, deviceId, ts, type, payload, receivedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const maxSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM ops WHERE accountId = ?');
+  const log = opStore(db);
 
   // Per-user event restriction (server-enforced isolation for a "helper" member).
   const getAllowedEvents = db.prepare('SELECT allowedEventIds FROM users WHERE id = ?');
@@ -72,11 +149,6 @@ export function registerSyncRoutes(
   // Catalog + account config that every seller needs regardless of event.
   const GLOBAL_TYPES = new Set(['product.upsert', 'product.delete', 'product.merge', 'discount.upsert', 'discount.delete', 'image.meta', 'setting.upsert']);
   const TEST_TYPES = new Set(['tx.test.create', 'tx.test.revert', 'tx.test.end', 'tx.test.clear']);
-  // Clearing test data: the test ops made up to then go from the log for good, as on every device.
-  const dropTestOps = db.prepare(
-    `DELETE FROM ops WHERE accountId = ? AND type IN ('tx.test.create', 'tx.test.revert', 'tx.test.end')
-       AND COALESCE(json_extract(payload, '$.timestamp'), json_extract(payload, '$.revertedAt'), json_extract(payload, '$.at'), 0) <= ?`,
-  );
   const eventIdOf = (op: { type: string; payload: unknown }): string | undefined => {
     const p = op.payload as Record<string, unknown> | null;
     if (!p) return undefined;
@@ -125,6 +197,9 @@ export function registerSyncRoutes(
     const parsed = PushRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid push' });
     const { deviceId, deviceName, flavor, ops: rawOps } = parsed.data;
+    // A phone-only shop is moving into this account: nothing else goes in until it is done.
+    // Refused (not dropped), so the outbox keeps the ops and sends them once the move is committed.
+    if (importUnderWay(db, claims.accountId)) return reply.code(423).send({ error: IMPORT_LOCK_MESSAGE });
 
     // Restricted "helper" members may only write sales/stock for their events.
     // Disallowed ops are DROPPED (not stored), never rejected with 403 - a 403
@@ -140,49 +215,18 @@ export function registerSyncRoutes(
     const refused: string[] = rawOps.filter((op) => !mayPush(op)).map((op) => op.opId);
     const ops = rawOps.filter(mayPush).map((op) => stampSeller(db, op, claims, staff, deviceId));
 
-    let accepted = 0;
     let txCount = 0;
     /** Ops the server did not have yet: what onOps hears, so a retried push is never announced twice. */
-    const fresh: typeof ops = [];
+    let fresh: WireOp[] = [];
     const result = db.transaction((): PushResponse => {
-      let seq = (maxSeq.get(claims.accountId) as { m: number }).m;
-      for (const op of ops) {
-        if (allowed && !opWritable(claims.accountId, allowed, op)) {
-          refused.push(op.opId);
-          continue;
-        }
-        // A sale naming someone erased since (the till was offline, or runs an older build) is stored without them.
-        const incoming = redactIncomingSale(db, claims.accountId, op.type, op.payload);
-        const r = insertOp.run(
-          claims.accountId,
-          seq + 1,
-          op.opId,
-          op.deviceId,
-          op.ts,
-          op.type,
-          JSON.stringify(incoming.payload ?? null),
-          Date.now(),
-        );
-        if (r.changes > 0) {
-          seq++;
-          accepted++;
-          // Modules (webhooks, the bell) hear the sale as it was stored, not as it was sent.
-          fresh.push(incoming.redact ? { ...op, payload: incoming.payload } : op);
-          if (incoming.redact) {
-            // The sending device still holds the name: this op makes it rewrite its own copy.
-            appendIncomingRedaction(db, claims.accountId, incoming.redact);
-            seq++;
-          }
-          if (op.type === 'tx.create') txCount++;
-          if (op.type === 'tx.test.clear') {
-            const at = (op.payload as { at?: unknown } | null)?.at;
-            if (typeof at === 'number') dropTestOps.run(claims.accountId, at);
-          }
-        }
-      }
+      const stored = log.store(claims.accountId, ops, allowed ? (op) => opWritable(claims.accountId, allowed, op) : undefined);
+      refused.push(...stored.skipped);
+      txCount = stored.txCount;
+      fresh = stored.fresh;
       touchDevice(db, deviceId, claims.accountId, claims.sub, deviceName ?? null, flavor ?? null, Date.now(), parseDevice(req.headers['user-agent']));
-      return { accepted, duplicates: rawOps.length - accepted - refused.length, latestSeq: seq, ...(refused.length ? { refused } : {}) };
+      return { accepted: stored.accepted, duplicates: rawOps.length - stored.accepted - refused.length, latestSeq: stored.latestSeq, ...(refused.length ? { refused } : {}) };
     })();
+    const accepted = result.accepted;
 
     if (refused.length) req.log.warn({ userId: claims.sub, dropped: refused.length }, 'dropped ops outside what this user may change');
 
@@ -251,7 +295,7 @@ export function registerSyncRoutes(
     const allowed = restrictionFor(claims.sub);
     if (allowed) ops = ops.filter((op) => opReadable(claims.accountId, allowed, op));
 
-    const latestSeq = (maxSeq.get(claims.accountId) as { m: number }).m;
+    const latestSeq = log.latestSeq(claims.accountId);
     const epoch = (getEpoch.get(claims.accountId) as { syncEpoch?: number } | undefined)?.syncEpoch ?? 0;
     // A short page means the select ran off the end of the log; a full one
     // only vouches for the rows it read, whatever the filter left of them.

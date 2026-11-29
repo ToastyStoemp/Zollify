@@ -223,6 +223,12 @@ export const CORE_ACCOUNT_TABLES: AccountTable[] = [
   ),
   // Progress of a one-off clean-up over the account's stored sales (runLinkCleanup): a cursor, no record.
   erased('redaction_jobs', "How far a server clean-up over the account's recorded sales has got", 'none', { omit: 'Progress of a server maintenance job: a cursor into the op log, not a record of the booth' }),
+  // A phone-only shop moved into the account (routes/sync-import.ts): progress and the lock, never the data,
+  // which went into the op log like any device's. A wipe erases it with the sales it brought, and with it the lock.
+  withUser(
+    erased('sync_imports', 'Moves of a phone-only shop into the account: who started it, from which device, how far it got', 'staff (user id, device id)', 'rows'),
+    { update: 'userId = NULL' },
+  ),
   erased('event_files', 'Index of files attached to events (tickets, floor plans)', 'merchant', 'rows'),
   erased('metrics', 'Daily usage counters (logins, pushes, sales count)', 'none', 'rows'),
   accountOnly('logs', 'Index of diagnostic logs a device uploaded', 'staff (device names)', 'rows'),

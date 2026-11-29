@@ -165,6 +165,30 @@ describe('exporting a fully populated account', () => {
     expect(expenses.find((r) => r.at(-1) === 'exp-printer')).toEqual(expect.arrayContaining(['Druckerei Müller', '119', 'EUR', invoice.file]));
   });
 
+  it('writes a receipt photo out as the picture it is, named with its own extension', async () => {
+    const { app, dataDir } = await server();
+    const owner = await populatedOwner(app, dataDir);
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 0xff, 0xd9]);
+    const now = Date.now();
+    const insert = app.zollify.db.prepare(
+      `INSERT INTO tax_expenses (accountId, id, eventId, category, amountMinor, currency, date, vendor, note, invoiceName, invoiceMime, invoiceBytes, invoiceAt, createdAt, updatedAt)
+       VALUES (?, ?, 'ev-1', 'parking', 500, 'EUR', '2026-03-07', 'Parkhaus', '', ?, ?, ?, ?, ?, ?)`,
+    );
+    insert.run(owner.accountId, 'exp-photo', 'IMG_2041.jpg', 'image/jpeg', jpeg, now, now, now);
+    // A name that says otherwise (kept by hand, or before names were checked): the bytes decide.
+    insert.run(owner.accountId, 'exp-named', 'beleg.pdf', null, jpeg, now, now, now);
+
+    const zip = await downloadExport(app, owner);
+
+    const rows = linesOf(zip, 'data/tax_expenses.ndjson');
+    for (const id of ['exp-photo', 'exp-named']) {
+      const file = (rows.find((e) => e.id === id)!.invoiceBytes as { file: string }).file;
+      expect(file, id).toMatch(/^files\/tax_expenses\/2026-03-07_Parkhaus_exp-.+\.jpg$/);
+      expect(zip[file]!.equals(jpeg)).toBe(true);
+      expect(sheetOf(zip, 'books/expenses.csv').find((r) => r.at(-1) === id)).toContain(file);
+    }
+  });
+
   it('gives the books as sheets that add up: every sale, every line, every issued invoice', async () => {
     const { app, dataDir } = await server();
     const owner = await populatedOwner(app, dataDir);

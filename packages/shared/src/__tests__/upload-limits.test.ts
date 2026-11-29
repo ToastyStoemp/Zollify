@@ -5,7 +5,9 @@ import {
   base64DecodedSize,
   checkPickedFile,
   checkUpload,
+  kindOfName,
   maxBytesFor,
+  nameForKind,
   sniffFileKind,
   type UploadPurposeId,
 } from '../upload-limits';
@@ -46,10 +48,11 @@ describe('sniffFileKind', () => {
   });
 });
 
+/** A file of `size` bytes that starts with `head`. */
+const check = (purpose: UploadPurposeId, head: Uint8Array, size: number, extra: { claimedMime?: string; name?: string } = {}) =>
+  checkUpload(purpose, { size, head, ...extra });
+
 describe('checkUpload', () => {
-  /** A file of `size` bytes that starts with `head`. */
-  const check = (purpose: UploadPurposeId, head: Uint8Array, size: number, extra: { claimedMime?: string; name?: string } = {}) =>
-    checkUpload(purpose, { size, head, ...extra });
 
   it('accepts a file below, and exactly at, its cap, and refuses one byte over', () => {
     expect(check('eventFile', PDF, 10 * MB - 1).ok).toBe(true);
@@ -77,8 +80,8 @@ describe('checkUpload', () => {
   });
 
   it('refuses a file whose bytes are not what its name and type say', () => {
-    // A JPEG called invoice.pdf and claiming to be a PDF.
-    const res = check('invoice', JPEG, 1000, { claimedMime: 'application/pdf', name: 'invoice.pdf' });
+    // A JPEG called invoice.pdf and claiming to be a PDF, where only PDFs are taken.
+    const res = check('voucher', JPEG, 1000, { claimedMime: 'application/pdf', name: 'invoice.pdf' });
     expect(res).toMatchObject({ ok: false, status: 415, error: 'unsupported_type' });
     // Right bytes, contradicting claim.
     const lie = check('eventFile', PDF, 1000, { claimedMime: 'image/png', name: 'x.png' });
@@ -118,7 +121,7 @@ describe('checkUpload', () => {
   });
 
   it('says what is allowed when a type is not', () => {
-    const res = check('invoice', PNG, 100);
+    const res = check('voucher', PNG, 100);
     expect(res.ok ? '' : res.message).toMatch(/Use PDF/);
   });
 
@@ -127,6 +130,54 @@ describe('checkUpload', () => {
       expect(maxBytesFor(id), id).toBeGreaterThan(0);
       expect(maxBytesFor(id), id).toBeLessThanOrEqual(256 * MB);
     }
+  });
+});
+
+describe('an invoice or receipt', () => {
+  const WEBP = Uint8Array.from([...text('RIFF'), 0, 0, 0, 0, ...text('WEBPVP8 ')]);
+  const HEIC = Uint8Array.from([0, 0, 0, 0x18, ...text('ftypheic'), 0, 0, 0, 0]);
+
+  it('takes a PDF or a JPEG, PNG or WebP photo, by its bytes', () => {
+    expect(check('invoice', PDF, 1000, { name: 'bill.pdf' })).toMatchObject({ ok: true, kind: 'pdf', mime: 'application/pdf' });
+    expect(check('invoice', JPEG, 1000, { name: 'receipt.jpg', claimedMime: 'image/jpeg' })).toMatchObject({ ok: true, kind: 'jpeg', mime: 'image/jpeg' });
+    expect(check('invoice', PNG, 1000, { name: 'receipt.png' })).toMatchObject({ ok: true, kind: 'png', mime: 'image/png' });
+    expect(check('invoice', WEBP, 1000, { name: 'receipt.webp' })).toMatchObject({ ok: true, kind: 'webp', mime: 'image/webp' });
+    // A name that says nothing about the type is fine: the bytes decide.
+    expect(check('invoice', JPEG, 1000, { name: 'receipt' })).toMatchObject({ ok: true, kind: 'jpeg' });
+  });
+
+  it('refuses a name that says another type than the bytes', () => {
+    const res = check('invoice', JPEG, 1000, { name: 'invoice.pdf' });
+    expect(res).toMatchObject({ ok: false, status: 415, error: 'type_mismatch' });
+    expect(res.ok ? '' : res.message).toMatch(/invoice\.pdf.*JPEG/);
+    expect(check('invoice', PDF, 1000, { name: 'receipt.jpg' })).toMatchObject({ ok: false, error: 'type_mismatch' });
+    expect(check('invoice', PNG, 1000, { name: 'receipt.jpeg' })).toMatchObject({ ok: false, error: 'type_mismatch' });
+  });
+
+  it('refuses other types, and says so plainly for an iPhone HEIC photo', () => {
+    const heic = check('invoice', HEIC, 1000, { name: 'IMG_0001.HEIC' });
+    expect(heic).toMatchObject({ ok: false, status: 415, error: 'unsupported_type' });
+    expect(heic.ok ? '' : heic.message).toMatch(/HEIC.*JPEG/);
+    expect(check('invoice', text('GIF89a....'), 100)).toMatchObject({ ok: false, status: 415 });
+    expect(check('invoice', bytes(0x50, 0x4b, 0x03, 0x04, 0, 0), 100)).toMatchObject({ ok: false, status: 415 });
+    expect(check('invoice', SVG, SVG.length, { name: 'r.png' })).toMatchObject({ ok: false, status: 415 });
+  });
+
+  it('keeps the 10 MB limit the server always had, for photos too', () => {
+    expect(maxBytesFor('invoice')).toBe(10 * MB);
+    expect(check('invoice', JPEG, 10 * MB + 1)).toMatchObject({ ok: false, status: 413 });
+  });
+
+  it('names a file for what it is', () => {
+    expect(kindOfName('a.JPG')).toBe('jpeg');
+    expect(kindOfName('a.pdf')).toBe('pdf');
+    expect(kindOfName('a.txt')).toBeNull();
+    expect(kindOfName('noext')).toBeNull();
+    expect(nameForKind('receipt', 'jpeg')).toBe('receipt.jpg');
+    expect(nameForKind('receipt.jpeg', 'jpeg')).toBe('receipt.jpeg');
+    expect(nameForKind('scan.pdf', 'png')).toBe('scan.png');
+    expect(nameForKind('bill.pdf', 'pdf')).toBe('bill.pdf');
+    expect(nameForKind('', 'pdf')).toBe('file.pdf');
   });
 });
 
@@ -143,7 +194,7 @@ describe('checkPickedFile', () => {
   });
 
   it('returns the same readable message the server would send', async () => {
-    expect(await checkPickedFile('invoice', file('a.pdf', 'application/pdf', JPEG))).toMatch(/not a type that can be uploaded/);
+    expect(await checkPickedFile('voucher', file('a.pdf', 'application/pdf', JPEG))).toMatch(/not a type that can be uploaded/);
     expect(await checkPickedFile('logo', file('x.png', 'image/png', SVG))).toMatch(/HTML, SVG/);
   });
 

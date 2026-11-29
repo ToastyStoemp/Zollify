@@ -65,7 +65,8 @@ export interface Expense {
   date: string;
   vendor: string;
   note: string;
-  invoice: { filename: string; uploadedAt: number | null } | null;
+  /** The attached PDF or receipt photo; `mime` is absent from older servers (a PDF then). */
+  invoice: { filename: string; uploadedAt: number | null; mime?: string } | null;
   bookedVoucherId: string | null;
   /** How a computed expense came about (per diems, mileage, a shared cost's split); null when typed in. */
   detail: ExpenseDetail | null;
@@ -134,7 +135,7 @@ export const KNOWN_CATEGORIES: { id: string; label: string }[] = [
   { id: 'other', label: 'Other' },
 ];
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
@@ -221,7 +222,7 @@ export const api = {
   /** `added`: the closed events that got their per diem by the save, when the automatic per diems are on. */
   saveRates: (rates: TravelRates) => sdk().http.put<{ rates: TravelRates; added: number }>('ledger/rates', rates),
   resetRates: (homeCountry: string) => sdk().http.post<{ rates: TravelRates }>('ledger/rates/reset', { homeCountry }),
-  invoice: (id: string) => sdk().http.get<{ filename: string; base64: string }>(`ledger/expenses/${id}/invoice`),
+  invoice: (id: string) => sdk().http.get<{ filename: string; base64: string; mime?: string }>(`ledger/expenses/${id}/invoice`),
   attachInvoice: (id: string, base64: string, filename: string) => sdk().http.post<{ expense: Expense }>(`ledger/expenses/${id}/invoice`, { base64, filename }),
   pnl: () => sdk().http.get<{ rows: PnlRow[] }>('ledger/pnl'),
   scanInvoice: (base64: string) => sdk().http.post<InvoiceScan>('ledger/parse', { base64 }),

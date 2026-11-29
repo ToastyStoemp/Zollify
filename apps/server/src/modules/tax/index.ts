@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
+import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, nameForKind, sniffFileKind, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
 import { RATES_KEY, addDuePerDiems, eventsFor as eventsOf, kvFor, opsFor as opsForAccount, readRates as readRatesOf } from './auto-perdiem';
 import { checkQuota, decodeUpload, makeSecretBox, reduceMerges, reduceTransactions, reasonOf, reportProblem, resolveProblem, sendRefusal, erased, type ModuleContext, type ServerModule, exportFileName, type BooksRecords, dayToMs, withUser } from '@zollify/server-core';
 import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, exportedSettings, redactConfig, type TaxConfig } from './config';
@@ -72,7 +72,25 @@ const categoryLabel = (id: unknown): string => EXPENSE_CATEGORIES.find((c) => c.
 const dayOf = (ms: unknown): string => (typeof ms === 'number' ? new Date(ms).toISOString().slice(0, 10) : '');
 
 /** An attached invoice in the export, named so it sorts by date and says who it is from. */
-const invoiceFileName = (r: Record<string, unknown>): string => exportFileName(String(r.invoiceName ?? 'invoice.pdf'), '', `${String(r.date)}_${String(r.vendor)}_${String(r.id).slice(0, 8)}`);
+const invoiceFileName = (r: Record<string, unknown>): string => {
+  // Named for what the bytes are (a receipt photo is a .jpg, not a .pdf), whatever the stored name ends in.
+  const bytes = Buffer.isBuffer(r.invoiceBytes) ? r.invoiceBytes : null;
+  const name = bytes ? nameForKind(String(r.invoiceName ?? 'invoice'), sniffFileKind(bytes.subarray(0, 64))) : String(r.invoiceName ?? 'invoice.pdf');
+  return exportFileName(name, invoiceMimeOf(r.invoiceMime as string | null, bytes), `${String(r.date)}_${String(r.vendor)}_${String(r.id).slice(0, 8)}`);
+};
+
+/**
+ * The type an attached invoice is served and exported as. Stored with it since photos are taken
+ * (`invoiceMime`); a file from before that was always a PDF, but its bytes decide when they are at hand.
+ */
+function invoiceMimeOf(stored: string | null | undefined, bytes?: Uint8Array | null): string {
+  if (stored) return stored;
+  const kind = bytes ? sniffFileKind(bytes.subarray(0, 64)) : 'pdf';
+  return kind === 'jpeg' ? 'image/jpeg' : kind === 'png' ? 'image/png' : kind === 'webp' ? 'image/webp' : 'application/pdf';
+}
+
+/** A file name a download can carry as it is: no path, no quotes or control characters, a sane length. */
+const safeDownloadName = (name: string): string => name.replace(/[^\w.\- ]+/g, '_').replace(/^[.\s]+/, '').slice(-120) || 'invoice';
 
 const EXPENSE_BOOKS: BooksRecords = {
   reason: 'The expense ledger, with the invoice or receipt behind each cost',
@@ -171,6 +189,8 @@ function migrate(db: Database.Database): void {
   // Where the money came from: the card, the cash in the till's box, or something else. Cash up takes
   // cash out of what the box should hold; expenses from before this was asked have no answer.
   if (!cols.includes('paidFrom')) db.exec('ALTER TABLE tax_expenses ADD COLUMN paidFrom TEXT');
+  // The attached file's type, from its bytes: a receipt may be a photo now, not only a PDF. Null for older rows (PDFs).
+  if (!cols.includes('invoiceMime')) db.exec('ALTER TABLE tax_expenses ADD COLUMN invoiceMime TEXT');
 }
 
 // ── Schemas ─────────────────────────────────────────────────────────────────
@@ -244,7 +264,7 @@ const ExpenseBody = z.object({
  */
 const NewExpenseBody = ExpenseBody.extend({
   id: z.string().regex(/^[A-Za-z0-9-]{16,64}$/).optional(),
-  invoice: z.object({ base64: z.string(), filename: z.string().max(200).default('invoice.pdf') }).optional(),
+  invoice: z.object({ base64: z.string(), filename: z.string().max(200).default('invoice') }).optional(),
 });
 
 /** A cost covering several events, split across them by their days or evenly. */
@@ -624,6 +644,7 @@ export function taxServerModule(jwtSecret: string): ServerModule {
         vendor: string;
         note: string;
         invoiceName: string | null;
+        invoiceMime: string | null;
         invoiceAt: number | null;
         bookedVoucherId: string | null;
         detail: string | null;
@@ -632,7 +653,7 @@ export function taxServerModule(jwtSecret: string): ServerModule {
         createdAt: number;
         updatedAt: number;
       }
-      const EXPENSE_COLS = 'id, eventId, category, amountMinor, currency, date, vendor, note, invoiceName, invoiceAt, bookedVoucherId, detail, createdBy, paidFrom, createdAt, updatedAt';
+      const EXPENSE_COLS = 'id, eventId, category, amountMinor, currency, date, vendor, note, invoiceName, invoiceMime, invoiceAt, bookedVoucherId, detail, createdBy, paidFrom, createdAt, updatedAt';
       const emailOf = (userId: string): string | null => (db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string } | undefined)?.email ?? null;
       const detailOf = (raw: string | null) => {
         if (!raw) return null;
@@ -648,7 +669,7 @@ export function taxServerModule(jwtSecret: string): ServerModule {
         date: r.date,
         vendor: r.vendor,
         note: r.note,
-        invoice: r.invoiceName ? { filename: r.invoiceName, uploadedAt: r.invoiceAt } : null,
+        invoice: r.invoiceName ? { filename: r.invoiceName, uploadedAt: r.invoiceAt, mime: invoiceMimeOf(r.invoiceMime) } : null,
         bookedVoucherId: r.bookedVoucherId,
         detail: detailOf(r.detail),
         /** Who added it; null for expenses from before this was kept. */
@@ -697,23 +718,24 @@ export function taxServerModule(jwtSecret: string): ServerModule {
         if (again) return again;
         // A helper limited to some events logs costs for those only.
         if (me.allowedEventIds && !me.allowedEventIds.includes(e.eventId)) return reply.code(403).send({ error: 'forbidden', message: 'That event is not one of yours.' });
-        let invoice: { name: string; bytes: Buffer } | null = null;
+        let invoice: { name: string; mime: string; bytes: Buffer } | null = null;
         if (e.invoice) {
           const name = e.invoice.filename.slice(0, 200);
+          // A PDF or a photo of the receipt, told apart by its bytes; a name that says otherwise is refused.
           const file = decodeUpload('invoice', e.invoice.base64, { name });
           if (!file.ok) return sendRefusal(reply, file);
           const over = checkQuota(db, accountId, file.bytes.length, 0);
           if (over) return sendRefusal(reply, over);
-          invoice = { name, bytes: file.bytes };
+          invoice = { name: nameForKind(name, file.kind), mime: file.mime, bytes: file.bytes };
         }
         // Per diems, mileage and split costs are worked out by an admin, not typed in by staff.
         const detail = me.role === 'member' ? null : e.detail;
         const now = Date.now();
         try {
           db.prepare(
-            `INSERT INTO tax_expenses (accountId, id, eventId, category, amountMinor, currency, date, vendor, note, detail, createdBy, paidFrom, invoiceName, invoiceBytes, invoiceAt, createdAt, updatedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          ).run(accountId, id, e.eventId, e.category, Math.round(e.amount * 100), e.currency.toUpperCase(), e.date.slice(0, 10), e.vendor, e.note, detail ? JSON.stringify(detail) : null, me.userId, e.paidFrom ?? null, invoice?.name ?? null, invoice?.bytes ?? null, invoice ? now : null, now, now);
+            `INSERT INTO tax_expenses (accountId, id, eventId, category, amountMinor, currency, date, vendor, note, detail, createdBy, paidFrom, invoiceName, invoiceMime, invoiceBytes, invoiceAt, createdAt, updatedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(accountId, id, e.eventId, e.category, Math.round(e.amount * 100), e.currency.toUpperCase(), e.date.slice(0, 10), e.vendor, e.note, detail ? JSON.stringify(detail) : null, me.userId, e.paidFrom ?? null, invoice?.name ?? null, invoice?.mime ?? null, invoice?.bytes ?? null, invoice ? now : null, now, now);
         } catch (err) {
           // Two copies of one send in flight at once: the second finds the first's row.
           if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_PRIMARYKEY') return repeat() ?? reply.code(409).send({ error: 'conflict', message: 'That expense id is already used. Add the expense again.' });
@@ -815,15 +837,16 @@ export function taxServerModule(jwtSecret: string): ServerModule {
           if (!own || own.createdBy !== userId || own.invoiceName) return reply.code(403).send({ error: 'forbidden', message: 'Only owners and admins can change that expense.' });
         }
         const body = (req.body ?? {}) as { base64?: string; filename?: string };
-        const name = String(body.filename ?? 'invoice.pdf').slice(0, 200);
+        const name = String(body.filename ?? 'invoice').slice(0, 200);
         const file = decodeUpload('invoice', body.base64, { name });
         if (!file.ok) return sendRefusal(reply, file);
         const prev = db.prepare('SELECT COALESCE(LENGTH(invoiceBytes), 0) AS n FROM tax_expenses WHERE accountId = ? AND id = ?').get(accountId, req.params.id) as { n: number } | undefined;
         if (!prev) return reply.code(404).send({ error: 'not_found', message: 'No such expense.' });
         const over = checkQuota(db, accountId, file.bytes.length, prev.n);
         if (over) return sendRefusal(reply, over);
-        db.prepare('UPDATE tax_expenses SET invoiceName = ?, invoiceBytes = ?, invoiceAt = ?, updatedAt = ? WHERE accountId = ? AND id = ?').run(
-          name,
+        db.prepare('UPDATE tax_expenses SET invoiceName = ?, invoiceMime = ?, invoiceBytes = ?, invoiceAt = ?, updatedAt = ? WHERE accountId = ? AND id = ?').run(
+          nameForKind(name, file.kind),
+          file.mime,
           file.bytes,
           Date.now(),
           Date.now(),
@@ -834,13 +857,18 @@ export function taxServerModule(jwtSecret: string): ServerModule {
       });
 
       app.get<{ Params: { id: string } }>('/ledger/expenses/:id/invoice', async (req, reply) => {
-        const row = db.prepare('SELECT invoiceName, invoiceBytes FROM tax_expenses WHERE accountId = ? AND id = ?').get(who(req).accountId, req.params.id) as
-          | { invoiceName: string | null; invoiceBytes: Buffer | null }
+        const row = db.prepare('SELECT invoiceName, invoiceMime, invoiceBytes FROM tax_expenses WHERE accountId = ? AND id = ?').get(who(req).accountId, req.params.id) as
+          | { invoiceName: string | null; invoiceMime: string | null; invoiceBytes: Buffer | null }
           | undefined;
         if (!row?.invoiceBytes) return reply.code(404).send({ error: 'not_found', message: 'No invoice attached.' });
-        // JSON rather than a PDF body: the client fetches with its bearer token
-        // and opens a blob, since a plain link could carry no credentials.
-        return { filename: row.invoiceName ?? 'invoice.pdf', base64: Buffer.from(row.invoiceBytes).toString('base64') };
+        // JSON rather than a file body: the client fetches with its bearer token
+        // and opens a blob, since a plain link could carry no credentials. The
+        // type is the one the bytes proved (a PDF or a receipt photo), and the
+        // name is safe to save under and ends the way that type opens.
+        const mime = invoiceMimeOf(row.invoiceMime, row.invoiceBytes);
+        const filename = safeDownloadName(nameForKind(row.invoiceName ?? 'invoice', sniffFileKind(row.invoiceBytes.subarray(0, 64))));
+        reply.header('x-content-type-options', 'nosniff').header('cache-control', 'private, no-store');
+        return { filename, mime, base64: Buffer.from(row.invoiceBytes).toString('base64') };
       });
 
       /** Per-event P&L: op-log revenue against ledger expenses. */

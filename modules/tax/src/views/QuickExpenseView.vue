@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { checkPickedFile, fmtPrice, localIsoDay, type SalesEvent } from '@zollify/shared';
+import { fmtPrice, localIsoDay, type SalesEvent } from '@zollify/shared';
 import { Icon } from '@zollify/ui';
 import { KNOWN_CATEGORIES, api, type CardPayment, type Expense, type PaidFrom } from '../api';
 import { QueueFullError } from '../expense-queue';
+import { prepareReceipt } from '../receipt-photo';
 import { expenseQueue, sentHere, waiting } from '../outbox';
 import { syncWalletPayments, walletAccess } from '../wallet';
 import { sdk } from '../runtime';
@@ -62,6 +63,8 @@ const PAID: { id: PaidFrom; label: string }[] = [
 const amount = ref('');
 const what = ref('');
 const photo = ref<{ bytes: Uint8Array; name: string } | null>(null);
+/** A photo being shrunk before it can be added (a second or so on an old phone). */
+const preparing = ref(false);
 const busy = ref(false);
 const error = ref<string | null>(null);
 const added = ref<Expense[]>([]);
@@ -133,17 +136,24 @@ async function pickPhoto(e: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
-  const problem = await checkPickedFile('invoice', file);
-  if (problem) {
-    error.value = problem;
-    return;
+  // A photo is shrunk and stripped of its EXIF (GPS among it) here, before it is kept: the queue holds the small copy.
+  preparing.value = true;
+  try {
+    const res = await prepareReceipt(file);
+    if (!res.ok) {
+      error.value = res.message;
+      return;
+    }
+    error.value = null;
+    photo.value = res.receipt;
+  } finally {
+    preparing.value = false;
   }
-  photo.value = { bytes: new Uint8Array(await file.arrayBuffer()), name: file.name };
 }
 
 async function save(): Promise<void> {
   // Set before anything is awaited: a second tap while this one is stored adds nothing.
-  if (busy.value) return;
+  if (busy.value || preparing.value) return;
   const value = Number(String(amount.value).replace(',', '.'));
   if (!eventId.value) return void (error.value = 'Pick the event this was for.');
   if (!(value > 0)) return void (error.value = 'How much was it?');
@@ -251,11 +261,11 @@ function done(): void {
 
       <label class="photo">
         <input type="file" accept="image/*,application/pdf" capture="environment" @change="pickPhoto" />
-        <Icon name="paperclip" :size="16" /> {{ photo ? `Receipt: ${photo.name}` : 'Photo of the receipt (optional)' }}
+        <Icon name="paperclip" :size="16" /> {{ preparing ? 'Preparing the photo…' : photo ? `Receipt: ${photo.name}` : 'Photo of the receipt (optional)' }}
       </label>
 
       <p v-if="error" class="error">{{ error }}</p>
-      <button type="submit" class="primary save" :disabled="busy">{{ busy ? 'Adding…' : 'Add expense' }}</button>
+      <button type="submit" class="primary save" :disabled="busy || preparing">{{ busy ? 'Adding…' : 'Add expense' }}</button>
     </form>
 
     <article v-if="payments.length || listening !== null" class="card">

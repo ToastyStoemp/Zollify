@@ -86,6 +86,11 @@ export interface UploadPurpose {
   /** Shown in messages: "a logo", "an invoice". */
   noun: string;
   kinds: Partial<Record<FileKind, KindRule>>;
+  /**
+   * The file's name is kept and later opened by its extension (a download, the accountant's zip):
+   * a name whose extension says another type than the bytes is refused, like a contradicting claim.
+   */
+  nameMustMatch?: boolean;
 }
 
 const IMAGE_MAX = 5 * MB;
@@ -121,8 +126,30 @@ export const UPLOAD_PURPOSES = {
       ),
     },
   },
-  /** The PDF kept with a ledger expense. */
-  invoice: { noun: 'an invoice', kinds: { pdf: rule(PDF_MAX, 'application/pdf') } },
+  /**
+   * The invoice or receipt kept with a ledger expense: a PDF, or a photo of a paper receipt (the
+   * phone shrinks and re-encodes it first, see receipt-photo.ts in the tax module). Every kind keeps
+   * the PDF cap the server always had.
+   */
+  invoice: {
+    noun: 'an invoice or receipt',
+    kinds: {
+      pdf: rule(PDF_MAX, 'application/pdf'),
+      jpeg: rule(PDF_MAX, 'image/jpeg', 'image/jpg', 'image/pjpeg'),
+      png: rule(PDF_MAX, 'image/png'),
+      webp: rule(PDF_MAX, 'image/webp'),
+    },
+    nameMustMatch: true,
+  },
+  /** A photo of a receipt as the camera or gallery hands it over, before the phone shrinks it into an `invoice`. Never uploaded as it is. */
+  receiptPhoto: {
+    noun: 'a receipt photo',
+    kinds: {
+      jpeg: rule(40 * MB, 'image/jpeg', 'image/jpg', 'image/pjpeg'),
+      png: rule(40 * MB, 'image/png'),
+      webp: rule(40 * MB, 'image/webp'),
+    },
+  },
   /** The PDF read by the invoice scanner, which is sent on to a paid API. */
   invoiceScan: { noun: 'an invoice to scan', kinds: { pdf: rule(5 * MB, 'application/pdf') } },
   /** The PDF attached to a booking in the accounting software. */
@@ -209,6 +236,36 @@ const refuse = (status: UploadRefusal['status'], error: UploadProblem, message: 
 
 const sizeLabel = (bytes: number): string => formatFileSize(bytes).replace('.0 MB', ' MB');
 
+/** The extensions that name one kind of file; a name ending otherwise says nothing about its type. */
+const KIND_EXTENSIONS: Partial<Record<FileKind, readonly string[]>> = {
+  pdf: ['pdf'],
+  jpeg: ['jpg', 'jpeg', 'jpe', 'jfif'],
+  png: ['png'],
+  webp: ['webp'],
+  gif: ['gif'],
+  heic: ['heic', 'heif'],
+  tiff: ['tif', 'tiff'],
+};
+
+/** The kind a file name's extension names, or null when it names none of them. */
+export function kindOfName(name: string): FileKind | null {
+  const ext = /\.([a-z0-9]{1,5})$/i.exec(name.trim())?.[1]?.toLowerCase();
+  if (!ext) return null;
+  for (const [kind, exts] of Object.entries(KIND_EXTENSIONS) as [FileKind, readonly string[]][]) if (exts.includes(ext)) return kind;
+  return null;
+}
+
+/**
+ * The name to keep a file under: the one given, with the extension its bytes call for when the name
+ * has none (`receipt` from a JPEG is `receipt.jpg`), so everything that later opens it by name gets it right.
+ */
+export function nameForKind(name: string, kind: FileKind): string {
+  const trimmed = name.trim() || 'file';
+  const ext = KIND_EXTENSIONS[kind]?.[0];
+  if (!ext || kindOfName(trimmed) === kind) return trimmed;
+  return `${trimmed.replace(/\.[a-z0-9]{1,5}$/i, (m) => (kindOfName(m) ? '' : m))}.${ext}`;
+}
+
 /** The biggest file this purpose takes of any type. */
 export const maxBytesFor = (purpose: UploadPurposeId): number => Math.max(...Object.values<KindRule>(UPLOAD_PURPOSES[purpose].kinds).map((k) => k.maxBytes));
 
@@ -243,6 +300,9 @@ export function checkUpload(purposeId: UploadPurposeId, f: UploadFacts): UploadC
   const kind = sniffFileKind(f.head);
   if (kind === 'markup') return refuse(415, 'unsupported_type', `HTML, SVG and other markup files cannot be uploaded. Use ${allowedKinds(purposeId)}.`);
   const kindRule = (purpose.kinds as Partial<Record<FileKind, KindRule>>)[kind];
+  if (!kindRule && kind === 'heic') {
+    return refuse(415, 'unsupported_type', `That is an iPhone HEIC photo, which cannot be used as ${purpose.noun}. Save it as a JPEG first, or take the photo with this app's camera. Use ${allowedKinds(purposeId)}.`);
+  }
   if (!kindRule) {
     return refuse(415, 'unsupported_type', `That file is not a type that can be uploaded as ${purpose.noun}. Use ${allowedKinds(purposeId)}.`);
   }
@@ -252,6 +312,10 @@ export function checkUpload(purposeId: UploadPurposeId, f: UploadFacts): UploadC
   const claimed = bareMime(f.claimedMime);
   if (!NO_CLAIM.has(claimed) && !kindRule.mimes.includes(claimed)) {
     return refuse(415, 'type_mismatch', `That file says it is ${claimed}, but its contents are a ${KIND_LABEL[kind]}. It was not uploaded.`);
+  }
+  const named = purpose.nameMustMatch && f.name ? kindOfName(f.name) : null;
+  if (named && named !== kind) {
+    return refuse(415, 'type_mismatch', `That file is named ${f.name!.trim().slice(-40)}, but its contents are a ${KIND_LABEL[kind]}. It was not uploaded.`);
   }
   return { ok: true, kind, mime: kindRule.mimes.includes(claimed) ? claimed : kindRule.mimes[0]! };
 }

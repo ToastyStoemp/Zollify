@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { checkPickedFile, coveredByPerDiem } from '@zollify/shared';
-import { api, type Expense, type InvoiceScan, type PaidFrom, type PnlRow } from '../api';
+import { api, toBase64, type Expense, type InvoiceScan, type PaidFrom, type PnlRow } from '../api';
 import { refreshStatus, status } from '../state';
 import { sdk } from '../runtime';
 import { Icon } from '@zollify/ui';
 import { localIsoDay } from '@zollify/shared';
 import { vatByEvent } from '../ledger-vat';
 import { waiting, sentHere } from '../outbox';
+import { prepareReceipt } from '../receipt-photo';
 import ComputedCostForm from './ComputedCostForm.vue';
 import SharedCostForm from './SharedCostForm.vue';
 import RatesForm from './RatesForm.vue';
@@ -190,11 +191,16 @@ async function readFile(file: File | undefined, purpose: 'invoice' | 'invoiceSca
   return { base64: btoa(bin), name: file.name };
 }
 
+/** A PDF as it is, or a photo of the receipt shrunk on this device first (as Add an expense does). */
 async function attach(e: Expense, file: File | undefined): Promise<void> {
-  const f = await readFile(file, 'invoice');
-  if (!f) return;
+  if (!file) return;
+  const res = await prepareReceipt(file);
+  if (!res.ok) {
+    error.value = res.message;
+    return;
+  }
   try {
-    const saved = (await api.attachInvoice(e.id, f.base64, f.name)).expense;
+    const saved = (await api.attachInvoice(e.id, toBase64(res.receipt.bytes), res.receipt.name)).expense;
     expenses.value = expenses.value.map((x) => (x.id === saved.id ? saved : x));
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not attach the invoice.';
@@ -227,13 +233,41 @@ async function scanInvoice(file: File | undefined): Promise<void> {
   }
 }
 
+/** A receipt photo shown over the ledger, with a way to save it; a PDF is saved straight away. */
+const viewing = ref<{ url: string; filename: string; blob: Blob; mime: string } | null>(null);
+function closeViewer(): void {
+  if (viewing.value) URL.revokeObjectURL(viewing.value.url);
+  viewing.value = null;
+}
+onUnmounted(closeViewer);
+
+/** Only these are shown as a picture; whatever else the server says is saved as a file. */
+const PICTURE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
 async function openInvoice(e: Expense): Promise<void> {
   try {
-    const { base64, filename } = await api.invoice(e.id);
+    const { base64, filename, mime: said } = await api.invoice(e.id);
+    // Older servers do not say: everything they kept was a PDF.
+    const mime = said || 'application/pdf';
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    await sdk().ui.saveFile(filename, new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }), 'application/pdf');
+    const blob = new Blob([bytes as unknown as BlobPart], { type: mime });
+    if (PICTURE_TYPES.has(mime)) {
+      closeViewer();
+      viewing.value = { url: URL.createObjectURL(blob), filename, blob, mime };
+      return;
+    }
+    await sdk().ui.saveFile(filename, blob, mime);
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not open the invoice.';
+  }
+}
+async function saveViewed(): Promise<void> {
+  const v = viewing.value;
+  if (!v) return;
+  try {
+    await sdk().ui.saveFile(v.filename, v.blob, v.mime);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'Could not save the receipt.';
   }
 }
 </script>
@@ -373,7 +407,7 @@ async function openInvoice(e: Expense): Promise<void> {
               <td class="num">{{ fmt(e.amount, e.currency) }}</td>
               <td>
                 <button v-if="e.invoice" type="button" class="quiet link" @click="openInvoice(e)">{{ e.invoice.filename }}</button>
-                <label v-else class="attach"><input type="file" accept="application/pdf" @change="attach(e, ($event.target as HTMLInputElement).files?.[0])" /><span>Attach PDF</span></label>
+                <label v-else class="attach"><input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" @change="attach(e, ($event.target as HTMLInputElement).files?.[0])" /><span>Attach PDF or photo</span></label>
               </td>
               <td class="rowactions">
                 <button type="button" class="quiet" @click="edit(e)">Edit</button>
@@ -384,6 +418,17 @@ async function openInvoice(e: Expense): Promise<void> {
         </table>
       </div>
     </template>
+
+    <div v-if="viewing" class="viewer" role="dialog" aria-modal="true" :aria-label="`Receipt ${viewing.filename}`" @click.self="closeViewer">
+      <figure>
+        <img :src="viewing.url" :alt="`Receipt ${viewing.filename}`" />
+        <figcaption>
+          <span class="mono">{{ viewing.filename }}</span>
+          <button type="button" class="quiet" @click="saveViewed">Save</button>
+          <button type="button" class="primary" @click="closeViewer">Close</button>
+        </figcaption>
+      </figure>
+    </div>
   </section>
 </template>
 
@@ -423,5 +468,10 @@ tr.row:hover { background: var(--zfy-surface-2, #e9edf1); }
 .scan, .attach { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.5rem; padding: .45rem .95rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 8px; cursor: pointer; font-size: .875rem; }
 .attach { min-height: 2.2rem; padding: .2rem .6rem; font-size: .8rem; }
 .scan input, .attach input { display: none; }
+.viewer { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, .6); }
+.viewer figure { margin: 0; display: flex; flex-direction: column; gap: .6rem; max-width: 100%; max-height: 100%; padding: .75rem; border-radius: 12px; background: var(--zfy-surface, #fff); }
+.viewer img { display: block; max-width: min(90vw, 900px); max-height: calc(100vh - 8rem); object-fit: contain; }
+.viewer figcaption { display: flex; align-items: center; gap: .5rem; font-size: .85rem; }
+.viewer figcaption .mono { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link { color: var(--zfy-accent-ink, #0a5a4a); min-height: 2.2rem; padding: .2rem .5rem; text-decoration: underline; }
 </style>

@@ -42,7 +42,7 @@ export interface QueuedExpense {
   /** Who typed it in (user id). It is sent as them, so it waits while someone else has the till. */
   createdBy: string;
   body: QueuedExpenseBody;
-  /** The receipt, kept here until sent - a PDF the server would take (`invoice` upload rule). */
+  /** The receipt, kept here until sent - a PDF, or a receipt photo already shrunk to a JPEG on this phone (receipt-photo.ts); either is what the server's `invoice` upload rule takes. */
   receipt: { name: string; bytes: Uint8Array } | null;
   attempts: number;
   /** Not sent again before this (ms). */

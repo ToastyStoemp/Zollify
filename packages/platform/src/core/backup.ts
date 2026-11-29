@@ -427,14 +427,15 @@ export function backupFilename(backup: ZollifyBackup): string {
  * discard their copy on their next sync (the server's epoch changed); their
  * unpushed sales are kept locally, as with any epoch change.
  */
-export async function wipeAccountData(options: { archived?: boolean } = {}): Promise<void> {
+export async function wipeAccountData(): Promise<void> {
   const account = getAccount();
   if (!account) throw new Error('Not signed in.');
   // The device identity lives in the same database; keep it so this stays the
   // same registered device (and its refresh token) after the reload.
   const keep = await openCoreDb(account.accountId).settings.where('key').startsWith('core.device').toArray();
-  // `archived` says a backup with the sales in it was saved; the server keeps sales inside their retention period otherwise.
-  await authFetch('/account/wipe', { method: 'POST', body: JSON.stringify({ archived: options.archived === true }) });
+  // The server decides whether the books may go (a complete download must hold them, see account-export.ts);
+  // `confirm` only says the person meant it.
+  await authFetch('/account/wipe', { method: 'POST', body: JSON.stringify({ confirm: true }) });
   await deleteCoreDb(account.accountId);
   const mine = (await listZollifyDbs()).filter((n) => n.includes(account.accountId.replace(/[^A-Za-z0-9_-]/g, '_')));
   for (const name of mine) await Dexie.delete(name);

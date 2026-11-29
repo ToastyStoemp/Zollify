@@ -9,7 +9,9 @@ import type Database from 'better-sqlite3';
 import { openDb } from './db';
 import { collectAccountData } from './account-data';
 import { createAccountEraser } from './account-erasure';
-import { removeQueuedFiles } from './account-files';
+import { CORE_ACCOUNT_FILES, removeQueuedFiles } from './account-files';
+import { retentionRefusal } from './account-retention';
+import { resolveCommit } from './version';
 import { registerAnonymousBodyLimit } from './body-limit';
 import { authenticate, registerAuthRoutes, seedOwner, parseAllowedEvents, type JwtClaims } from './auth';
 import { isEnabled, listForAccount, migrateEntitlements, seedDefaults } from './modules/entitlements';
@@ -264,6 +266,7 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
       }
     },
     deleteAccount: eraser.deleteAccount,
+    deleteRefusal: (accountId) => retentionRefusal(db, accountData, accountId, 'delete'),
   });
   registerDeviceLinkRoutes(app, db);
   registerDeviceUserRoutes(app, db, opts.jwtSecret);
@@ -348,7 +351,7 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
     }
   }, problems);
   registerDeviceRoutes(app, db, push);
-  registerAccountRoutes(app, db, eraser.wipeAccount);
+  registerAccountRoutes(app, db, { wipeAccount: eraser.wipeAccount, data: accountData, files: CORE_ACCOUNT_FILES, dataDir: opts.dataDir, appVersion: resolveCommit(opts.dataDir) });
   registerTeamRoutes(app, db, { accountData, rooms });
   registerPasswordRoutes(app, db, { jwtSecret: opts.jwtSecret, mail, rooms });
   registerAuditRoutes(app, db);

@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
-import { coveredByPerDiem, csvCell, vatBreakdown, type ExpenseDetail, type SalesEvent, type Transaction } from '@zollify/shared';
+import { SALES_HEADER, SALE_LINES_HEADER, coveredByPerDiem, csvRow as row, saleCells, saleLineCells, type ExpenseDetail, type SalesEvent, type Transaction } from '@zollify/shared';
 
 /**
  * A period's books as one zip for the accountant: every sale and every sale
@@ -51,9 +51,7 @@ export interface ExportCounts {
 }
 
 const utcDay = (ts: number): string => new Date(ts).toISOString().slice(0, 10);
-const utcTime = (ts: number): string => new Date(ts).toISOString().slice(11, 19);
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
-const row = (cells: unknown[]): string => cells.map(csvCell).join(',');
 const slug = (s: string): string => s.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 const extOf = (name: string): string => {
   const m = /\.([a-z0-9]{1,5})$/i.exec(name);
@@ -64,7 +62,6 @@ export function buildBooksZip(input: ExportInput): { filename: string; bytes: Ui
   const { from, to } = input;
   const events = new Map(input.events.map((e) => [e.id, e]));
   const eventName = (id: string): string => events.get(id)?.name || id;
-  const eventCountry = (id: string): string => events.get(id)?.venue?.country ?? '';
   const label = new Map(input.categories.map((c) => [c.id, c.label]));
 
   const sales = input.transactions
@@ -74,20 +71,16 @@ export function buildBooksZip(input: ExportInput): { filename: string; bytes: Ui
     })
     .sort((a, b) => a.timestamp - b.timestamp);
 
-  const salesCsv = [row(['Date', 'Time (UTC)', 'Receipt', 'Event', 'Country', 'Status', 'Payment', 'Currency', 'Gross', 'VAT', 'Net', 'Book currency', 'Book total', 'Sale id'])];
-  const linesCsv = [row(['Date', 'Receipt', 'Status', 'Item', 'Variant', 'Qty', 'Unit price', 'Line total', 'VAT %', 'Currency', 'Sale id'])];
+  // The sale columns are the shared ones (books-csv.ts), the same the complete account export writes.
+  const salesCsv = [row(SALES_HEADER)];
+  const linesCsv = [row(SALE_LINES_HEADER)];
   let lines = 0;
   for (const t of sales) {
-    const status = t.revertedAt || t.revertedBy ? 'reverted' : 'sold';
-    const vat = round2(vatBreakdown(t).reduce((s, r) => s + r.vat, 0));
-    const receipt = t.receiptNumber ?? t.id.slice(-6);
-    salesCsv.push(
-      row([utcDay(t.timestamp), utcTime(t.timestamp), receipt, eventName(t.eventId), eventCountry(t.eventId), status, t.method, t.currency, round2(t.total), vat, round2(t.total - vat), t.baseCurrency ?? t.currency, round2(t.baseTotal ?? t.total), t.id]),
-    );
-    t.items.forEach((i, n) => {
+    salesCsv.push(row(saleCells(t, events.get(t.eventId))));
+    for (const line of saleLineCells(t)) {
       lines += 1;
-      linesCsv.push(row([utcDay(t.timestamp), receipt, status, i.title, i.variantLabel ?? '', i.qty, round2(i.unitPrice), round2(i.lineTotal), t.tax && !t.tax.exempt ? (t.tax.rates[n] ?? '') : '', t.currency, t.id]));
-    });
+      linesCsv.push(row(line));
+    }
   }
 
   const expensesCsv = [row(['Date', 'Category', 'Vendor', 'Note', 'Amount', 'Currency', 'Event', 'Invoice file', 'Booked voucher', 'Paid with', 'Per diem covers it', 'Added by', 'Expense id'])];

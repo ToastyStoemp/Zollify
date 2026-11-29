@@ -12,11 +12,14 @@ import {
   shellConfirm,
   syncNow,
   wipeAccountData,
+  accountRetention,
+  retentionRefusal,
   currentAccount,
   visibleEvents,
   type BackupSummary,
   type LoadedBackup,
 } from '@zollify/platform';
+import RecordsExport from '../components/RecordsExport.vue';
 
 const busy = ref<'export' | 'restore' | 'wipe' | null>(null);
 
@@ -42,28 +45,32 @@ const eventIdsForExport = computed<string[] | undefined>(() =>
   eventScope.value === 'selected' ? [...selectedEventIds.value] : undefined,
 );
 
-/**
- * Set once a backup that includes every sale was saved from this page. Sales
- * are accounting records with a retention period, so the server refuses to
- * erase them until the app says they were saved elsewhere.
- */
-const salesArchived = ref(false);
+/** The notice above the erase button: it asks the server what stands in the way, and again after a refusal. */
+const wipeGuard = ref<InstanceType<typeof RecordsExport> | null>(null);
 
-/** Owner only: server-side erase plus a local reset; the page reloads into an empty booth. */
+/**
+ * Owner only: server-side erase plus a local reset; the page reloads into an
+ * empty booth. Bookkeeping records inside their retention period go only
+ * after everything was downloaded - the server checks that itself, so it is
+ * asked first and the confirmation says what it answered.
+ */
 async function wipe(): Promise<void> {
-  const ok = await shellConfirm(
-    salesArchived.value
-      ? 'Erase every product, event, sale and photo in this account, on the server and on this device? Keep the backup you saved - this cannot be undone.'
-      : 'Erase every product, event, sale and photo in this account, on the server and on this device? Sales still inside their retention period are refused until a backup with all sales was saved from this page.',
-    'Erase everything',
-  );
-  if (!ok) return;
-  busy.value = 'wipe';
   error.value = null;
   try {
-    await wipeAccountData({ archived: salesArchived.value });
+    const verdict = await accountRetention('wipe');
+    if (!verdict.allowed) {
+      await wipeGuard.value?.ask();
+      return;
+    }
+    const kept = verdict.reason === 'exported' ? ' Your download holds the bookkeeping records - keep that file.' : '';
+    const ok = await shellConfirm(`Erase every product, event, sale and photo in this account, on the server and on this device?${kept} This cannot be undone.`, 'Erase everything');
+    if (!ok) return;
+    busy.value = 'wipe';
+    await wipeAccountData();
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Could not erase the data.';
+    // Refused after all (a sale synced in meanwhile): the notice says why.
+    if (retentionRefusal(err)) await wipeGuard.value?.ask();
+    else error.value = err instanceof Error ? err.message : 'Could not erase the data.';
     busy.value = null;
   }
 }
@@ -89,7 +96,6 @@ async function exportBackup(): Promise<void> {
     status.value =
       `Exported ${backup.products.length} products (${backup.images?.length ?? 0} photos), ${backup.events.length} events, ` +
       `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts.`;
-    if (include.value.transactions && !eventIdsForExport.value) salesArchived.value = true;
     // The file never passes through the server; this only puts "a backup was saved, by whom" on the audit trail.
     void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
   } catch (err) {
@@ -168,6 +174,8 @@ async function confirmRestore(): Promise<void> {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="status" class="ok" role="status">{{ status }}</p>
 
+    <RecordsExport v-if="currentAccount?.role !== 'member'" />
+
     <fieldset class="scope">
       <legend>Events to export</legend>
       <div class="seg">
@@ -240,9 +248,10 @@ async function confirmRestore(): Promise<void> {
       <h2 class="danger-h">Start from scratch</h2>
       <p class="hint">
         Erases every product, event, sale and photo in this account - on the server and on this device.
-        Sales are kept for their retention period until a backup with every sale has been saved from this page{{ salesArchived ? ' - done' : '' }}.
+        Invoices you issued stay, with their numbers. Bookkeeping records you still have to keep are erased only after you downloaded everything.
         Other devices empty themselves at their next sync. Users, invites and the business profile stay.
       </p>
+      <RecordsExport ref="wipeGuard" guard="wipe" />
       <div class="actions">
         <button type="button" class="danger" :disabled="busy !== null" @click="wipe">
           {{ busy === 'wipe' ? 'Erasing…' : 'Erase everything' }}

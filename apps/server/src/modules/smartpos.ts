@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type Database from 'better-sqlite3';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { erased, isSandbox, reasonOf, reportProblem, resolveProblem, type AccountTable, type ModuleContext, type PublicModuleContext, type SecretBox } from '@zollify/server-core';
+import { erased, isSandbox, reasonOf, reportProblem, resolveProblem, type AccountTable, type ModuleContext, type PublicModuleContext, type SecretBox, withoutCredentials } from '@zollify/server-core';
 
 /**
  * Nexi SmartPOS (Nets SmartPOS N950 in Denmark): card payments on the
@@ -158,10 +158,10 @@ export interface PaymentDetail {
  * merchant's backup; Nexi keeps the payment record.
  */
 export const SMARTPOS_ACCOUNT_TABLES: AccountTable[] = [
-  erased('smartpos_links', 'The linked Nexi SmartPOS business', 'merchant'),
-  erased('smartpos_apps', "The booth's own SmartPOS app credentials, encrypted", 'merchant'),
-  erased('smartpos_states', 'One-time codes of a SmartPOS link in progress (minutes-lived)', 'none'),
-  erased('smartpos_payments', 'Card payments sent to a SmartPOS terminal: reference, amount, outcome, card brand and last four digits', 'customers (card brand, last four digits)'),
+  erased('smartpos_links', 'The linked Nexi SmartPOS business', 'merchant', 'rows'),
+  erased('smartpos_apps', "The booth's own SmartPOS app credentials, encrypted", 'merchant', { omit: 'Nothing but the encrypted credentials of the SmartPOS app' }),
+  erased('smartpos_states', 'One-time codes of a SmartPOS link in progress (minutes-lived)', 'none', { omit: 'One-time codes of a link in progress: they live for minutes' }),
+  erased('smartpos_payments', 'Card payments sent to a SmartPOS terminal: reference, amount, outcome, card brand and last four digits', 'customers (card brand, last four digits)', withoutCredentials('secretHash')),
 ];
 
 export function migrateSmartpos(db: Database.Database): void {

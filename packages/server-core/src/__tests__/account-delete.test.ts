@@ -30,8 +30,8 @@ const noter: ServerModule = {
     `),
   routes: () => async () => {},
   accountData: [
-    erased('noter_notes', 'Notes', 'merchant'),
-    { table: 'noter_ledger', holds: 'A ledger the law wants kept', personal: 'none', onDelete: { retain: { reason: 'Required by a law', period: '7 years' } }, onWipe: 'erase' },
+    erased('noter_notes', 'Notes', 'merchant', 'rows'),
+    { table: 'noter_ledger', holds: 'A ledger the law wants kept', personal: 'none', onDelete: { retain: { reason: 'Required by a law', period: '7 years' } }, onWipe: 'erase', export: 'rows' },
   ],
 };
 
@@ -84,7 +84,7 @@ async function login(app: FastifyInstance, deviceId: string): Promise<{ accessTo
 }
 
 const deleteAccount = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/delete', headers: b.headers, payload: { password: PASSWORD } });
-const wipe = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/wipe', headers: b.headers, payload: { archived: true } });
+const wipe = (b: Booth) => b.app.inject({ method: 'POST', url: '/api/account/wipe', headers: b.headers, payload: { confirm: true } });
 const accountGone = (b: Booth): boolean => !b.app.zollify.db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(b.accountId);
 
 /** Leaves a file in each place the server keeps files for an account. */
@@ -230,7 +230,7 @@ describe('files of an erasure that committed just before the server stopped', ()
 });
 
 describe('the declarations deletion runs from', () => {
-  const table = (over: Partial<AccountTable>): AccountTable => ({ table: 'things', holds: 'Things', personal: 'none', onDelete: 'erase', onWipe: 'erase', ...over });
+  const table = (over: Partial<AccountTable>): AccountTable => ({ table: 'things', holds: 'Things', personal: 'none', onDelete: 'erase', onWipe: 'erase', export: 'rows', ...over });
 
   it('cover every table of the database, each exactly once', async () => {
     const b = await booth();

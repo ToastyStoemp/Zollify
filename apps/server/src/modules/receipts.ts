@@ -608,8 +608,8 @@ export const receiptsServerModule = (jwtSecret: string, box = makeSecretBox(jwtS
     migrateSumupCloud(db);
   },
   accountData: [
-    erased('pos_branding', 'Receipt logo and footer', 'merchant'),
-    erased('pos_receipt_socials', 'Social links printed on receipts', 'merchant'),
+    erased('pos_branding', 'Receipt logo and footer', 'merchant', 'rows'),
+    erased('pos_receipt_socials', 'Social links printed on receipts', 'merchant', 'rows'),
     ...SMARTPOS_ACCOUNT_TABLES,
     ...SUMUP_ACCOUNT_TABLES,
   ],

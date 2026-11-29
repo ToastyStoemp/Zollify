@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { authFetch, changePassword, createShellUi, currentAccount, deviceId, fillSampleCatalogue, leaveOnPurpose, setSandbox, shellConfirm, signOut } from '@zollify/platform';
+import { authFetch, changePassword, createShellUi, currentAccount, deviceId, fillSampleCatalogue, leaveOnPurpose, retentionRefusal, setSandbox, shellConfirm, signOut, type RetentionVerdict } from '@zollify/platform';
 import { signOutAndReload } from '../boot';
 import { Icon } from '@zollify/ui';
+import RecordsExport from '../components/RecordsExport.vue';
 
 /**
  * Account & security - ported from ZollTool: two-factor authentication with
@@ -202,6 +203,10 @@ const password = ref('');
 const deleteCode = ref('');
 const confirmText = ref('');
 const deleting = ref(false);
+/** What the server says about the account's bookkeeping records; the account cannot go while they need downloading. */
+const records = ref<RetentionVerdict | null>(null);
+const recordsGuard = ref<InstanceType<typeof RecordsExport> | null>(null);
+const recordsNeeded = computed(() => isAdmin.value && !!records.value && !records.value.allowed);
 async function confirmDelete(): Promise<void> {
   if (confirmText.value.trim() !== 'DELETE') {
     error.value = 'Type DELETE to confirm.';
@@ -215,7 +220,9 @@ async function confirmDelete(): Promise<void> {
     leaveOnPurpose();
     location.reload();
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Could not delete.';
+    // Refused over records not downloaded yet (a sale synced in meanwhile): the notice says what to do.
+    if (retentionRefusal(err)) await recordsGuard.value?.ask();
+    else error.value = err instanceof Error ? err.message : 'Could not delete.';
   } finally {
     deleting.value = false;
   }
@@ -329,15 +336,15 @@ onMounted(async () => {
         <div v-if="isAdmin" class="notice">
           <p><strong>Save your records first.</strong> Deleting removes your sales and bookkeeping records from Zollify for good - we cannot bring them back.</p>
           <p>Most countries have a business keep its sales records for years after the sale (often 7 to 10). That duty stays with you after the account is gone.</p>
-          <p>Export a backup with all sales, and save anything you keep in other pages - invoices, the expense ledger - from those pages.</p>
-          <router-link :to="{ name: 'settings', query: { panel: 'core.data' } }" class="btn"><Icon name="download" :size="14" /> Open Backup &amp; restore</router-link>
+          <p>One download holds all of it - sales, invoices you issued, the expense ledger with its receipts. The account can be deleted once you have it.</p>
+          <RecordsExport ref="recordsGuard" guard="delete" @verdict="records = $event" />
         </div>
         <p class="hint">Confirm your password and type <code>DELETE</code> to proceed.</p>
         <input v-model="password" type="password" autocomplete="current-password" placeholder="Your password" aria-label="Password" />
         <input v-if="isAdmin && twofaEnabled" v-model="deleteCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Authenticator code" aria-label="Authenticator code" />
         <input v-model="confirmText" type="text" placeholder="Type DELETE" aria-label="Confirmation" />
         <div class="row">
-          <button type="submit" class="danger" :disabled="deleting || !password">{{ deleting ? 'Deleting…' : isAdmin ? 'Delete everything' : 'Delete my login' }}</button>
+          <button type="submit" class="danger" :disabled="deleting || !password || recordsNeeded">{{ deleting ? 'Deleting…' : isAdmin ? 'Delete everything' : 'Delete my login' }}</button>
           <button type="button" @click="showDanger = false; password = ''; confirmText = ''">Cancel</button>
         </div>
       </form>

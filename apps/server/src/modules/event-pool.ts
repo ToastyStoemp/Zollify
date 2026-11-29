@@ -42,11 +42,11 @@ const DAY = 24 * HOUR;
 
 /** What the pool keeps per account; all of it goes with the account, and with a wipe (the events it mirrors are gone). */
 export const EVENT_POOL_ACCOUNT_TABLES: AccountTable[] = [
-  erased('event_pool_settings', 'Whether the account shares its events with the pool', 'none'),
-  erased('event_pool_contribs', 'The event facts the account shared (name, venue, dates)', 'merchant (a venue can be a home address)'),
-  erased('event_pool_adopted', 'Which shared listings the account added to its own events', 'none'),
-  erased('event_pool_flags', 'Listings the account reported, with its note', 'merchant (free text)'),
-  erased('event_pool_actions', 'Timestamps for the per-account rate limits', 'none'),
+  erased('event_pool_settings', 'Whether the account shares its events with the pool', 'none', 'rows'),
+  erased('event_pool_contribs', 'The event facts the account shared (name, venue, dates)', 'merchant (a venue can be a home address)', 'rows'),
+  erased('event_pool_adopted', 'Which shared listings the account added to its own events', 'none', 'rows'),
+  erased('event_pool_flags', 'Listings the account reported, with its note', 'merchant (free text)', 'rows'),
+  erased('event_pool_actions', 'Timestamps for the per-account rate limits', 'none', 'rows'),
 ];
 
 export const EVENT_POOL_SERVER_TABLES: ServerTable[] = [

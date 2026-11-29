@@ -73,7 +73,7 @@ export interface JwtClaims {
  * Those need the person's own sign-in.
  */
 const TILL_DENIED: [RegExp, RegExp][] = [
-  [/./, /^\/api\/(invites|tokens|webhooks|problems|admin|link|team|2fa\/(setup|enable|disable)|account\/(delete|wipe)|users\/me\/delete|auth\/(unlock|unlock-badge|link|password)(\/|$))/],
+  [/./, /^\/api\/(invites|tokens|webhooks|problems|admin|link|team|2fa\/(setup|enable|disable)|account\/(delete|wipe|export)|users\/me\/delete|auth\/(unlock|unlock-badge|link|password)(\/|$))/],
   [/^(?!GET)/, /^\/api\/(device-users|sessions|devices|users\/[^/]+\/events)(\/|$)/],
   [/./, /^\/api\/modules\/(toggle|reload)$/],
   [/^(?!GET)/, /^\/api\/m\/(tax\/config|peppol-be\/access-point|economic\/grant)(\/|$|\?)/],
@@ -312,6 +312,11 @@ export interface AuthHooks {
    * (account-erasure.ts). The route only decides who may ask.
    */
   deleteAccount(accountId: string): void;
+  /**
+   * Whether the account's bookkeeping records allow deleting it now
+   * (account-retention.ts): null to go ahead, or what to tell the caller.
+   */
+  deleteRefusal(accountId: string): Promise<object | null>;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, jwtSecret: string, hooks: AuthHooks): void {
@@ -832,6 +837,10 @@ export function registerAuthRoutes(app: FastifyInstance, db: Database.Database, 
       const second = checkSecondFactor(db, box, me, body.code);
       if (second === 'missing' || second === 'invalid') return reply.code(403).send({ error: 'Authenticator code required.', needs2fa: true });
     }
+    // Bookkeeping records still inside their retention period go only after a complete export was
+    // downloaded. Asked last, right before the erasure, so nothing can be sold in between.
+    const refusal = await hooks.deleteRefusal(claims.accountId);
+    if (refusal) return reply.code(409).send(refusal);
     // Written first, so a deletion that fails leaves the request on record; one that succeeds takes the trail with it.
     audit(db, req, 'account.delete');
     // Which tables and files go is declared in one place (account-data.ts), not listed here.

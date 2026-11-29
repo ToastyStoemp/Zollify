@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { EconomicSettingsSchema, dayJournal, isTimeZone, localDay, type DayJournal, type EconomicSettings, type Transaction } from '@zollify/shared';
-import { erased, makeSecretBox, reduceMerges, reduceTransactions, type ModuleContext, type ServerModule } from '@zollify/server-core';
+import { erased, makeSecretBox, reduceMerges, reduceTransactions, type ModuleContext, type ServerModule, withoutCredentials, type BooksRecords, dayToMs } from '@zollify/server-core';
 import { consignorRows, parseDoc } from './consignment';
 
 /**
@@ -106,6 +106,16 @@ const nextDay = (day: string): string => new Date(Date.parse(`${day}T12:00:00Z`)
 const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const GrantBody = z.object({ token: z.string().trim().min(10).max(200).nullable() });
 
+const BOOKING_BOOKS: BooksRecords = {
+  reason: 'Which day\'s takings were booked to e-conomic, and under which voucher number',
+  recordedAt: dayToMs('day'),
+  csv: {
+    file: 'economic-bookings.csv',
+    header: ['Day', 'Status', 'Voucher number', 'Financial year', 'Total', 'Note'],
+    row: (r) => [r.day, r.status, r.voucherNumber ?? '', r.year ?? '', Number(r.totalMinor) / 100, r.note ?? ''],
+  },
+};
+
 export function economicServerModule(jwtSecret: string, fixedAppSecret?: string): ServerModule {
   const box = makeSecretBox(jwtSecret, 'zollify-economic-v1');
 
@@ -114,8 +124,8 @@ export function economicServerModule(jwtSecret: string, fixedAppSecret?: string)
     minRole: 'admin',
     migrate,
     accountData: [
-      erased('economic_settings', 'e-conomic connection: account mapping and the encrypted grant token', 'none'),
-      erased('economic_bookings', 'Which days were booked to e-conomic: voucher number and total', 'none'),
+      erased('economic_settings', 'e-conomic connection: account mapping and the encrypted grant token', 'none', withoutCredentials('grantToken')),
+      erased('economic_bookings', 'Which days were booked to e-conomic: voucher number and total', 'none', 'rows', { books: BOOKING_BOOKS }),
     ],
 
     routes: (ctx: ModuleContext) => async (app) => {

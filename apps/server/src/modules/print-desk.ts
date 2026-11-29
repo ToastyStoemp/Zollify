@@ -308,10 +308,10 @@ export const printDeskServerModule: ServerModule = {
   migrate,
   routes,
   accountData: [
-    erased('print_desk_config', 'Print desk settings', 'none'),
-    erased('print_desk_status', 'What each print desk last reported (printer, paper, queue)', 'none'),
+    erased('print_desk_config', 'Print desk settings', 'none', 'rows'),
+    erased('print_desk_status', 'What each print desk last reported (printer, paper, queue)', 'none', 'rows'),
     withUser(
-      erased('print_desk_requests', 'Print jobs sent to a desk, with who sent and who took them', 'staff'),
+      erased('print_desk_requests', 'Print jobs sent to a desk, with who sent and who took them', 'staff', 'rows'),
       { retain: { reason: 'A print job belongs to the booth and must still print; the id names nobody once the user is gone', period: 'until the account is deleted or wiped' } },
       'createdBy = @userId',
     ),

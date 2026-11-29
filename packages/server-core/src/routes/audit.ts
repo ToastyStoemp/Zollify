@@ -37,7 +37,7 @@ export function registerAuditRoutes(app: FastifyInstance, db: Database.Database)
    * by whom - not what was in it.
    */
   app.post('/api/audit/export', { ...auth, config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } }, async (req) => {
-    audit(db, req, 'data.exported');
+    audit(db, req, 'data.exported', { detail: 'backup made on the device' });
     return { ok: true };
   });
 }

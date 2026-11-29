@@ -20,6 +20,13 @@ export interface AccountFiles {
   paths(db: Database.Database, accountId: string): string[];
   onDelete: DataAction;
   onWipe: DataAction;
+  /** Whether the account export carries these files - like a table, each place says so or says why not. */
+  export: 'files' | { omit: string };
+  /**
+   * A readable path for one of the files in the export, where the name on disk
+   * is only an id. `file` is relative to the data directory.
+   */
+  nameInExport?(db: Database.Database, accountId: string, file: string): string;
 }
 
 const LOGS_STAY_ON_WIPE: Retain = {
@@ -31,11 +38,48 @@ function logFiles(db: Database.Database, accountId: string): string[] {
   return rows.map((r) => `logs/${r.id}.log`);
 }
 
+/** An event file is stored under its id; in the export it gets its event and the name it was uploaded with. */
+function eventFileName(db: Database.Database, accountId: string, file: string): string {
+  const id = file.split('/').pop()!;
+  const row = db.prepare('SELECT eventId, name, mime FROM event_files WHERE accountId = ? AND id = ?').get(accountId, id) as { eventId: string; name: string; mime: string } | undefined;
+  return row ? `event-files/${safePathPart(row.eventId)}/${exportFileName(row.name, row.mime, '')}` : `event-files/unlisted/${safePathPart(id)}`;
+}
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'application/xml': '.xml',
+  'text/xml': '.xml',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+};
+
+/** One path segment that is safe in any zip tool and file system: no separators, no dots to climb with. */
+export function safePathPart(text: string): string {
+  const clean = text.normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80);
+  return clean || 'file';
+}
+
+/**
+ * A file name for a document in the export: the name it was stored with (or
+ * `stem`, when a more telling one can be made), cleaned, and always with an
+ * extension - the one it had, else the one its type implies.
+ */
+export function exportFileName(storedName: string, mime: string, stem: string): string {
+  const dot = /\.([a-z0-9]{1,5})$/i.exec(storedName);
+  const extension = dot ? `.${dot[1]!.toLowerCase()}` : (MIME_EXTENSIONS[mime.toLowerCase()] ?? '.bin');
+  const base = stem || (dot ? storedName.slice(0, dot.index) : storedName);
+  return `${safePathPart(base)}${extension}`;
+}
+
 /** Every place under the data directory that holds an account's files. */
 export const CORE_ACCOUNT_FILES: AccountFiles[] = [
-  { what: 'Files attached to events', paths: (_db, accountId) => [`event-files/${accountId}`], onDelete: 'erase', onWipe: 'erase' },
-  { what: 'Full-size product images (written by older versions)', paths: (_db, accountId) => [`images/${accountId}`], onDelete: 'erase', onWipe: 'erase' },
-  { what: 'Diagnostic logs a device uploaded', paths: logFiles, onDelete: 'erase', onWipe: LOGS_STAY_ON_WIPE },
+  { what: 'Files attached to events', paths: (_db, accountId) => [`event-files/${accountId}`], onDelete: 'erase', onWipe: 'erase', export: 'files', nameInExport: eventFileName },
+  { what: 'Full-size product images (written by older versions)', paths: (_db, accountId) => [`images/${accountId}`], onDelete: 'erase', onWipe: 'erase', export: 'files', nameInExport: (_db, _accountId, file) => `images/${safePathPart(file.split('/').pop()!)}` },
+  { what: 'Diagnostic logs a device uploaded', paths: logFiles, onDelete: 'erase', onWipe: LOGS_STAY_ON_WIPE, export: 'files' },
 ];
 
 /** Notes, inside the erasing transaction, which of the account's files must go once it commits. */
@@ -47,8 +91,8 @@ export function queueFileRemovals(db: Database.Database, files: AccountFiles[], 
   }
 }
 
-/** The absolute path of a queued removal, or null when it would leave the data directory. */
-function insideDataDir(dataDir: string, relative: string): string | null {
+/** The absolute path of a file kept under the data directory, or null when it would leave it. */
+export function insideDataDir(dataDir: string, relative: string): string | null {
   const root = resolve(dataDir);
   const target = resolve(root, relative);
   return target.startsWith(root + sep) ? target : null;

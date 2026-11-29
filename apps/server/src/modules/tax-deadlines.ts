@@ -224,10 +224,10 @@ export const taxDeadlinesServerModule: ServerModule = {
   migrate,
   routes,
   accountData: [
-    erased('tax_deadline_settings', 'Which tax deadlines the account follows and how it is reminded', 'merchant'),
-    withUser(erased('tax_deadline_done', 'Deadlines ticked off, and by whom', 'staff'), {
+    erased('tax_deadline_settings', 'Which tax deadlines the account follows and how it is reminded', 'merchant', 'rows'),
+    withUser(erased('tax_deadline_done', 'Deadlines ticked off, and by whom', 'staff', 'rows'), {
       retain: { reason: 'That a filing deadline was met is the business\'s record; the id names nobody once the user is gone', period: 'until the account is deleted or wiped' },
     }),
-    erased('tax_deadline_sent', 'Which reminders already went out', 'none'),
+    erased('tax_deadline_sent', 'Which reminders already went out', 'none', 'rows'),
   ],
 };

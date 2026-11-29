@@ -93,6 +93,7 @@ export {
   type RestoreResult,
   wipeAccountData,
 } from './backup';
+export { accountExportsMade, accountRetention, downloadAccountExport, retentionRefusal, type RetentionVerdict } from './account-export';
 export {
   loadDiscounts,
   discountsLoaded,

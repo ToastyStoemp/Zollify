@@ -72,6 +72,28 @@ describe('what is recorded', () => {
     for (const r of resets) expect(everything).not.toContain(r.tokenHash);
   });
 
+  it('a complete export, once it has gone out, and a delete that was asked for', async () => {
+    const zip = await team.call(team.owner, 'GET', '/api/account/export');
+    expect(zip.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 50));
+    const exportId = (team.app.zollify.db.prepare('SELECT id FROM account_exports WHERE completedAt IS NOT NULL').get() as { id: string }).id;
+    expect(await last('data.exported')).toMatchObject({ actorId: team.owner.id, target: exportId, detail: 'everything the server holds' });
+
+    // A deletion takes the trail with it, so the entry is seen when the erasure itself fails.
+    const db = team.app.zollify.db;
+    db.exec("CREATE TRIGGER keep_account BEFORE DELETE ON accounts BEGIN SELECT RAISE(ABORT, 'kept for the test'); END;");
+    expect((await team.call(team.owner, 'POST', '/api/account/delete', { password: PASSWORD })).statusCode).toBe(500);
+    db.exec('DROP TRIGGER keep_account');
+    expect(await last('account.delete')).toMatchObject({ actorId: team.owner.id });
+  });
+
+  it('the schema is at migration 27: exports (24), sessions and resets (25), the trail (26), sign-in confirmation (27)', async () => {
+    const db = team.app.zollify.db;
+    expect(db.pragma('user_version', { simple: true })).toBe(27);
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
+    for (const t of ['account_exports', 'password_resets', 'audit_log']) expect(tables, t).toContain(t);
+  });
+
   it('keeps where it came from as a network and a device summary, not a full address', async () => {
     await team.app.inject({ method: 'POST', url: '/api/auth/login', remoteAddress: '203.0.113.77', headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UQ1A) Chrome/120 Mobile Safari/537.36' }, payload: { email: 'owner@team.test', password: PASSWORD } });
     expect(await last('signin.ok')).toMatchObject({ ip: '203.0.113.0/24', device: 'Chrome on Android (Pixel 7)' });

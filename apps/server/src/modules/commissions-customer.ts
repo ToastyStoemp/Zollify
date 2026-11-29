@@ -23,7 +23,7 @@ import {
   type Commission,
   type CommissionSettings,
 } from '@zollify/shared';
-import { addStorageSource, checkQuota, decodeUpload, erased, issueChallenge, reportProblem, sendRefusal, verifyChallenge, type AccountTable, type ServerTable, type ModuleContext, type ModuleServices, type PublicModuleContext } from '@zollify/server-core';
+import { addStorageSource, checkQuota, decodeUpload, erased, issueChallenge, reportProblem, sendRefusal, verifyChallenge, type AccountTable, type ServerTable, type ModuleContext, type ModuleServices, type PublicModuleContext, exportFileName } from '@zollify/server-core';
 import { POW_SOLVER_JS } from './pow-client';
 
 /**
@@ -100,9 +100,9 @@ export function migrateCustomerSide(db: Database.Database): void {
 
 /** What the customer's side keeps per account; it goes with the account, and with a wipe like the commissions it belongs to. */
 export const CUSTOMER_SIDE_ACCOUNT_TABLES: AccountTable[] = [
-  erased('commission_files', "Reference pictures a customer sent with a brief (the bytes are in the row)", 'customers'),
-  erased('commission_push', "Customers' browser push subscriptions for updates on their commission", 'customers'),
-  erased('commission_request_pages', 'The token of the public page where a commission is requested', 'none'),
+  erased('commission_files', "Reference pictures a customer sent with a brief (the bytes are in the row)", 'customers', 'rows', { files: [{ column: 'bytes', name: (r) => exportFileName(String(r.name), String(r.mime), String(r.id)) }] }),
+  erased('commission_push', "Customers' browser push subscriptions for updates on their commission", 'customers', { omit: 'Browser push subscriptions: keys that let the server message a customer, of no use in an archive' }),
+  erased('commission_request_pages', 'The token of the public page where a commission is requested', 'none', { omit: 'Only the token of a public page: a link that stops working with the account, not a record' }),
 ];
 
 export const CUSTOMER_SIDE_SERVER_TABLES: ServerTable[] = [

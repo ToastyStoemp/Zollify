@@ -4,6 +4,7 @@ import { defineModule, type Sdk } from '@zollify/sdk';
 import { isStore } from '@zollify/shared';
 import { clearSdk, setSdk } from './runtime';
 import { scanLabel, serverIsBack } from './till-server';
+import { placesSold, sendDetails } from './till-workshops';
 import { consignors, loadConsignors, loaded, loadPlanner, loadProgramme } from './api';
 import type { Page } from './views/ConsignmentView.vue';
 
@@ -64,8 +65,14 @@ export default defineModule({
       if (!store || !isStore(store)) return null;
       return scanLabel(code);
     });
-    // A sync went through, so the server answers again: stop skipping it.
-    sdk.events.on('sync:completed', serverIsBack);
+    // A sync went through, so the server answers again: stop skipping it - and
+    // hand it who the places sold here are for, now that it may have the sales.
+    sdk.events.on('sync:completed', () => {
+      serverIsBack();
+      void sendDetails();
+    });
+    // A sale with places for people at the counter went through: their details are due.
+    sdk.events.on('sale', (sale) => void placesSold(sale).catch(() => undefined));
     // Artists' setup times on the home calendar, beside the sales events.
     sdk.calendar.source(async ({ from, to }) => {
       if (sdk.account()?.role === 'member') return [];

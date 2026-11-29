@@ -98,3 +98,50 @@ describe('starting locked', () => {
     await expect(lock.enableAppLock('system')).rejects.toThrow(/no screen lock/);
   });
 });
+
+describe('a forgotten PIN', () => {
+  const withScreenLock = (available: boolean, passes: boolean) => {
+    const authenticate = vi.fn(async () => ({ ok: passes }));
+    (globalThis as { Capacitor?: unknown }).Capacitor = {
+      isNativePlatform: () => true,
+      isPluginAvailable: (n: string) => n === 'DeviceLock',
+      Plugins: { DeviceLock: { isAvailable: async () => ({ available }), authenticate } },
+    };
+    return authenticate;
+  };
+  const noShell = () => delete (globalThis as { Capacitor?: unknown }).Capacitor;
+
+  it('is replaced after the phone’s own screen lock was passed, and the wrong-PIN wait starts again', async () => {
+    const { lock } = await restart();
+    await lock.setPin('2580');
+    for (const wrong of ['0000', '0001', '0002']) await lock.checkPin(wrong);
+    expect(await lock.pinWait()).toBeGreaterThan(0);
+    const asked = withScreenLock(true, true);
+    try {
+      expect(await lock.resetPinWithSystemLock()).toBe(true);
+      expect(asked).toHaveBeenCalledOnce();
+      await lock.setPin('4826');
+      expect(await lock.pinWait()).toBe(0);
+      expect(await lock.checkPin('2580')).toMatchObject({ ok: false });
+      expect(await lock.checkPin('4826')).toEqual({ ok: true });
+    } finally {
+      noShell();
+    }
+  });
+
+  it('stays as it was when the screen lock is not passed, or the phone has none', async () => {
+    const { lock } = await restart();
+    await lock.setPin('2580');
+    withScreenLock(true, false);
+    try {
+      expect(await lock.resetPinWithSystemLock()).toBe(false);
+      const asked = withScreenLock(false, true);
+      expect(await lock.resetPinWithSystemLock()).toBe(false);
+      expect(asked).not.toHaveBeenCalled();
+    } finally {
+      noShell();
+    }
+    expect(await lock.resetPinWithSystemLock()).toBe(false); // a browser: nothing to ask
+    expect(await lock.checkPin('2580')).toEqual({ ok: true });
+  });
+});

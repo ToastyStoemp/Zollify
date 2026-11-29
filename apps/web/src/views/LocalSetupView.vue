@@ -181,7 +181,7 @@ function finish(): void {
       <label><span>Choose a PIN (4 to 12 digits)</span><input v-model="pin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" aria-label="PIN" /></label>
       <label><span>The same PIN again</span><input v-model="pin2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" aria-label="The same PIN again" /></label>
       <p v-if="pinIssue" class="warn">{{ pinIssue }}</p>
-      <p class="hint">A forgotten PIN cannot be reset - there is nobody to ask. Wrong PINs make the next try wait longer.</p>
+      <p class="hint">{{ systemOk ? "A forgotten PIN is reset with the phone's own screen lock (\"Forgot PIN?\" on the lock screen). Wrong PINs make the next try wait longer." : 'This phone has no screen lock, so a forgotten PIN cannot be reset - there is nobody to ask: only reinstalling the app and restoring a backup gets back in. Wrong PINs make the next try wait longer.' }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <button type="submit" class="primary" :disabled="busy">Lock with this PIN</button>
       <button v-if="systemOk" type="button" :disabled="busy" @click="lockWith('system')">Use the phone's screen lock instead</button>

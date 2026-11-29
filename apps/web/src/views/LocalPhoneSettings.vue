@@ -218,7 +218,7 @@ async function erasePhone(): Promise<void> {
       <button v-if="systemOk && !(appLock.settings.enabled && appLock.settings.method === 'system')" type="button" @click="useSystem">Use the phone's screen lock instead</button>
       <button v-if="appLock.settings.enabled" type="button" class="quiet danger" @click="turnOff">Turn the app lock off</button>
     </div>
-    <p class="hint">A forgotten PIN cannot be reset: the phone has nobody to ask. Then only erasing the app (Android settings) and restoring a backup gets you back in.</p>
+    <p class="hint">{{ systemOk ? "A forgotten PIN is reset with the phone's own screen lock: \"Forgot PIN?\" on the lock screen." : 'This phone has no screen lock, so a forgotten PIN cannot be reset: the phone has nobody to ask. Then only erasing the app (Android settings) and restoring a backup gets you back in.' }}</p>
 
     <h3>A customer's data</h3>
     <p class="hint">On this phone, a customer's name is only ever in the label of a sale line (a workshop for them, say). Type the name to see where it is.</p>

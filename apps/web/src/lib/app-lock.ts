@@ -149,6 +149,17 @@ export async function confirmWithSystemLock(description = 'Unlock Zollify'): Pro
   }
 }
 
+/**
+ * "Forgot PIN": the phone's screen lock stands in for the PIN once, so a new
+ * one can be set. False when the phone has none (then a forgotten PIN stays
+ * forgotten, as the setup says) or the person did not pass it. The wrong-PIN
+ * count is not touched here; setting the new PIN starts it again.
+ */
+export async function resetPinWithSystemLock(): Promise<boolean> {
+  if (!(await systemLockAvailable())) return false;
+  return confirmWithSystemLock('Confirm it is you to choose a new Zollify PIN');
+}
+
 // ── Settings and the lock itself ────────────────────────────────────────────
 
 export function saveAppLockSettings(next: AppLockSettings): void {

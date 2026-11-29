@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { currentAccount } from '@zollify/platform';
 import { appLock } from '../lib/app-lock-state';
-import { checkPin, confirmWithSystemLock, disableAppLock, hasPin, pinWait, systemLockAvailable, unlockApp } from '../lib/app-lock';
+import { checkPin, confirmWithSystemLock, disableAppLock, hasPin, pinProblem, pinWait, resetPinWithSystemLock, setPin, systemLockAvailable, unlockApp } from '../lib/app-lock';
 
 /**
  * The app lock of a shop on this phone only (lib/app-lock.ts): the owner's
@@ -19,6 +19,40 @@ const waiting = computed(() => Math.max(0, Math.ceil((waitUntil.value - now.valu
 const system = computed(() => appLock.settings.method === 'system');
 /** The screen lock cannot be asked (removed in Android settings): the PIN, if there is one, still works. */
 const pinFallback = ref(false);
+/** The phone has a screen lock: a forgotten PIN is replaced after passing it. */
+const canReset = ref(false);
+
+// ── Forgot PIN ──────────────────────────────────────────────────────────────
+// The phone's own screen lock proves it is the owner (whoever set it can open
+// the phone anyway); then a new PIN replaces the old one. Without a screen
+// lock there is nothing to prove it with, and the hint below says so.
+const resetting = ref(false);
+const newPin = ref('');
+const newPin2 = ref('');
+async function forgotPin(): Promise<void> {
+  error.value = null;
+  if (!(await resetPinWithSystemLock())) {
+    error.value = 'Not confirmed with the screen lock - the PIN stays as it was.';
+    return;
+  }
+  resetting.value = true;
+}
+async function saveNewPin(): Promise<void> {
+  error.value = pinProblem(newPin.value) ?? (newPin.value !== newPin2.value ? 'The two PINs are not the same.' : null);
+  if (error.value) return;
+  busy.value = true;
+  try {
+    await setPin(newPin.value);
+    newPin.value = newPin2.value = '';
+    resetting.value = false;
+    waitUntil.value = 0;
+    unlockApp();
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'The new PIN could not be saved.';
+  } finally {
+    busy.value = false;
+  }
+}
 
 async function askSystem(): Promise<void> {
   error.value = null;
@@ -39,6 +73,7 @@ async function askSystem(): Promise<void> {
 
 onMounted(async () => {
   waitUntil.value = Date.now() + (await pinWait());
+  canReset.value = await systemLockAvailable();
   if (system.value) await askSystem();
 });
 
@@ -67,15 +102,22 @@ async function submit(): Promise<void> {
         <p class="hint">Unlock with the phone's screen lock.</p>
         <button type="button" class="primary" @click="askSystem">Unlock</button>
       </template>
+      <template v-else-if="resetting">
+        <p class="hint">Confirmed with the screen lock. Choose a new PIN for Zollify.</p>
+        <label><span>New PIN (4 to 12 digits)</span><input v-model="newPin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" aria-label="New PIN" /></label>
+        <label><span>The same PIN again</span><input v-model="newPin2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" aria-label="The same new PIN again" /></label>
+        <button type="button" class="primary" :disabled="busy" @click="saveNewPin">Save the new PIN and unlock</button>
+      </template>
       <template v-else>
         <label>
           <span>PIN</span>
           <input v-model="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" autofocus :disabled="waiting > 0" aria-label="PIN" />
         </label>
         <button type="submit" class="primary" :disabled="busy || waiting > 0 || pin.length < 4">{{ waiting ? `Wait ${waiting} s` : busy ? 'Checking…' : 'Unlock' }}</button>
+        <button v-if="canReset" type="button" class="quiet" @click="forgotPin">Forgot PIN?</button>
       </template>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <p class="hint small">This shop is on this phone only. A forgotten PIN cannot be reset: without it, only erasing the app in Android settings and restoring a backup gets back in.</p>
+      <p v-if="!canReset && !(system && !pinFallback)" class="hint small">This phone has no screen lock, so a forgotten PIN cannot be reset: without it, only erasing the app in Android settings and restoring a backup gets back in.</p>
     </form>
   </div>
 </template>
@@ -92,4 +134,5 @@ input { font-size: 1.4rem; letter-spacing: .3em; text-align: center; }
 .hint { margin: 0; color: var(--zfy-muted, #5a6472); font-size: .9rem; }
 .small { font-size: .78rem; }
 .error { margin: 0; color: var(--zfy-danger, #c6512f); }
+.quiet { background: none; border: none; color: var(--zfy-accent, #0e7c66); text-decoration: underline; padding: .2rem; }
 </style>

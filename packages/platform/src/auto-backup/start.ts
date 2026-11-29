@@ -2,10 +2,24 @@ import { ref, watch } from 'vue';
 import type { EventBus } from '@zollify/sdk';
 import { activeEvent } from '../core/sales-events';
 import { getAccount } from '../session';
+import { openCoreDb } from '../core/db';
 import { noteTillSale, noteUserInput } from './activity';
-import { deviceFolder } from './folder';
-import { forgetState } from './state';
+import { KEY_KEY, PLUGIN, STATE_KEY } from './keys';
 import type { BackupReason, Reminder } from './schedule';
+
+interface CapacitorGlobal {
+  Capacitor?: { isPluginAvailable?: (name: string) => boolean; Plugins?: Record<string, { forgetFolder?: () => Promise<void> } | undefined> };
+}
+
+/**
+ * The BackupFolder plugin, when this is the app. folder.ts has the whole
+ * wrapper; this file loads at start and stays small.
+ */
+function folderPlugin(): { forgetFolder?: () => Promise<void> } | null {
+  const c = (globalThis as CapacitorGlobal).Capacitor;
+  if (!c || (typeof c.isPluginAvailable === 'function' && !c.isPluginAvailable(PLUGIN))) return null;
+  return c.Plugins?.[PLUGIN] ?? null;
+}
 
 /**
  * The part of automatic backups that loads at start: when to ask for one.
@@ -24,7 +38,9 @@ import type { BackupReason, Reminder } from './schedule';
 /** What Home and Settings say about backups; null when all is well. Set by runner.ts. */
 export const backupNotice = ref<Reminder>(null);
 
-export const loadAutoBackup = () => import('./runner');
+let loaded: { stopScheduler(): void } | null = null;
+/** The backup itself, loaded on first use. */
+export const loadAutoBackup = () => import('./runner').then((m) => ((loaded = m), m));
 
 const START_DELAY_MS = 30_000;
 const EVERY_MS = 60 * 60_000;
@@ -36,7 +52,7 @@ let started = false;
 
 /** Asks for a backup; the runner decides whether one is due and waits for a quiet till. */
 export function requestAutoBackup(reason: BackupReason): void {
-  if (!getAccount() || !deviceFolder()) {
+  if (!getAccount() || !folderPlugin()) {
     // No folder here (a browser): only the reminder has something to say.
     if (getAccount()) void loadAutoBackup().then((m) => m.refreshReminder()).catch(() => undefined);
     return;
@@ -82,7 +98,7 @@ export function stopAutoBackups(): void {
   stopWatch?.();
   stopWatch = null;
   backupNotice.value = null;
-  void import('./runner').then((m) => m.stopScheduler()).catch(() => undefined);
+  loaded?.stopScheduler();
 }
 
 /**
@@ -92,8 +108,10 @@ export function stopAutoBackups(): void {
  */
 export async function forgetAutoBackup(accountId: string): Promise<void> {
   stopAutoBackups();
-  await forgetState(accountId).catch(() => undefined);
-  await deviceFolder()
-    ?.forget()
+  await openCoreDb(accountId)
+    .settings.bulkDelete([STATE_KEY, KEY_KEY])
+    .catch(() => undefined);
+  await folderPlugin()
+    ?.forgetFolder?.()
     .catch(() => undefined);
 }

@@ -1,4 +1,5 @@
 import type { FolderFile } from './retention';
+import { PLUGIN } from './keys';
 
 /**
  * The folder automatic backups go to, through the BackupFolder plugin in the
@@ -149,8 +150,8 @@ interface CapacitorGlobal {
 export function deviceFolder(): BackupFolder | null {
   const c = (globalThis as CapacitorGlobal).Capacitor;
   if (!c) return null;
-  if (typeof c.isPluginAvailable === 'function' && !c.isPluginAvailable('BackupFolder')) return null;
-  const plugin = c.Plugins?.BackupFolder as BackupFolderPlugin | undefined;
+  if (typeof c.isPluginAvailable === 'function' && !c.isPluginAvailable(PLUGIN)) return null;
+  const plugin = c.Plugins?.[PLUGIN] as BackupFolderPlugin | undefined;
   return plugin ? pluginFolder(plugin) : null;
 }
 

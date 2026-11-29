@@ -1,6 +1,7 @@
 import { openCoreDb } from '../core/db';
 import type { BackupKey } from './crypto';
 import { freshState, type AutoBackupState, type ChangeMarker } from './schedule';
+import { KEY_KEY, STATE_KEY } from './keys';
 
 /**
  * This device's automatic-backup settings and history, in the account's own
@@ -9,8 +10,7 @@ import { freshState, type AutoBackupState, type ChangeMarker } from './schedule'
  * password key sits in a row of its own.
  */
 
-export const STATE_KEY = 'core.autoBackup';
-export const KEY_KEY = 'core.autoBackup.key';
+export { STATE_KEY, KEY_KEY };
 
 export async function loadState(accountId: string, now = Date.now()): Promise<AutoBackupState> {
   const row = await openCoreDb(accountId).settings.get(STATE_KEY);
@@ -54,8 +54,3 @@ export async function saveKey(accountId: string, key: BackupKey | null): Promise
   else await db.settings.delete(KEY_KEY);
 }
 
-/** Signing out: the settings and the key go; the folder's files stay. */
-export async function forgetState(accountId: string): Promise<void> {
-  const db = openCoreDb(accountId);
-  await db.settings.bulkDelete([STATE_KEY, KEY_KEY]);
-}

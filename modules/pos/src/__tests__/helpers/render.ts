@@ -13,7 +13,9 @@ export interface FakeNode {
   parent: FakeNode | null;
 }
 
-const node = (tag: string, text = ''): FakeNode => ({ tag, text, props: {}, children: [], parent: null });
+// The few element methods Vue's own directives (v-model) and focus handling reach for.
+const elementLike = { addEventListener: () => undefined, removeEventListener: () => undefined, focus: () => undefined, querySelector: () => null };
+const node = (tag: string, text = ''): FakeNode => ({ tag, text, props: {}, children: [], parent: null, ...elementLike });
 
 const { createApp } = createRenderer<FakeNode, FakeNode>({
   createElement: (tag) => node(tag),
@@ -49,6 +51,8 @@ export interface Mounted {
 /** Mounts a component (with props) onto a fake root. */
 export function mount(component: Component, props: Record<string, unknown> = {}, provide: Record<symbol | string, unknown> = {}): Mounted {
   const app = createApp(component, props);
+  // A link draws its content; nothing here navigates.
+  app.component('RouterLink', defineComponent((_props, { slots }) => () => h('a', slots.default?.())));
   for (const key of Reflect.ownKeys(provide)) app.provide(key as symbol, provide[key as symbol]);
   const root = node('root');
   app.mount(root);

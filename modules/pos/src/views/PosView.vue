@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import type { SaleEvent } from '@zollify/sdk';
 import { Icon, ModalShell } from '@zollify/ui';
 import { itemCount, loadTestMode, total } from '../cart';
@@ -61,14 +61,24 @@ const products = computed(() => sdk().data.products.forSale());
 const { providerId, provider, hasTerminal, terminalConnected, refreshTerminalStatus, tapTerminalState, startStatusPolling } = useTerminal(toast);
 const customMethods = ref<string[]>([]);
 
+// The settings below take a moment to read. A till left in that moment (the
+// seller tapped on to another screen) must not start anything afterwards.
+let tillLeft = false;
+onUnmounted(() => (tillLeft = true));
 onMounted(async () => {
   // Ready before the first sale, so its thank-you screen has the logo at once.
   void refreshLogo();
   void backfillBranding();
-  providerId.value = (await sdk().config.get<string>('activeProvider')) ?? defaultProviderId();
+  const active = await sdk().config.get<string>('activeProvider');
+  if (tillLeft) return;
+  providerId.value = active ?? defaultProviderId();
   void loadTestMode();
-  customMethods.value = (await sdk().config.get<string[]>('customMethods')) ?? [];
-  cameraDeviceId.value = (await sdk().config.get<string>('cameraDeviceId')) ?? null;
+  const methods = await sdk().config.get<string[]>('customMethods');
+  if (tillLeft) return;
+  customMethods.value = methods ?? [];
+  const camera = await sdk().config.get<string>('cameraDeviceId');
+  if (tillLeft) return;
+  cameraDeviceId.value = camera ?? null;
   followTillEvent();
   void refreshTerminalStatus();
   startStatusPolling();

@@ -1,7 +1,8 @@
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { sandboxAccount, testMode } from '../cart';
 import { getProvider } from '../payments/registry';
 import { testTerminalProvider } from '../payments/test-terminal';
+import { usePolling } from './usePolling';
 import type { Toast } from './useToast';
 
 /** Which card terminal the till uses, and whether it is connected (polled while the till is open). */
@@ -15,7 +16,6 @@ export function useTerminal(toast: Toast) {
   // ── Terminal connection indicator: polled while the till is open ────────────
   const terminalConnected = ref<boolean | null>(null); // null = still checking
   const terminalDetail = ref('');
-  let statusTimer: ReturnType<typeof setInterval> | undefined;
   // An online terminal answers this over the network. On a stalled connection
   // each check hangs for its full limit, and a new one every 5 s would stack
   // up on the same few connections the payment itself needs - so one at a time.
@@ -40,11 +40,12 @@ export function useTerminal(toast: Toast) {
     const state = terminalConnected.value === true ? 'connected' : terminalConnected.value === false ? 'not connected' : 'checking…';
     toast(`${provider.value.label}: ${terminalDetail.value || state}`, terminalConnected.value ? 'ok' : 'bad');
   }
+  // Every 5 s while the till is open and in front; it cannot start once the till is gone.
+  const polling = usePolling(refreshTerminalStatus, 5000);
   /** Started by the till once it knows which terminal is set up. */
   function startStatusPolling(): void {
-    statusTimer = setInterval(() => void refreshTerminalStatus(), 5000);
+    polling.start();
   }
-  onUnmounted(() => clearInterval(statusTimer));
 
   return { providerId, provider, hasTerminal, terminalConnected, refreshTerminalStatus, tapTerminalState, startStatusPolling };
 }

@@ -36,12 +36,12 @@ export const STARTUP_BUDGET = 236 * KB;
  */
 export const MODULE_DEFAULT_BUDGET = 74 * KB;
 
-/** Per-module exceptions, gzip bytes, keyed by the directory under modules/. */
-export const MODULE_BUDGETS = {
-  // xlsx and jspdf are inlined into this bundle (534.8 kB measured). Lower
-  // this - or delete the entry - once they are loaded on demand instead.
-  tax: 545 * KB,
-};
+/**
+ * Per-module exceptions, gzip bytes, keyed by the directory under modules/.
+ * None at present: tax used to inline xlsx and jspdf (534.8 kB); it now loads
+ * them from the shell on demand and fits the default.
+ */
+export const MODULE_BUDGETS = {};
 
 const gzipSize = (file) => gzipSync(readFileSync(file), { level: 9 }).length;
 const kb = (bytes) => `${(bytes / KB).toFixed(1)} kB`;

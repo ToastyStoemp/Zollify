@@ -14,7 +14,7 @@ import { resetState } from './state';
 export default defineModule({
   id: 'tax',
   version: '0.1.0',
-  sdk: '^0.1.0',
+  sdk: '^0.1.1',
   title: 'Tax & books',
   description: 'Payment clustering, myPOS verification, Lexware booking and a per-event ledger.',
   requires: ['events'],

@@ -247,3 +247,46 @@ describe('ZMenu', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 });
+
+describe('the chips look (module tab rows)', () => {
+  it('ZTabList draws .chips with .chip tabs, and a tab can carry its own content', async () => {
+    const selected = ref('orders');
+    const tabsList = [
+      { value: 'orders', label: 'Orders' },
+      { value: 'prices', label: 'Trade prices' },
+    ];
+    const mounted = await mount(() =>
+      h(ZTabs, { modelValue: selected.value, 'onUpdate:modelValue': (v: string) => (selected.value = v) }, () =>
+        h('div', [
+          h(ZTabList, { tabs: tabsList, look: 'chips', label: 'View' }, { tab: ({ tab }: { tab: { value: string; label: string } }) => [tab.label, tab.value === 'orders' ? h('small', ' 3') : null] }),
+          ...tabsList.map((t) => h(ZTabPanel, { value: t.value }, () => t.label)),
+        ]),
+      ),
+    );
+    cleanups.push(mounted.unmount);
+    const list = mounted.host.querySelector('[role=tablist]')!;
+    expect(list.classList.contains('chips')).toBe(true);
+    const tabs = [...list.querySelectorAll<HTMLElement>('[role=tab]')];
+    expect(tabs.every((t) => t.classList.contains('chip'))).toBe(true);
+    expect(tabs[0]!.querySelector('small')!.textContent).toBe(' 3');
+    tabs[0]!.focus();
+    await key('ArrowRight');
+    expect(selected.value).toBe('prices');
+    expect(tabs[1]!.classList.contains('on')).toBe(true);
+  });
+
+  it('ZSegmented draws .chips with .chip radios', async () => {
+    const year = ref('2026');
+    const mounted = await mount(() =>
+      h(ZSegmented<string>, { modelValue: year.value, look: 'chips', label: 'Year', options: [{ value: '2026', label: '2026' }, { value: '2025', label: '2025' }], 'onUpdate:modelValue': (v: string) => (year.value = v) }),
+    );
+    cleanups.push(mounted.unmount);
+    const group = mounted.host.querySelector('[role=radiogroup]')!;
+    expect(group.classList.contains('chips')).toBe(true);
+    expect(group.classList.contains('seg')).toBe(false);
+    const radios = [...group.querySelectorAll<HTMLElement>('[role=radio]')];
+    expect(radios.every((r) => r.classList.contains('chip'))).toBe(true);
+    await pressOn(radios[1]!);
+    expect(year.value).toBe('2025');
+  });
+});

@@ -13,7 +13,7 @@ import { clearSdk, setSdk } from './runtime';
 export default defineModule({
   id: 'commissions',
   version: '0.1.0',
-  sdk: '^0.1.0',
+  sdk: '^0.1.1',
   title: 'Commissions',
   description: 'Take commissions at the till, with a deposit or in full, and let the customer follow progress with a QR code.',
   requires: ['catalog'],

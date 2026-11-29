@@ -12,9 +12,10 @@ import type { ChoiceOption } from './tabs';
  *
  *   <ZSegmented v-model="revenueMode" :options="currencies" label="Revenue currency" />
  *
- * Exactly one is always selected.
+ * Exactly one is always selected. `look="chips"` draws a row of pills the
+ * module styles itself (`.chips` on the row, `:deep(.chip)` for each).
  */
-const props = defineProps<{ modelValue: T; options: ChoiceOption<T>[]; label?: string }>();
+const props = withDefaults(defineProps<{ modelValue: T; options: ChoiceOption<T>[]; label?: string; look?: 'seg' | 'chips' }>(), { label: undefined, look: 'seg' });
 const emit = defineEmits<{ 'update:modelValue': [value: T] }>();
 
 /** Reka hands back the value of the choice picked - one of ours, so one of T. */
@@ -24,8 +25,8 @@ function pick(value: unknown): void {
 </script>
 
 <template>
-  <RadioGroupRoot class="seg" orientation="horizontal" :model-value="props.modelValue" :aria-label="props.label" @update:model-value="pick">
-    <RadioGroupItem v-for="option in props.options" :key="option.value" :value="option.value" :disabled="option.disabled" :class="{ on: props.modelValue === option.value }">
+  <RadioGroupRoot :class="props.look" orientation="horizontal" :model-value="props.modelValue" :aria-label="props.label" @update:model-value="pick">
+    <RadioGroupItem v-for="option in props.options" :key="option.value" :value="option.value" :disabled="option.disabled" :class="{ on: props.modelValue === option.value, chip: props.look === 'chips' }">
       <Icon v-if="option.icon" :name="option.icon" :size="14" />{{ option.label }}
     </RadioGroupItem>
   </RadioGroupRoot>

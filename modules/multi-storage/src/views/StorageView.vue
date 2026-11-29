@@ -4,9 +4,15 @@ import { homeName, loadStorage, loaded, locations, ownLocation, setOwnLocation }
 import OverviewTab from './OverviewTab.vue';
 import PickListTab from './PickListTab.vue';
 import LocationsTab from './LocationsTab.vue';
+import { ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
 
 type Tab = 'overview' | 'pick' | 'locations';
 const tab = ref<Tab>('overview');
+const TABS: ChoiceOption<Tab>[] = [
+  { value: 'overview', label: 'Stock by place' },
+  { value: 'pick', label: 'Pick list' },
+  { value: 'locations', label: 'Locations' },
+];
 const error = ref<string | null>(null);
 
 async function pickOwn(event: Event): Promise<void> {
@@ -30,15 +36,12 @@ onMounted(async () => {
 </script>
 
 <template>
+  <ZTabs v-model="tab">
   <section class="page storage">
     <header>
       <h1>Storage</h1>
       <div class="tools">
-        <div class="seg" role="tablist" aria-label="View">
-          <button type="button" role="tab" :class="{ on: tab === 'overview' }" :aria-selected="tab === 'overview'" @click="tab = 'overview'">Stock by place</button>
-          <button type="button" role="tab" :class="{ on: tab === 'pick' }" :aria-selected="tab === 'pick'" @click="tab = 'pick'">Pick list</button>
-          <button type="button" role="tab" :class="{ on: tab === 'locations' }" :aria-selected="tab === 'locations'" @click="tab = 'locations'">Locations</button>
-        </div>
+        <ZTabList :tabs="TABS" label="View" />
       </div>
     </header>
     <p class="lede">Where your stock is: a storage unit, the studio, a friend's garage. Totals stay as counted under Inventory; this splits them by place.</p>
@@ -54,14 +57,16 @@ onMounted(async () => {
     </label>
 
     <template v-if="loaded">
-      <OverviewTab v-if="tab === 'overview'" @manage="tab = 'locations'" />
-      <PickListTab v-else-if="tab === 'pick'" />
-      <LocationsTab v-else />
+      <ZTabPanel value="overview" class="tabpanel"><OverviewTab @manage="tab = 'locations'" /></ZTabPanel>
+      <ZTabPanel value="pick" class="tabpanel"><PickListTab /></ZTabPanel>
+      <ZTabPanel value="locations" class="tabpanel"><LocationsTab /></ZTabPanel>
     </template>
   </section>
+  </ZTabs>
 </template>
 
 <style scoped>
+.tabpanel { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .own { display: flex; flex-direction: column; gap: .3rem; font-size: .875rem; max-width: 28rem; }
 .own small { color: var(--zfy-muted, #5a6472); font-size: .78rem; }
 </style>

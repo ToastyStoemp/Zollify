@@ -15,7 +15,7 @@ import {
   type CommissionSettings,
   type CommissionStatus,
 } from '@zollify/shared';
-import { QrCode } from '@zollify/ui';
+import { QrCode, ZTabList, ZTabPanel, ZTabs, type ChoiceOption } from '@zollify/ui';
 import { api, errorText, inTestMode, localToday, type CommissionView } from '../api';
 import { choiceOf, customerFields, duplicatesIn, emptyChoice, type CustomerChoice, type CustomerContact } from '../customer-form';
 import CustomerPicker from './CustomerPicker.vue';
@@ -44,6 +44,15 @@ const notice = ref<string | null>(null);
 const busy = ref(false);
 
 const tab = ref<'commissions' | 'customers'>('commissions');
+const TABS: ChoiceOption<'commissions' | 'customers'>[] = [
+  { value: 'commissions', label: 'Commissions' },
+  { value: 'customers', label: 'Customers' },
+];
+/** Choosing Customers from the tab row opens the whole list, not the customer last opened from a commission. */
+function chooseTab(value: 'commissions' | 'customers'): void {
+  if (value === 'customers') customerFocus.value = null;
+  tab.value = value;
+}
 const router = useRouter();
 /** The till is POS's; open it with this commission picked, when POS is on. */
 const tillOn = computed(() => router.hasRoute('pos:index'));
@@ -293,22 +302,20 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
 </script>
 
 <template>
+  <ZTabs :model-value="tab" @update:model-value="chooseTab">
   <div class="comm">
     <header class="top">
       <h1>Commissions</h1>
       <button type="button" class="primary" @click="startNew()">New commission</button>
     </header>
     <p v-if="testing" class="testnote">Test mode - these are the test commissions. Only test sales pay them, and clearing test data removes them. Switch test mode off to see the real ones.</p>
-    <div class="chips tabs" role="tablist" aria-label="View">
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'commissions' }" :aria-selected="tab === 'commissions'" @click="tab = 'commissions'">Commissions</button>
-      <button type="button" class="chip" role="tab" :class="{ on: tab === 'customers' }" :aria-selected="tab === 'customers'" @click="customerFocus = null; tab = 'customers'">Customers</button>
-    </div>
+    <ZTabList look="chips" class="tabs" :tabs="TABS" label="View" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="ok" role="status">{{ notice }}</p>
     <p v-if="overdueCount" class="warn">{{ overdueCount }} overdue - past the due date and not finished.</p>
 
+    <ZTabPanel value="customers" class="tabpanel">
     <CustomersPanel
-      v-if="tab === 'customers'"
       :is-admin="isAdmin"
       :currency="settings.currency"
       :keep-days="settings.keepCustomerDays"
@@ -317,8 +324,10 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
       @open-commission="showCommission"
       @changed="load"
     />
+    </ZTabPanel>
 
-    <div v-else class="layout">
+    <ZTabPanel value="commissions" class="tabpanel">
+    <div class="layout">
       <section class="list" aria-label="Commissions">
         <input v-model="query" type="search" placeholder="Search name, title, email, phone" aria-label="Search commissions" />
         <div class="chips" role="group" aria-label="Filter by status">
@@ -452,7 +461,9 @@ const stamp = (at: number): string => new Date(at).toLocaleString(undefined, { d
         <p v-else class="hint">Pick a commission to see it, or start a new one.</p>
       </section>
     </div>
+    </ZTabPanel>
   </div>
+  </ZTabs>
 </template>
 
 <style scoped>
@@ -469,9 +480,11 @@ h3 { margin: .6rem 0 0; font-size: .95rem; }
 .layout { display: grid; grid-template-columns: minmax(16rem, 22rem) 1fr; gap: 1rem; align-items: start; }
 .list, .detail { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
 .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
-.chip { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
-.chip.on { background: var(--zfy-accent, #0e7c66); color: #fff; }
-.chip small { opacity: .7; }
+.tabpanel { display: flex; flex-direction: column; gap: .8rem; min-width: 0; }
+/* The view tabs are drawn by ZTabList, a level below this file's scope: hence :deep. */
+.chip, .chips :deep(.chip) { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
+.chip.on, .chips :deep(.chip.on) { background: var(--zfy-accent, #0e7c66); color: #fff; }
+.chip small, .chips :deep(.chip small) { opacity: .7; }
 .row { display: flex; justify-content: space-between; gap: .6rem; text-align: left; width: 100%; padding: .55rem .7rem; font-weight: 400; min-height: 3rem; }
 .row.sel { outline: 2px solid var(--zfy-accent, #0e7c66); }
 .row.late { border-left: 4px solid #c2410c; }

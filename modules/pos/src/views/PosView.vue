@@ -398,12 +398,17 @@ function added(productId: string, variantId: string | null, message: string): vo
  * wait a few seconds for it before adding.
  */
 async function lookupUnknown(code: string): Promise<void> {
+  // Cleared at once, so the next scan does not land on the end of this code while the modules are asked.
+  if (search.value.trim() === code) search.value = '';
   const found = await sdk().till.lookup(code);
-  if (!found) return toast('No product found for that code.', 'bad');
+  if (!found) {
+    // Typed by hand, it comes back to be corrected - unless something else has been typed or scanned since.
+    if (!search.value) search.value = code;
+    return toast('No product found for that code.', 'bad');
+  }
   if ('handled' in found) {
     // A module took the code itself - a loyalty card attached to the sale, say.
     toast(found.message ?? 'Done.');
-    search.value = '';
     beep();
     return;
   }

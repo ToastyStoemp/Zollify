@@ -18,7 +18,7 @@ import { allProviders, onActiveProviderChanged, defaultProviderId, setActiveProv
  */
 export default defineModule({
   id: 'pos',
-  version: '0.1.15',
+  version: '0.1.14',
   sdk: '^0.1.0',
   title: 'POS',
   description: 'Cart, checkout and receipts, with pluggable payment terminals.',

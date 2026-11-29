@@ -336,12 +336,30 @@ export interface PaymentLeg {
    * the sale's currency, the market rate used at checkout.
    */
   settled?: CardSettlement;
+  /** Which rate a card leg was charged at, when cards are charged in the base currency; see CardRateSource. */
+  rateSource?: CardRateSource;
 }
+
+/**
+ * Which rate a card was charged at when cards are charged in the base
+ * currency: 'market' - the market rate this device kept (settled.rate, fetched
+ * at settled.rateAt); 'none' - the device had no market rate yet, so the card
+ * was charged in the sale's own currency instead. The event's own pricing rate
+ * is never used for a card.
+ */
+export type CardRateSource = 'market' | 'none';
 
 export interface CardSettlement {
   amount: number;
   currency: string;
   rate: number;
+  /**
+   * When that rate was fetched. The till charges at the rate it has on the
+   * device and never waits for a newer one, so this can be days before the
+   * sale after a spell offline - the books can see which. Absent on sales
+   * from before it was recorded.
+   */
+  rateAt?: number;
 }
 
 export interface TxItem {

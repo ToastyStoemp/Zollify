@@ -15,10 +15,12 @@ export function useTillMoney() {
     const s = cardSettlement(localAmount);
     return s ? fmtPrice(s.amount, s.currency) : '';
   }
-  const cardRateLabel = computed(() => {
-    if (!cardFx.rate) return '';
-    const age = Date.now() - cardFx.at > 86_400_000 ? ` · rate from ${new Date(cardFx.at).toLocaleDateString()}` : '';
-    return `1 ${cart.baseCurrency} = ${cardFx.rate.toFixed(4)} ${cart.currency}${age}`;
-  });
-  return { currency, money, price, fromPrice, onCard, cardRateLabel };
+  /**
+   * " · rate from 27/11/2026" once the card rate is more than a day old. The
+   * till charges at the rate it has and never waits for a newer one, so after
+   * a spell offline the seller should see how old it is.
+   */
+  const cardRateAge = computed(() => (cardFx.rate && Date.now() - cardFx.at > 86_400_000 ? ` · rate from ${new Date(cardFx.at).toLocaleDateString()}` : ''));
+  const cardRateLabel = computed(() => (cardFx.rate ? `1 ${cart.baseCurrency} = ${cardFx.rate.toFixed(4)} ${cart.currency}${cardRateAge.value}` : ''));
+  return { currency, money, price, fromPrice, onCard, cardRateLabel, cardRateAge };
 }

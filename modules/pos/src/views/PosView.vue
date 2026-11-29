@@ -22,6 +22,7 @@ import { useCustomerDisplay } from '../composables/useCustomerDisplay';
 import { useFollowTillEvent } from '../composables/useFollowTillEvent';
 import { useLastSale } from '../composables/useLastSale';
 import { usePaymentFlow } from '../composables/usePaymentFlow';
+import { useRateRefresh } from '../composables/useRateRefresh';
 import { useReceiptPrint } from '../composables/useReceiptPrint';
 import { useScanSubmit } from '../composables/useScanSubmit';
 import { useSeller } from '../composables/useSeller';
@@ -110,6 +111,8 @@ const { payment, givesAway, startPayment } = pay;
 /** The flow as the payment sheet reads it: refs unwrapped. */
 const paySheet = reactive(pay);
 const { followTillEvent } = useFollowTillEvent(activeEvent, payment, toast);
+// The day's exchange rate is fetched in the background; a sale only ever reads the one the till has.
+useRateRefresh();
 
 /** A sale went through: close the sheets, say so, tell the customer display, and offer the receipt. */
 function finish(sale: SaleEvent, message: string, test = false): void {

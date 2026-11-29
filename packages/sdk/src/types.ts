@@ -1,6 +1,6 @@
 import type { Component } from 'vue';
 import type Dexie from 'dexie';
-import type { AccountProfile, CardSettlement, DeviceSummary, DiscountRule, DisplayCart, EventStock, PaymentCancelMessage, PaymentResultMessage, PaymentTriggerMessage, Product, SaleTax, SalesEvent, Transaction } from '@zollify/shared';
+import type { AccountProfile, CardRateSource, CardSettlement, DeviceSummary, DiscountRule, DisplayCart, EventStock, PaymentCancelMessage, PaymentResultMessage, PaymentTriggerMessage, Product, SaleTax, SalesEvent, Transaction } from '@zollify/shared';
 
 /**
  * Roles carried forward from ZollTool unchanged. A `member` with
@@ -262,11 +262,13 @@ export interface SaleEvent {
      */
     method?: 'cash' | 'card' | 'split' | 'free' | (string & {});
     /** How the total was made up when more than one way paid (a split). */
-    legs?: { kind: 'cash' | 'card'; amount: number; provider?: string; settled?: CardSettlement }[];
+    legs?: { kind: 'cash' | 'card'; amount: number; provider?: string; settled?: CardSettlement; rateSource?: CardRateSource }[];
     txRef?: string;
     cardBrand?: string;
     /** The card was charged in another currency than `currency` - see PaymentLeg.settled. */
     settled?: CardSettlement;
+    /** Which rate the card was charged at, when cards are charged in the base currency ('market' or 'none'). */
+    rateSource?: CardRateSource;
     /** Cash handed over, when the seller counted it; change follows from it. */
     cashReceived?: number;
   };

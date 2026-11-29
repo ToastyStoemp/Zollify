@@ -2,12 +2,15 @@ import { computed, reactive, ref, type Ref } from 'vue';
 import type { SalesEvent } from '@zollify/shared';
 import { cashShortcutAmounts, round2, splitCashPortionAmounts } from '@zollify/shared';
 import type { SaleEvent } from '@zollify/sdk';
-import { GIVEN_AWAY, cancelCheckout, cardFx, cardInBase, cardSettlement, checkout, isConverting, itemCount, loadCardFx, loadMarketFx, marketFx, total } from '../cart';
+import { GIVEN_AWAY, cancelCheckout, cardFx, cardRateMissing, cardSettlement, checkout, isConverting, itemCount, noCardRateText, refreshFx, total } from '../cart';
 import { singleFlight } from '../lib/single-flight';
 import type { PaymentProvider } from '../payments/provider';
 import { sdk } from '../runtime';
 import { useTillMoney } from './useTillMoney';
 import type { Toast } from './useToast';
+
+/** How old the till's rate may get before a payment asks for a newer one (in the background). */
+const RATE_REFRESH_AFTER_MS = 3_600_000;
 
 export type Phase = 'idle' | 'confirm' | 'terminal' | 'failed' | 'needsLogin';
 export interface PaymentState {
@@ -76,10 +79,11 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
     payment.splitCard = '';
     payment.error = '';
     logSent.value = false;
-    // Keep the card rate current through a long day; a stale one still works offline.
-    if (method === 'card' && cardInBase.value && Date.now() - cardFx.at > 3_600_000) void loadCardFx();
-    // The day's rate recorded with the sale: kept fresh through a long day too.
-    if (isConverting.value && Date.now() - marketFx.at > 3_600_000) void loadMarketFx();
+    // Keep the day's rate (the card's, and the one recorded with the sale) current
+    // through a long day. In the background: this sale goes ahead on the rate the till has.
+    if (isConverting.value && Date.now() - cardFx.at > RATE_REFRESH_AFTER_MS) void refreshFx();
+    // No market rate on the device yet: the card goes ahead in the event's currency, and the seller is told.
+    if (method === 'card' && cardRateMissing.value) toast(noCardRateText());
     if (method === 'card' && hasTerminal.value) {
       cardStart.run();
       return;
@@ -150,8 +154,12 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
     payment.phase = 'terminal';
     void runTerminal();
   }
-  async function completeByHand(): Promise<void> {
-    await cancelCheckout();
+  // By hand and Cancel give the request up at once (cancelCheckout does that
+  // before its first await) and do not wait for the terminal to hear of it:
+  // an online terminal is told over the network, and on a stalled connection
+  // that would hold the sheet - and the cash sale after it - for half a minute.
+  function completeByHand(): void {
+    void cancelCheckout();
     payment.phase = 'confirm';
     payment.method = 'card';
   }
@@ -172,11 +180,12 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
     // A split's card leg goes on the terminal when there is one; the Confirm
     // button is disabled while the terminal works (cart.busy) and Cancel aborts it.
     const cardLeg = legs?.find((l) => l.kind === 'card');
+    const onTerminal = hasTerminal.value && !!cardLeg;
     const outcome = await checkout(crypto.randomUUID(), {
       method: payment.method,
       legs,
       cashReceived: payment.method === 'cash' ? Number(payment.cashReceived) || undefined : undefined,
-      terminal: hasTerminal.value && cardLeg ? { providerId: providerId.value, amount: cardLeg.amount } : undefined,
+      terminal: onTerminal ? { providerId: providerId.value, amount: cardLeg!.amount } : undefined,
     });
     if (outcome.cancelled) return;
     if (!outcome.approved) return toast(outcome.error ?? 'Could not record the sale.', 'bad');
@@ -185,8 +194,8 @@ export function usePaymentFlow({ toast, activeEvent, sellBlocked, lockedBy, prov
     onPaid(outcome.sale!, payment.method === GIVEN_AWAY ? `Given away - ${items}` : `Payment confirmed - ${items} sold`, outcome.test);
   }
 
-  async function cancelPayment(): Promise<void> {
-    await cancelCheckout();
+  function cancelPayment(): void {
+    void cancelCheckout();
     payment.phase = 'idle';
   }
 

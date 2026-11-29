@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { UnwrapNestedRefs } from 'vue';
 import { ModalShell } from '@zollify/ui';
-import { GIVEN_AWAY, cardInBase, cart } from '../cart';
+import { GIVEN_AWAY, cardInBase, cardRateMissing, cart, noCardRateText } from '../cart';
 import type { PaymentFlow } from '../composables/usePaymentFlow';
 import { useTillMoney } from '../composables/useTillMoney';
 import type { PaymentProvider } from '../payments/provider';
@@ -29,7 +29,7 @@ const { money, onCard, cardRateLabel } = useTillMoney();
       <p class="amount">{{ money(flow.payment.total) }}</p>
       <p v-if="cardInBase && flow.payment.method === 'card'" class="oncard">
         <template v-if="onCard(flow.payment.total)"><span>Card: <strong>{{ onCard(flow.payment.total) }}</strong></span><small>{{ cardRateLabel }}</small></template>
-        <template v-else>No {{ cart.baseCurrency }}/{{ cart.currency }} rate on this device yet</template>
+        <template v-else>{{ noCardRateText() }}</template>
       </p>
 
       <template v-if="flow.payment.phase === 'needsLogin'">
@@ -71,6 +71,7 @@ const { money, onCard, cardRateLabel } = useTillMoney();
         <p>{{ flow.splitState.label }}: <strong :class="flow.splitState.cls">{{ money(flow.splitState.amount) }}</strong></p>
         <p v-if="cart.busy && hasTerminal" class="pulse">Present card to terminal…</p>
         <p v-if="cardInBase && Number(flow.payment.splitCard) > 0 && onCard(Number(flow.payment.splitCard))" class="hint">Charge <strong>{{ onCard(Number(flow.payment.splitCard)) }}</strong> on the card · {{ cardRateLabel }}</p>
+        <p v-else-if="cardRateMissing && Number(flow.payment.splitCard) > 0" class="hint">{{ noCardRateText() }}</p>
       </template>
 
       <template v-else-if="flow.payment.method === GIVEN_AWAY">

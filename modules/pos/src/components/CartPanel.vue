@@ -30,7 +30,7 @@ defineProps<{
 }>();
 const emit = defineEmits<{ close: []; discount: []; misc: []; action: [action: TillAction]; pay: [method: string] }>();
 
-const { money, onCard } = useTillMoney();
+const { money, onCard, cardRateAge } = useTillMoney();
 const lines = useCartLines();
 
 /**
@@ -109,7 +109,7 @@ function tapClear(): void {
         <div class="row total"><span>Total</span><span>{{ money(total) }}</span></div>
         <div v-for="r in cartVat" :key="r.rate" class="row muted small"><span>incl. {{ vatRateLabel(r.rate) }} VAT</span><span>{{ money(r.vat) }}</span></div>
         <div v-if="isConverting" class="row muted small"><span>{{ cart.baseCurrency }} equivalent</span><span>{{ fmtPrice(baseTotal, cart.baseCurrency) }}</span></div>
-        <div v-if="cardInBase" class="row muted small"><span>Card charges</span><span>{{ onCard(total) || 'no rate yet' }}</span></div>
+        <div v-if="cardInBase" class="row muted small"><span>Card charges{{ cardRateAge }}</span><span>{{ onCard(total) || `no rate yet - in ${cart.currency}` }}</span></div>
       </div>
       <div class="tools">
         <button type="button" :disabled="!itemCount" @click="emit('discount')">{{ cart.custom ? 'Edit discount' : '+ Discount' }}</button>

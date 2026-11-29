@@ -2,6 +2,7 @@ package com.phuongninjin.zollify
 
 import android.content.Intent
 import android.net.Uri
+import android.security.NetworkSecurityPolicy
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.getcapacitor.JSObject
@@ -45,6 +46,9 @@ class UpdaterPlugin : Plugin() {
         // Whether this APK was built with a Firebase project (google-services.json, which
         // generates google_app_id): without one, registering for push would crash the app.
         result.put("push", activity.resources.getIdentifier("google_app_id", "string", activity.packageName) != 0)
+        // Whether plain http is allowed at all (network_security_config.xml): false in a
+        // release build from 6.0, true in debug. The sign-in screen says so up front.
+        result.put("cleartext", NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted())
         call.resolve(result)
     }
 

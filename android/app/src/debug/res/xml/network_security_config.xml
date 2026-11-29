@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug builds only (this file replaces src/main's for the debug build type):
+  plain http is allowed so a development server works - the emulator's
+  10.0.2.2, a laptop on the LAN, CAP_SERVER_URL live reload. Release builds
+  never see this file and allow https only. Trust anchors as in main.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/isrgrootx1" />
+            <certificates src="@raw/isrg_root_x2" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

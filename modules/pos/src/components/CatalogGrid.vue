@@ -61,7 +61,7 @@ const emit = defineEmits<{
           <Icon name="chevron-right" :size="14" />
         </span>
       </button>
-      <ProductTile v-else :product="e.product" dim-when-out :added="e.product.id === justAddedId" @add="emit('add', e.product.id)" @bundle="(q) => emit('bundle', e.product.id, q)" />
+      <ProductTile v-else :product="e.product" :added="e.product.id === justAddedId" @add="emit('add', e.product.id)" @bundle="(q) => emit('bundle', e.product.id, q)" />
     </template>
     <button v-for="a in actionTiles" :key="`action:${a.id}`" type="button" class="tile" :aria-label="a.label" @click="emit('action', a)">
       <span class="head">

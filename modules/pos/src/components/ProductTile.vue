@@ -14,8 +14,6 @@ const props = defineProps<{
   product: Product;
   /** Set in the variant picker: the tile is this variant of `product`. */
   variant?: Variant;
-  /** Fade the tile when nothing is left to sell (the floor grid does, the sheets do not). */
-  dimWhenOut?: boolean;
   /** Just added by a scan: flash once. */
   added?: boolean;
 }>();
@@ -41,7 +39,7 @@ function priceLabel(): string {
     class="tile"
     :aria-label="variant ? variant.name || 'Variant' : product.title || 'Untitled product'"
     :style="variant ? undefined : { borderLeftColor: typeColor(product.type) }"
-    :class="variant ? undefined : { dim: dimWhenOut && (productLeft(product) ?? 1) <= 0, added }"
+    :class="variant ? undefined : { dim: (productLeft(product) ?? 1) <= 0, added }"
     @click="emit('add')"
   >
     <span v-if="count()" class="count">{{ count() }}</span>

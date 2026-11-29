@@ -104,7 +104,11 @@
     <!-- BLE device discovery requires location on API <= 30, and the myPOS slave
          SDK's own permission gate additionally insists on ACCESS_COARSE_LOCATION on
          EVERY Android version before it shows the terminal picker - so declare
-         location unrestricted. Without it the picker silently never appears. -->
+         location unrestricted. Without it the picker silently never appears.
+         FINE in particular stays on every version only because MyPosPlugin.kt's
+         "location" alias asks for it, and Capacitor refuses a request for an
+         undeclared permission: once that alias is coarse-only, FINE can take
+         maxSdkVersion="30" (the label printer scans with neverForLocation). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Android 12+ -->

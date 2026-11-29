@@ -125,8 +125,9 @@ response body, correct cookie attributes, refresh working from the cookie alone,
 rotation on every refresh, replay of a rotated token refused, and the `Secure`
 flag following the HTTPS setting.
 
-> A native shell opts out with `x-zollify-client: native` and keeps the token in
-> platform secure storage, which is a better fit than a cookie in a WebView.
+> A native shell opts out with `x-zollify-client: native` and keeps the token on
+> the device: from app 6.0 in the Keystore-backed `SecureStore` plugin (see
+> "The Android device" below); an APK before 6.0 kept it in `localStorage`.
 
 ## 10. Hash passwords - Done
 
@@ -293,3 +294,81 @@ including the user's session. That is acceptable while every module is
 first-party. It becomes the central problem the day the SDK is published to
 third parties, and would need real isolation (a worker or iframe boundary with a
 message-passing SDK) before that happens.
+
+---
+
+## Beyond the checklist: the Android device
+
+### What is on the device and how it is protected (app 6.0)
+
+| What | Where | Holds | Protection |
+|---|---|---|---|
+| Refresh token, till grants, offline PIN and badge checks | `SecureStore` plugin (`SecureStorePlugin.kt`, `secure-store.ts`) | credentials | AES-256-GCM, key non-exportable in the Android Keystore, ciphertext in a private file; no backup, no device transfer |
+| Catalogue, sales, outbox, customers, module data | WebView IndexedDB `zollify_<account>_*` | business and customer personal data | app-private storage; device encryption; no backup; removed on sign-out once synced |
+| Who signed in, settings, cached module list, server address | WebView `localStorage` | ids, role, profile (no token) | app-private; no backup; account keys removed on sign-out |
+| Module bundles | IndexedDB `zollify_module_cache` | code (SHA-256 checked before store and before run) | removed when the last account leaves |
+| Shared receipts and exports | `cache/shared/` | customer personal data | only this folder is shareable (`file_paths.xml`); dropped after a day and on sign-out |
+| Downloaded APK | `cache/updates/` | code | https only, SHA-256 checked at download and again before install |
+| Content (web) updates | Capgo bundle store | code | checksum enforced by the plugin; only a path on the device's own https server |
+
+**Sign-out and removal.** Signing out removes the account's credentials and -
+once nothing waits to be synced - its data. When an admin removes the device
+(the server answers `removed: "device"`), the credentials go at once and the
+data too, *unless unsynced sales wait*: those are the merchant's bookkeeping
+records and are never deleted by a remote action. The app is then locked
+behind sign-in and says how many changes wait; signing in to the same account
+sends them. Signing one colleague out of a shared till drops only their grant.
+
+**Network.** Release builds refuse cleartext (`network_security_config.xml`);
+the sign-in screen refuses plain http to a public host and asks before using
+it for a server on the local network (debug builds and APKs before 6.0 only -
+a 6.0 release build cannot use http at all). The ISRG roots are bundled for
+Android 7 and the Carbon.
+
+**Backups.** None: `allowBackup="false"` plus explicit rules for Android 11-
+and 12+ (where device transfer ignores `allowBackup`). A new tablet signs in
+and syncs. The in-app Backup & restore export is a deliberate file and is
+unaffected.
+
+**Offline PIN.** PBKDF2-SHA256, 210,000 iterations, 16-byte random salt; PINs
+are 4-8 digits (`device-users.ts`). Five wrong PINs in a row turn offline
+unlocking off until the next online unlock - but that counter lives in the
+same record as the hash, so someone who has the record can guess without
+limit: about 10^4 x 210,000 HMAC-SHA256 for a 4-digit PIN, seconds to minutes
+on a GPU. A slower KDF would not change that order of magnitude for a 4-digit
+space and would make unlocking slow on a Carbon, so it is not raised; the
+record is protected by the Keystore store instead, and an offline-unlocked
+person never acts with more than the device's own role. Next step if wanted:
+mix a Keystore-held HMAC key into the check, so a copied record cannot be
+attacked off the device.
+
+### Residual risks
+
+- **A hostile module.** Code running in the page can call the `SecureStore`
+  plugin exactly as the app does: same-origin modules are trusted by design.
+  The store protects against backups, other apps, forensic copies and
+  accidental exposure, not against code the app chose to run.
+- **A rooted or compromised device** can read the app's memory and run code as
+  the app; nothing on the device survives that.
+- **An unlocked tablet** is the account, as far as the device knows. Use a
+  screen lock; devices that ship with Android 10 or later must encrypt
+  storage (most from Android 7 already do). The till lock (PINs) limits who acts as whom.
+- **A device removed while it is off** learns it at its next start (the
+  server remembers the removed tokens); until then its data stays on it.
+- **Fine location** is still declared on every flavour: `MyPosPlugin.kt` asks
+  for it on every Android version. Once that plugin asks for coarse location
+  only, cap `ACCESS_FINE_LOCATION` at `maxSdkVersion="30"` (the label
+  printer's BLE scan uses `neverForLocation` from Android 12).
+- **No code shrinking** (`minifyEnabled false`): the APK is easy to read.
+  Turning on R8 needs keep rules for the payment SDKs (SumUp, myPOS) and for
+  Capacitor plugins found by reflection, and a test pass on every flavour.
+
+### Operator checklist
+
+1. Serve the app's server over https with a real certificate (Let's Encrypt is fine).
+2. Turn on a screen lock on every tablet and phone; keep Android updated.
+3. Lost or stolen device: remove it under Settings -> Devices at once. It wipes itself the next time it reaches the server, keeping only unsynced sales.
+4. Before handing a device on, sign out (sync first when asked).
+5. Shared till: give each person their own PIN; lock the till when stepping away.
+6. Install updates only from your own server; the app refuses an APK whose SHA-256 does not match.
+

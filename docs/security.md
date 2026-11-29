@@ -113,6 +113,16 @@ Quiet failures (a webhook that keeps failing, email that does not go out, a cras
 | `ZOLLIFY_MAX_BODY_MB` | Request body limit for routes that take no file, in MB (default 8). Routes that take a file set their own. |
 | `CAPTCHA_BITS`, `SIGNUP_CAPTCHA_BITS`, `RECEIPT_CAPTCHA_BITS` | Proof-of-work difficulty; registration never accepts less than `CAPTCHA_BITS`. |
 
+## On the Android device
+
+Credentials (refresh token, till grants, offline PIN checks) are kept by the
+Keystore-backed `SecureStore` plugin; nothing is backed up or transferred;
+release builds speak https only; sign-out removes the account's data once it
+is synced, and a device an admin removes wipes itself except for unsynced
+sales. The full table, residual risks and an operator checklist are in
+`SECURITY.md` ("Beyond the checklist: the Android device"); manual device tests
+in `docs/android-hardening-test-plan.md`.
+
 ## Known limits
 
 - A till's unlock lasts a shift (12 hours). Anyone at an unlocked till can act as that person within the limits above. Lock the till when stepping away.

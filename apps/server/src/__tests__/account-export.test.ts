@@ -27,7 +27,7 @@ const sha256 = (data: Buffer | string): string => createHash('sha256').update(da
 const manifestOf = (zip: Zip): Manifest => JSON.parse(zip['manifest.json']!.toString('utf8')) as Manifest;
 const linesOf = (zip: Zip, path: string): Record<string, unknown>[] => zip[path]!.toString('utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
 /** A sheet as rows of cells; the sheets tested here hold no quoted commas. */
-const sheetOf = (zip: Zip, path: string): string[][] => zip[path]!.toString('utf8').replace(/^﻿/, '').trim().split('\n').map((l) => l.split(','));
+const sheetOf = (zip: Zip, path: string): string[][] => zip[path]!.toString('utf8').replace(/^\uFEFF/, '').trim().split('\n').map((l) => l.split(','));
 const everyByte = (zip: Zip): Buffer => Buffer.concat(Object.entries(zip).flatMap(([path, bytes]) => [Buffer.from(path), bytes]));
 
 /** Rows the export should hold for a table: the account's, less what the declaration keeps back. */

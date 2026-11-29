@@ -57,14 +57,14 @@ const fake = {
   },
 } as unknown as Sdk;
 
-beforeEach(() => {
+beforeEach(async () => {
   online = true;
   erased = false;
   added.length = 0;
   config.clear();
   forgetMember(MEMBER.id);
   resetCardReads();
-  module.setup(fake);
+  await module.setup(fake);
 });
 
 describe('the loyalty line on a sale', () => {

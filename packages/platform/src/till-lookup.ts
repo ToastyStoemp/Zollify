@@ -26,7 +26,7 @@ function answerWithin(handler: LookupHandler, code: string, ms: number): Promise
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(OUT_OF_TIME), ms);
     // A handler may throw before it returns a promise: that is no answer either.
-    Promise.resolve()
+    void Promise.resolve()
       .then(() => handler(code))
       .catch(() => null)
       .then((answer) => {

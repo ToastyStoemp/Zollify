@@ -15,7 +15,7 @@ import { openCoreDb, type OutboxOp } from './db';
 import { isStaffOp } from '@zollify/shared';
 import { authFetchAs, deviceFetch, getAccount, getDeviceAccount, personSession } from '../session';
 import { deviceFlavor, deviceId, deviceName } from './device';
-import { markSynced, pendingCount, refreshPendingCount, unsyncedOps } from './outbox';
+import { markSynced, pendingCount, pruneOutboxInBackground, refreshPendingCount, unsyncedOps } from './outbox';
 import { loadCatalog } from './catalog';
 import { loadSalesEvents } from './sales-events';
 import { loadTransactions, removeTestRows } from './transactions';
@@ -26,6 +26,7 @@ import { claimClearedAt, loadInventory, rememberClaimCleared } from './inventory
 import { loadSellLockSettings } from './sell-lock';
 import { base64ToBlob } from './images';
 import { logDiagnostic } from './diagnostics';
+import { isSyncedSettingKey } from './synced-settings';
 
 /**
  * Offline-first sync.
@@ -336,6 +337,13 @@ async function applyOne(db: ReturnType<typeof openCoreDb>, op: ServerOp): Promis
       // helper without access to the event it names is protected at
       // read time, in loadSalesEvents()'s visibleEvents check, not here.
       const incoming = op.payload as { key: string; value: unknown; updatedAt?: number };
+      // Device-local rows (this device's id, cursor, receipt counter) share
+      // the table. No device should send one; if one arrives it is dropped,
+      // never written over this device's own.
+      if (!isSyncedSettingKey(incoming.key)) {
+        console.warn(`[zollify] ignored a synced setting for the device-local key "${String(incoming.key)}" (from device ${op.deviceId})`);
+        return 0;
+      }
       const existing = await db.settings.get(incoming.key);
       if (!existing || (incoming.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
         await db.settings.put(incoming);
@@ -421,10 +429,23 @@ async function push(): Promise<number> {
 }
 
 /**
+ * How far the server looked to build a page. An older server does not say, so
+ * it is worked out the old way: the last op of the page, or the tail when the
+ * page is empty or marked caught up.
+ */
+function scannedTo(page: PullResponse): number {
+  if (typeof page.scannedTo === 'number') return page.scannedTo;
+  if (!page.ops.length || page.caughtUp) return page.latestSeq;
+  return page.ops[page.ops.length - 1]!.serverSeq;
+}
+
+/**
  * Applies pages of ops until the server's tail is reached. The server pages
- * at 500, so the cursor moves to the last op actually applied - never to the
- * server's latestSeq, which would silently skip everything between the end
- * of one page and the tail of the log.
+ * at 500, so the cursor moves to where the server says it looked - never
+ * straight to latestSeq, which would silently skip everything between the end
+ * of one page and the tail of the log. A page can be empty and still not be
+ * the end: a restricted user's page may hold nothing they are allowed to read
+ * while products and prices they do need lie further on.
  */
 async function drain(first: PullResponse, since: number, query: string): Promise<{ applied: number; cursor: number }> {
   let page = first;
@@ -437,15 +458,12 @@ async function drain(first: PullResponse, since: number, query: string): Promise
   if (track) syncProgress.value = { done: 0, total };
   try {
     for (;;) {
-      if (!page.ops.length || page.caughtUp) {
-        if (page.ops.length) applied += await applyOps(page.ops);
-        // Caught up, or a page filtered empty (a restricted user, or nothing
-        // but this device's own ops): the tail is where we stand either way.
-        cursor = Math.max(cursor, page.latestSeq);
-        break;
-      }
       applied += await applyOps(page.ops);
-      cursor = page.ops[page.ops.length - 1]!.serverSeq;
+      const reached = scannedTo(page);
+      // A page that gets nowhere would be asked for again forever: stop here
+      // and let the next sync try, rather than guess at the tail.
+      if (reached <= cursor) break;
+      cursor = reached;
       if (track) syncProgress.value = { done: Math.min(total, cursor - since), total };
       if (cursor >= page.latestSeq) break;
       await writeCursor(cursor, page.epoch ?? 0);
@@ -538,6 +556,7 @@ export async function syncNow(): Promise<SyncResult> {
         ]);
       }
       await refreshPendingCount();
+      pruneOutboxInBackground();
 
       lastSyncAt.value = Date.now();
       syncState.value = 'idle';

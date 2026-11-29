@@ -49,6 +49,16 @@ import { createWebhooks, migrateWebhooks, registerWebhookRoutes } from './webhoo
 import { checkDeployStatus } from './deploy-status';
 import { createProblems, migrateProblems, registerProblemRoutes, type Problems } from './problems';
 
+
+/**
+ * The CSP hash of apps/web/index.html's `<script type="importmap">`, the one
+ * inline script the app has. It changes whenever an import-map line does (a
+ * new host entry); without it the browser refuses the map, and a runtime
+ * module's bare imports (`vue`, `jspdf`) fail. csp-import-map.test.ts keeps
+ * it in step with index.html.
+ */
+export const IMPORT_MAP_HASH = 'sha256-wOtLQ1v6fRHDbqfaKCxI2MEnMPXkFXzz5W9a3Sajzdg=';
+
 export interface GatewayOptions {
   dataDir: string;
   jwtSecret: string;
@@ -169,8 +179,8 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
         // script: index.html's `<script type="importmap">` (static, checked
         // into the repo, never user-influenced). No CDNs, no other inline
         // script - only code this server published and the client
-        // hash-verified. Update this hash if that importmap's content changes.
-        scriptSrc: ["'self'", 'blob:', "'sha256-p+LKqyd2jOipf8Tv+O1oSGQDPZXNY2HB85qyMMtjsjE='"],
+        // hash-verified. IMPORT_MAP_HASH above; a test checks it against index.html.
+        scriptSrc: ["'self'", 'blob:', `'${IMPORT_MAP_HASH}'`],
         workerSrc: ["'self'", 'blob:'],
         styleSrc: ["'self'", "'unsafe-inline'"],
         imgSrc: ["'self'", 'data:', 'blob:'],

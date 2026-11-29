@@ -281,11 +281,11 @@ function done(): void {
           <span class="what">
             <span>{{ e.vendor || labelOf(e.category) }}</span>
             <small v-if="e.waiting" class="mark"><Icon name="clock" :size="12" /> Waiting to sync</small>
-            <small v-if="e.waiting && e.problem" class="why">{{ e.problem }}</small>
           </span>
           <span class="muted">{{ labelOf(e.category) }}</span>
           <strong>{{ fmtPrice(e.amount, e.currency) }}</strong>
           <button v-if="e.waiting && (e.mine || isAdmin)" type="button" class="quiet remove" :disabled="removing === e.id" :aria-label="`Remove ${e.vendor || labelOf(e.category)}`" @click="removeWaiting(e)">Remove</button>
+          <small v-if="e.waiting && e.problem" class="why">{{ e.problem }}</small>
         </li>
       </ul>
       <router-link v-if="isAdmin" :to="{ name: 'tax:ledger' }" class="ledger">Open the event's profit</router-link>
@@ -321,7 +321,7 @@ header h1 { margin: 0; font-size: 1.3rem; }
 .added li { display: grid; grid-template-columns: 1fr auto auto auto; gap: .6rem; align-items: center; }
 .added .what { display: flex; flex-direction: column; min-width: 0; }
 .added .mark { display: inline-flex; align-items: center; gap: .25rem; width: fit-content; padding: .05rem .45rem; border-radius: 999px; font-size: .72rem; font-weight: 600; background: color-mix(in srgb, var(--zfy-warning, #c08a2e) 16%, transparent); color: var(--zfy-warning-ink, #8a5a1e); }
-.added .why { font-size: .74rem; color: var(--zfy-muted, #5a6472); }
+.added .why { grid-column: 1 / -1; margin-top: -.3rem; font-size: .74rem; color: var(--zfy-muted, #5a6472); }
 .added .remove { min-height: 2.2rem; padding: 0 .6rem; font-size: .8rem; }
 .muted { color: var(--zfy-muted, #5a6472); font-size: .78rem; }
 .ledger { font-size: .85rem; }

@@ -433,7 +433,7 @@ const MIGRATIONS: string[] = [
     accountId   TEXT NOT NULL REFERENCES accounts(id),
     userId      TEXT,
     deviceId    TEXT NOT NULL,
-    status      TEXT NOT NULL CHECK (status IN ('importing','committed')),
+    status      TEXT NOT NULL CHECK (status IN ('committed','importing')), -- a finished move first: what a made-up row (account-audit.ts) takes, never a lock
     opsReceived INTEGER NOT NULL DEFAULT 0,
     chunks      INTEGER NOT NULL DEFAULT 0,
     startedAt   INTEGER NOT NULL,

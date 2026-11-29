@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { loyaltyUnit, rewardLabel, fmtPrice, type LoyaltySettings } from '@zollify/shared';
 import { Icon, QrCode } from '@zollify/ui';
 import { api, errorText, type LedgerRow, type MemberView } from '../api';
+import { forgetMember } from '../lib/known-cards';
 import { sdk } from '../runtime';
 
 /**
@@ -97,6 +98,8 @@ async function erase(m: MemberView): Promise<void> {
   if (!(await sdk().ui.confirm(`${m.name || m.email}'s card, email and ${unit(2)} are deleted. Their past sales stay as sales.`, 'Erase this member?', { confirm: 'Erase' }))) return;
   try {
     await api.erase(m.id);
+    // Out of this device's copy of read cards too (other tills drop it when the server next refuses the card).
+    await forgetMember(sdk().config, m.id);
     members.value = members.value.filter((x) => x.id !== m.id);
     if (open.value?.member.id === m.id) open.value = null;
   } catch (err) {

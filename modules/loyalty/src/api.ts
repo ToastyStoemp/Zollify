@@ -58,7 +58,8 @@ export const api = {
   removeLedger: (id: string) => sdk().http.del<{ ledger: LedgerRow[]; standing: LoyaltyStanding }>(`ledger/${encodeURIComponent(id)}`),
   erase: (id: string) => sdk().http.del<{ ok: boolean }>(`members/${encodeURIComponent(id)}`),
   recount: () => sdk().http.post<{ members: number }>('recount'),
-  lookup: (code: string) => sdk().http.get<Lookup>(`lookup?code=${encodeURIComponent(code)}`),
+  /** `signal` lets the till drop a read it no longer waits for (see card-read.ts). */
+  lookup: (code: string, signal?: AbortSignal) => sdk().http.get<Lookup>(`lookup?code=${encodeURIComponent(code)}`, signal ? { signal } : undefined),
 };
 
 export const errorText = (err: unknown, fallback: string): string => (err instanceof Error && err.message ? err.message : fallback);

@@ -185,7 +185,7 @@ export async function tellAdmins(svc: Pick<ModuleServices, 'db' | 'notify' | 'ma
     const booked = w ? seatsTaken(signupsOf(db, accountId, w.id)) : 0;
     const body =
       r.problem === 'overbooked'
-        ? `${places} sold at the till when it was already full: ${booked} booked for ${w!.capacity} seats on ${w!.date}. The customer has paid - make room, or refund the sale.`
+        ? `${places} sold at the till without room for them: ${booked} booked for ${w!.capacity} seats on ${w!.date}. The customer has paid - make room, or refund the sale.`
         : r.problem === 'cancelled'
           ? `${places} sold at the till after it was called off. The customer has paid - refund the sale.`
           : `${places} sold at the till for a workshop that was deleted. The customer has paid - refund the sale.`;

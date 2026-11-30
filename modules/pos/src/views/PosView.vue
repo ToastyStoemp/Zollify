@@ -256,7 +256,9 @@ const { afterSale, refreshLogo, showAfterSale, printFromAfterSale, dismissAfterS
 <style scoped>
 /* Only the till's frame is styled here: the two columns, the floor, and the cart bar.
    Everything else is styled in the component that draws it. */
-.pos { display: grid; grid-template-columns: 1fr 20rem; gap: 0; min-height: calc(100vh - 3rem); min-height: calc(100dvh - 3rem); margin: -1.5rem; }
+/* --zfy-top-banner: the shell's update banner above the till (0 without it), so the cart's buttons stay on screen. */
+.pos { display: grid; grid-template-columns: 1fr 20rem; gap: 0; min-height: calc(100vh - 3rem - var(--zfy-top-banner, 0px)); margin: -1.5rem; }
+@supports (height: 100dvh) { .pos { min-height: calc(100dvh - 3rem - var(--zfy-top-banner, 0px)); } }
 .floor { display: flex; flex-direction: column; min-width: 0; }
 .cartbar { display: none; }
 

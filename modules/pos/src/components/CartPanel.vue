@@ -124,7 +124,7 @@ const { armed: clearArmed, tap: tapClear } = useArmed(3000, clear);
 .muted { color: var(--zfy-muted, #5a6472); }
 .good { color: var(--zfy-accent-ink, #0a5a4a); }
 
-.cart { display: flex; flex-direction: column; border-left: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); position: sticky; top: 0; height: calc(100vh - 0px); }
+.cart { display: flex; flex-direction: column; border-left: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); position: sticky; top: 0; height: calc(100vh - var(--zfy-top-banner, 0px)); } /* the shell's update banner above the till, 0 without it: the pay buttons stay on screen */
 .cart header { display: flex; align-items: center; gap: .5rem; padding: .75rem 1rem; border-bottom: 1px solid var(--zfy-line, #d6dde4); }
 .cart h2 { margin: 0; font-size: 1rem; flex: 1; }
 .cart .clear { min-height: 2.2rem; font-size: .8rem; color: var(--zfy-muted, #5a6472); }

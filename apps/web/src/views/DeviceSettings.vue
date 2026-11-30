@@ -1,23 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { DEVICE_NOTIFICATION_KINDS, type DeviceSummary } from '@zollify/shared';
 import {
   authFetch,
   getApiBase,
   isNative,
-  checkForUpdate,
-  checkShellUpdate,
+  appUpdate,
   currentAppVersion,
   shellUpdaterStatus,
-  downloadUpdate,
-  installDownloadedUpdate,
-  queueShellUpdate,
-  shellUpdateQueued,
-  reloadShellNow,
+  installAppUpdate,
+  reloadAppContent,
+  runUpdateCheck,
   selfUpdates,
   updateDownload,
-  type ShellUpdateCheck,
-  type UpdateCheck,
   afterSalePrefs,
   currentAccount,
   deviceFlavor,
@@ -86,11 +81,10 @@ onMounted(async () => {
 // ── Diagnostics: send this device's log to the server for support ──────────
 const sending = ref(false);
 const sent = ref(false);
-// ── App updates (Android, not Carbon) ───────────────────────────────────────
+// ── Updates: the app (APK, not on Carbon) and the content it runs ───────────
 const canSelfUpdate = ref(false);
-const update = ref<UpdateCheck | null>(null);
-const checking = ref(false);
-const updateError = ref<string | null>(null);
+/** The Settings button was pressed in this visit: show its result. */
+const checked = ref(false);
 // The package this install actually is, independent of whether it can
 // self-update from here (Carbon can't, but "what am I running" is still
 // worth answering) - shown unconditionally, not only after a check.
@@ -106,56 +100,36 @@ onMounted(async () => {
   shellReason.value = 'reason' in status ? status.reason : null;
 });
 
-// ── Content updates (every flavour, including Carbon) ───────────────────────
-const shellCheck = ref<ShellUpdateCheck | null>(null);
-// Distinguishes "haven't checked yet" from "checked, and there's genuinely
-// nothing to report" (checkShellUpdate() returns null without throwing when
-// the plugin isn't in this build, or the server has never published) -
-// without this, both looked identical: no status line at all.
-const shellChecked = ref(false);
-const shellQueuing = ref(false);
-const shellQueued = ref(false);
-const shellError = ref<string | null>(null);
+/** "6.1.0-bbbbbbb" reads as "6.1.0" in a sentence; the full stamp is in the facts above. */
+const short = (v: string): string => v.replace(/-[0-9a-f]{7,}(-dirty)?$/, '');
 
-/** One button drives both checks: the native APK path (withheld on Carbon) and the content path (works everywhere). Either half can fail without blocking the other. */
+/** One check of both, app first: what it found and what happens next, in one sentence. */
 async function checkUpdate(): Promise<void> {
-  checking.value = true;
-  updateError.value = null;
-  shellError.value = null;
-  shellQueued.value = false;
-  try {
-    update.value = await checkForUpdate();
-    if (update.value?.available) await downloadUpdate(update.value);
-  } catch (err) {
-    updateError.value = err instanceof Error ? err.message : 'Could not check for updates.';
-  }
-  try {
-    shellCheck.value = await checkShellUpdate();
-    shellChecked.value = true;
-    if (shellCheck.value?.available) {
-      // Already downloaded and waiting for a restart: say so, don't fetch it again.
-      if (!(await shellUpdateQueued(shellCheck.value.latestVersion))) {
-        shellQueuing.value = true;
-        await queueShellUpdate(shellCheck.value);
-      }
-      shellQueued.value = true;
-    }
-  } catch (err) {
-    shellError.value = err instanceof Error ? err.message : 'Could not check for content updates.';
-  } finally {
-    checking.value = false;
-    shellQueuing.value = false;
-  }
+  checked.value = true;
+  await runUpdateCheck({ force: true });
 }
-async function reloadNow(): Promise<void> {
-  shellError.value = null;
-  try {
-    await reloadShellNow();
-  } catch (err) {
-    shellQueued.value = false;
-    shellError.value = err instanceof Error ? err.message : 'Could not reload.';
+
+/** The check's result as one line: what is ready and what the button does. */
+const updateSummary = computed<{ tone: 'ok' | 'hint' | 'warn' | 'error'; text: string } | null>(() => {
+  if (appUpdate.checking && !updateDownload.active) return { tone: 'hint', text: 'Checking for updates…' };
+  if (updateDownload.active) return { tone: 'hint', text: `Downloading app ${short(updateDownload.versionName)}… ${progressPct()}%` };
+  if (updateDownload.ready) {
+    const v = short(updateDownload.versionName);
+    if (appUpdate.contentReady) return { tone: 'ok', text: `App ${v} downloaded. Content ${short(appUpdate.contentReady)} is newer still and is ready too.` };
+    return { tone: 'ok', text: `App ${v} downloaded - includes the latest content. Installing restarts the app (about a minute); sales are kept.` };
   }
-}
+  const apk = appUpdate.apk;
+  const blocked = apk?.available && updateDownload.error && updateDownload.versionName === apk.versionName ? `App ${short(apk.versionName)} could not be used here: ${updateDownload.error}` : '';
+  if (appUpdate.contentReady) return { tone: 'ok', text: `Content update ${short(appUpdate.contentReady)} ready - reload to use it (a few seconds).${blocked ? ` ${blocked}` : ''}` };
+  if (blocked) return { tone: 'error', text: blocked };
+  if (appUpdate.error && checked.value) return { tone: 'error', text: appUpdate.error };
+  if (!checked.value && !appUpdate.checkedAt) return null;
+  if (!appUpdate.apk && !appUpdate.shell) {
+    if (localMode.value && !updatesOn.value) return { tone: 'warn', text: 'Updates are switched off above - nothing was asked.' };
+    return { tone: 'warn', text: "Updates aren't available here - either this install predates them (reinstall the app) or the server has nothing published (check Server admin)." };
+  }
+  return { tone: 'ok', text: `Up to date${appVersion.value ? ` - app ${short(appVersion.value.versionName)}` : ''}${shellVersion.value ? `, content ${short(shellVersion.value)}` : ''}.` };
+});
 const progressPct = (): number => (updateDownload.totalBytes > 0 ? Math.round((updateDownload.bytesWritten / updateDownload.totalBytes) * 100) : 0);
 
 /** The log as it stands, to paste into a message or keep as a file. */
@@ -425,24 +399,18 @@ async function sendTest(): Promise<void> {
         </template>
       </dl>
       <p class="hint">
-        "Check for updates" covers both halves: the app itself (not on Carbon terminals - they take their APK through myPOS instead) and the content it runs, which updates on every flavour without a new install.
+        "Check for updates" covers both halves, app first: a new app brings its content with it, so when there is one, only the app is downloaded. Content alone updates on every flavour without a new install.
       </p>
 
-      <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>
-      <p v-else-if="canSelfUpdate && update && !update.available" class="ok" role="status">App up to date ({{ update.currentVersionName }}).</p>
-      <p v-else-if="canSelfUpdate && update?.available && updateDownload.active" class="hint">Downloading app {{ update.versionName }}… {{ progressPct() }}%</p>
-      <p v-else-if="canSelfUpdate && update?.available && updateDownload.error" class="error" role="alert">App download failed: {{ updateDownload.error }}</p>
-
-      <p v-if="shellError" class="error" role="alert">{{ shellError }}</p>
-      <p v-else-if="shellQueuing" class="hint">Downloading content update…</p>
-      <p v-else-if="shellQueued" class="ok" role="status">Content {{ shellCheck?.latestVersion }} downloaded - ready next time the app opens.</p>
-      <p v-else-if="shellCheck && !shellCheck.available" class="ok" role="status">Content up to date ({{ shellCheck.currentVersion }}).</p>
-      <p v-else-if="shellChecked && !shellCheck" class="warn" role="status">Content updates aren't available here - either this install predates them (reinstall the app) or the server has nothing published (check Server admin).</p>
+      <p v-if="appVersion?.flavor === 'carbon'" class="hint">App updates for this terminal come through myPOS. Content updates come from here.</p>
+      <p v-if="updateSummary" :class="updateSummary.tone" :role="updateSummary.tone === 'error' ? 'alert' : 'status'">{{ updateSummary.text }}</p>
+      <p v-if="appUpdate.installNote" class="warn" role="status">{{ appUpdate.installNote }}</p>
+      <p v-if="shellReason && checked" class="warn" role="status">Content updates do not work on this install: {{ shellReason }}</p>
 
       <div class="row">
-        <button type="button" :disabled="checking || updateDownload.active || (localMode && !updatesOn)" @click="checkUpdate">{{ checking ? 'Checking…' : 'Check for updates' }}</button>
-        <button v-if="shellQueued" type="button" class="primary" @click="reloadNow">Reload now</button>
-        <button v-if="canSelfUpdate && updateDownload.ready" type="button" class="primary" @click="installDownloadedUpdate">Install {{ updateDownload.versionName }}</button>
+        <button type="button" :disabled="appUpdate.checking || updateDownload.active || (localMode && !updatesOn)" @click="checkUpdate">{{ appUpdate.checking ? 'Checking…' : 'Check for updates' }}</button>
+        <button v-if="canSelfUpdate && updateDownload.ready" type="button" class="primary" :disabled="appUpdate.installing !== ''" @click="installAppUpdate()">{{ appUpdate.installing === 'syncing' ? 'Sending sales first…' : 'Install update' }}</button>
+        <button v-else-if="appUpdate.contentReady" type="button" class="primary" @click="reloadAppContent()">Reload now</button>
       </div>
     </template>
 

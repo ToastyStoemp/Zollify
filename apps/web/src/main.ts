@@ -4,13 +4,12 @@ import { createApp } from 'vue';
 import {
   applyStoredTheme,
   installDiagnostics,
-  checkForUpdate,
-  announceShellUpdate,
   configureApiBase,
   createShellUi,
-  downloadUpdate,
   notifyShellUpdateReady,
-  updateDownload,
+  reconcileAfterAppUpdate,
+  runUpdateCheck,
+  watchUpdateNotice,
   getServerUrl,
   isNative,
   storedServerUrlWarning,
@@ -83,31 +82,24 @@ async function start(): Promise<void> {
 
 async function boot(): Promise<void> {
   await bootApp(router);
-  void autoUpdateCheck();
-  // Also re-run on the WS shell.update doorbell (see realtime.ts) - a
-  // terminal left running all shift might not see another cold start for
-  // days, so a server redeploy nudges it the moment it (re)connects instead.
-  void announceShellUpdate();
+  void startUpdates();
 }
 
 /**
- * The Android app fetches a newer build in the background and says so once
- * it is ready; installing stays a tap under Settings → This device, because
- * the system's install dialog taking over mid-sale would be worse than an
- * old build for one more shift. Carbon terminals never update from here -
- * they still get most fixes through checkAndQueueShellUpdate() below, which
- * needs no install dialog at all; this path only matters for changes that
- * need a new APK (a native plugin, a permission).
+ * Android updates, app first (packages/platform/src/app-updates.ts): one
+ * check of both paths, which downloads the APK when it brings the content
+ * too and the content bundle only when it has to. The result is the banner
+ * at the top of the screen - "Install update" or "Reload now" - shown only
+ * while no sale is in progress. The WS shell.update doorbell (realtime.ts)
+ * runs the same check, so a terminal left on all shift hears of a redeploy.
+ * Carbon terminals take their APK through myPOS: for them only the content
+ * half applies.
  */
-async function autoUpdateCheck(): Promise<void> {
-  try {
-    const check = await checkForUpdate();
-    if (!check?.available) return;
-    await downloadUpdate(check);
-    if (updateDownload.ready) createShellUi('shell').toast(`Update ${check.versionName} is ready - install it under Settings → This device.`, { timeoutMs: 8000 });
-  } catch {
-    /* background convenience, never an error the user has to see */
-  }
+async function startUpdates(): Promise<void> {
+  // First: after an APK update, content queued under the old one must not come back on top of it.
+  await reconcileAfterAppUpdate().catch(() => false);
+  watchUpdateNotice();
+  await runUpdateCheck({ force: true });
 }
 
 void start();

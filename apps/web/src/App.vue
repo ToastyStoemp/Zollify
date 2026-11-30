@@ -158,6 +158,28 @@ onMounted(() => {
   publish();
 });
 
+/**
+ * The top bar's real bottom edge, published as --zfy-topbar so the phone
+ * drawer opens flush under it. A fixed 3.1rem guess left a strip of the page
+ * showing between bar and drawer whenever the bar came out shorter (only
+ * the logo in it, the burger gone to the "More" tab).
+ */
+const topBar = ref<HTMLElement | null>(null);
+onMounted(() => {
+  const publish = (): void => {
+    const el = topBar.value;
+    if (el) document.documentElement.style.setProperty('--zfy-topbar', `${Math.round(el.getBoundingClientRect().bottom)}px`);
+    else document.documentElement.style.removeProperty('--zfy-topbar');
+  };
+  const observer = new ResizeObserver(publish);
+  watch(topBar, (el, old) => {
+    if (old) observer.unobserve(old);
+    if (el) observer.observe(el);
+    publish();
+  }, { flush: 'post', immediate: true });
+  onUnmounted(() => observer.disconnect());
+});
+
 /** Phone: the nav folds behind a burger and closes itself once a page is picked. */
 const menuOpen = ref(false);
 watch(() => route.fullPath, () => { menuOpen.value = false; });
@@ -248,7 +270,7 @@ const fmtAgo = (ms: number): string => {
          below) - PosView's own header has no safe-area padding of its own
          and assumes this element already provided it. Removing the element
          entirely here left the till's header drawn under the status bar. -->
-    <aside v-if="account && !settingUp" :class="['sidebar', { 'menu-open': menuOpen, 'collapsed-top': hideTopBar, 'pos-hidden': route.name === 'pos:index' }]">
+    <aside v-if="account && !settingUp" ref="topBar" :class="['sidebar', { 'menu-open': menuOpen, 'collapsed-top': hideTopBar, 'pos-hidden': route.name === 'pos:index' }]">
       <template v-if="route.name !== 'pos:index'">
         <div class="brand"><img src="/favicon.svg" alt="Zollify" class="mark" /><span class="word">Zollify<span>.</span></span></div>
 
@@ -609,8 +631,8 @@ nav { flex: 1; }
      rather than just hiding its contents, or the border/padding would still
      draw an empty bar. `.sidebar nav` (the drawer) is unaffected: it's
      `position: fixed`, sized independently of this box, not by it - EXCEPT
-     for its own `top` offset a few lines down, which is a hard-coded 3.1rem
-     assuming the normal (uncollapsed) bar height. `:not(.menu-open)` keeps
+     for its own `top` offset a few lines down, which follows the bar's
+     measured bottom edge (--zfy-topbar, 3.1rem before it is known). `:not(.menu-open)` keeps
      the bar at that normal height while the drawer is actually open (from
      the bottom bar's "More" tab), so that offset still lines up; it only
      collapses once closed again. */
@@ -626,7 +648,7 @@ nav { flex: 1; }
   .sidebar.collapsed-top:not(.menu-open), .sidebar.pos-hidden { padding: var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) 0 0; min-height: 0; border-bottom: 0; overflow: hidden; }
   .sidebar.collapsed-top:not(.menu-open) .brand { display: none; }
   .sidebar nav {
-    display: none; position: fixed; top: calc(3.1rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))); left: 0; bottom: 0; width: min(18rem, 85vw);
+    display: none; position: fixed; top: var(--zfy-topbar, calc(3.1rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)))); left: 0; bottom: 0; width: min(18rem, 85vw);
     padding: .75rem; padding-bottom: calc(.75rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
     background: var(--zfy-surface); border-right: 1px solid var(--zfy-line);
     box-shadow: 0 12px 32px -12px var(--zfy-shadow); z-index: 9;

@@ -3,6 +3,7 @@ import { closeCoreDb, openCoreDb } from './core/db';
 import { logDiagnostic } from './core/diagnostics';
 import { listZollifyDbs } from './module-db';
 import { clearSharedFiles } from './native';
+import { forgetAutoBackup } from './auto-backup/start';
 import { clearSecrets, flushSecrets, removeSecretsWithPrefix, secretsReady, setSecret } from './secure-store';
 import { getDeviceAccount, onAccountChange, onSessionEnded, type SessionEnd } from './session';
 import { createShellUi } from './shell-ui';
@@ -131,6 +132,9 @@ export type WipeOutcome = { wiped: true } | { wiped: false; kept: number | null 
  */
 export async function wipeAccountFromDevice(accountId: string, accountName = ''): Promise<WipeOutcome> {
   await forgetCredentials(accountId);
+  // The backup folder's permission and this device's backup settings and password key go
+  // like the credentials, kept data or not; the backup files in the folder are the owner's and stay.
+  await forgetAutoBackup(accountId).catch(() => undefined);
   // Counted right before deleting: a sale recorded a moment ago counts too.
   const kept = await unsyncedCount(accountId);
   if (kept !== 0) {

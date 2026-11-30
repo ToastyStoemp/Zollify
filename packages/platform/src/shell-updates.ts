@@ -1,4 +1,5 @@
 import { getServerUrl, isNative } from './native';
+import { updateServer } from './local-mode';
 import { createShellUi } from './shell-ui';
 import { logDiagnostic } from './core/diagnostics';
 
@@ -139,7 +140,7 @@ function rememberQueued(version: string | null): void {
 
 export async function checkShellUpdate(): Promise<ShellUpdateCheck | null> {
   const plugin = updater();
-  const server = getServerUrl();
+  const server = updateServer(getServerUrl);
   if (!plugin || !server) return null;
   const current = await plugin.current();
   const res = await fetch(`${server}/api/shell/latest`);
@@ -182,7 +183,7 @@ export function shellUpdateRefusal(check: Pick<ShellUpdateCheck, 'url' | 'integr
 
 export async function queueShellUpdate(check: ShellUpdateCheck): Promise<void> {
   const plugin = updater();
-  const server = getServerUrl();
+  const server = updateServer(getServerUrl);
   if (!plugin || !server) return;
   const refused = shellUpdateRefusal(check, server);
   if (refused) {

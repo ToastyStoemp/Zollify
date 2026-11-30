@@ -288,6 +288,9 @@ const ACTION_LABEL: Record<string, string> = {
   'commission.customer_erased': 'erased a commission customer',
   'commission.helper_access_changed': "changed what helpers see of commissions",
   'loyalty.member_erased': 'erased a loyalty member',
+  'data.import_started': 'started moving a phone-only shop in',
+  'data.imported': 'moved a phone-only shop in',
+  'data.import_abandoned': 'cancelled moving a phone-only shop in',
 };
 const activity = ref<AuditRow[]>([]);
 const activityMore = ref<number | null>(null);

@@ -10,6 +10,7 @@
  */
 
 import { getSecret, setSecret } from './secure-store';
+import { isLocalMode } from './local-mode';
 
 interface CapacitorGlobal {
   Capacitor?: {
@@ -36,8 +37,9 @@ function nativePlugin(name: string): Record<string, (...a: unknown[]) => Promise
 
 const SERVER_KEY = 'zollify.serverUrl';
 
-/** The server this device talks to; '' until the user has entered one. */
+/** The server this device talks to; '' until the user has entered one, and always on this phone only. */
 export function getServerUrl(): string {
+  if (isLocalMode()) return '';
   try {
     return localStorage.getItem(SERVER_KEY) ?? '';
   } catch {

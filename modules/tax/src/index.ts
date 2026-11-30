@@ -50,6 +50,8 @@ export default defineModule({
       minRole: 'admin',
       order: 200,
     });
+    // Quick expenses not sent yet, with their receipts, and the reconciliation in progress go into every backup (backup.ts).
+    sdk.backup?.({ label: 'quick expenses waiting to be sent, payments being reconciled', load: () => import('./backup').then((m) => m.default) });
     // Quick expenses typed in without a connection go out from here, in the background.
     startOutbox();
     sdk.log.info('tax module ready');

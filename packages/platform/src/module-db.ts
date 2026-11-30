@@ -1,5 +1,6 @@
 import Dexie from 'dexie';
 import type { StoreSchema } from '@zollify/sdk';
+import { dbAccountId } from './core/db';
 
 /**
  * Per-module local storage.
@@ -17,7 +18,8 @@ const DB_PREFIX = 'zollify';
 
 /** `zollify_<accountId>_<moduleId>` - per account, so two logins on one device never mix. */
 export function moduleDbName(accountId: string, moduleId: string): string {
-  return `${DB_PREFIX}_${sanitise(accountId)}_${sanitise(moduleId)}`;
+  // Through the same alias as core's database (core/db.ts dbAccountId): a moved phone-only shop keeps its module data.
+  return `${DB_PREFIX}_${sanitise(dbAccountId(accountId))}_${sanitise(moduleId)}`;
 }
 
 function sanitise(part: string): string {
@@ -42,6 +44,14 @@ export function openModuleDb(
   db.version(version).stores(schema);
   open.set(name, db);
   return db;
+}
+
+/** The table of a module's device-local key/value config (`sdk.config`), in its own `<moduleId>-config` database. */
+export const MODULE_CONFIG_TABLE = 'config';
+
+/** A module's `sdk.config` store. */
+export function openModuleConfigDb(accountId: string, moduleId: string): Dexie {
+  return openModuleDb(accountId, `${moduleId}-config`, { [MODULE_CONFIG_TABLE]: 'key' });
 }
 
 /** Closes a module's database without deleting it - used when unloading a module. */

@@ -43,6 +43,7 @@ export {
   markSynced,
   refreshPendingCount,
   pruneSynced,
+  pruneOutboxInBackground,
   pendingCount,
   type PendingOp,
 } from './outbox';
@@ -94,6 +95,7 @@ export {
   type RestoreResult,
   wipeAccountData,
 } from './backup';
+export type { ModulePartEntry, ModuleRestoreReport } from './module-backup';
 export { accountExportsMade, accountRetention, downloadAccountExport, retentionRefusal, type RetentionVerdict } from './account-export';
 export {
   loadDiscounts,

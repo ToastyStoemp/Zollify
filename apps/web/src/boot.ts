@@ -15,7 +15,12 @@ import {
   getServerUrl,
   guardUnsyncedOnClose,
   isNative,
+  isLocalMode,
   leaveOnPurpose,
+  loadMove,
+  moveCleanupOwed,
+  pruneOutboxInBackground,
+  resumeLocalAccount,
   loadCatalog,
   loadDiscounts,
   loadInventory,
@@ -39,10 +44,12 @@ import {
   onAccountChange,
   recordSale,
   signOut,
+  startAutoBackups,
   startAutoEvents,
   startAutoSync,
   startRealtime,
   startTillLock,
+  stopAutoBackups,
   stopAutoSync, stopAutoEvents,
   stopRealtime,
   verifyCached,
@@ -51,6 +58,7 @@ import {
   type ModuleDescriptor,
   type ModuleResolver,
 } from '@zollify/platform';
+import { LOCAL_MODULES, localEnabledModules } from './lib/local-gating';
 
 /**
  * Modules compiled into this build.
@@ -178,10 +186,18 @@ function resolverFor(mode: 'bundled' | 'remote'): ModuleResolver {
 const mode: 'bundled' | 'remote' =
   import.meta.env.VITE_MODULE_SOURCE === 'remote' ? 'remote' : 'bundled';
 
+/**
+ * On this phone only (platform local-mode.ts) modules come from the app
+ * itself, always, and only the ones that work without a server: nothing is
+ * downloaded, whatever this build was set up to do.
+ */
+const localResolver = (): ModuleResolver =>
+  new StaticResolver(Object.fromEntries(Object.entries(BUNDLED_MODULES).filter(([id]) => (LOCAL_MODULES as readonly string[]).includes(id))));
+
 export const loader = new ModuleLoader({
   contributions,
   events,
-  resolver: resolverFor(mode),
+  resolver: isLocalMode() ? localResolver() : resolverFor(mode),
   // The shell's own UI services; each module gets its own attributed instance
   // via createModuleHost, so this one is only a fallback for host-level calls.
   ui: createShellUi('shell'),
@@ -205,6 +221,11 @@ export const loader = new ModuleLoader({
  * Resolves false when the person chose to stay signed in.
  */
 export async function signOutAndReload(): Promise<boolean> {
+  // A phone-only shop has nobody to sign out to: it ends with "Erase this phone", which insists on an export first.
+  if (isLocalMode()) {
+    window.location.hash = '#/settings?panel=core.phone';
+    return false;
+  }
   const device = getDeviceAccount();
   if (pendingCount.value > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) await syncNow().catch(() => undefined);
   // What modules still hold for the server (workshop names sold offline, say): handed over now if
@@ -221,6 +242,7 @@ export async function signOutAndReload(): Promise<boolean> {
   }
   stopAutoSync();
   stopAutoEvents();
+  stopAutoBackups();
   stopRealtime();
   await loader.unloadAll();
   await signOut();
@@ -272,6 +294,15 @@ function fetchManifest(timeoutMs: number = MANIFEST_TIMEOUT_MS): Promise<Manifes
 }
 
 /**
+ * The module list of a phone-only shop: the modules it switched on, of those
+ * that work without a server, from the app itself. The version and integrity
+ * are not read for a bundled module (StaticResolver).
+ */
+export function localManifest(accountId: string): ManifestResponse {
+  return { sdk: 'bundled', modules: localEnabledModules(accountId).map((moduleId) => ({ moduleId, version: 'bundled', url: '', integrity: '' })) };
+}
+
+/**
  * Mounts a manifest's modules for whoever is using the app.
  *
  * Routes are registered through the sink as each module mounts; a module
@@ -305,6 +336,7 @@ async function mountModules(manifest: ManifestResponse, role: Role): Promise<Loa
 async function loadModulesFromServer(): Promise<LoadOutcome[] | null> {
   const account = getAccount();
   if (!account) return null;
+  if (isLocalMode()) return mountModules(localManifest(account.accountId), account.role);
   const cached = cachedManifest(account.accountId);
   let manifest: ManifestResponse;
   try {
@@ -327,6 +359,7 @@ async function loadModulesFromServer(): Promise<LoadOutcome[] | null> {
  */
 export async function loadCachedModules(): Promise<LoadOutcome[] | null> {
   const account = getAccount();
+  if (account && isLocalMode()) return mountModules(localManifest(account.accountId), account.role);
   const cached = account ? cachedManifest(account.accountId) : null;
   if (!account || !cached) return null;
   bundlesFromDeviceOnly = true;
@@ -452,11 +485,30 @@ export async function loadLocalStores(): Promise<void> {
  */
 function startBackgroundServices(opts: { unlocked?: boolean }): void {
   if (!getAccount()) return;
+  if (isLocalMode()) return startLocalServices();
   startAutoSync();
   startRealtime();
   startAutoEvents();
+  // Backups into the folder picked under Settings → Backup & restore: only in a quiet moment, never mid-sale.
+  startAutoBackups(events);
   // A shared till opens locked: whoever is there says who they are first.
   startTillLock(opts);
+}
+
+/**
+ * On this phone only: no sync, no live channel, no automatic events - nothing
+ * that talks to a server. Backups to the folder, the outbox's own
+ * housekeeping (a sync would do it otherwise), and the app lock.
+ */
+let pruneTimer: ReturnType<typeof setInterval> | undefined;
+function startLocalServices(): void {
+  startAutoBackups(events);
+  pruneOutboxInBackground();
+  // At most once a day it does anything (pruneSyncedWhenDue); a till left on all week still gets it.
+  pruneTimer ??= setInterval(pruneOutboxInBackground, 6 * 3600 * 1000);
+  void import('./lib/app-lock').then((m) => m.startAppLock()).catch((err) => console.error('[zollify] the app lock could not start', err));
+  // A cancelled move whose server has not confirmed the clean-up yet: the one thing that may reach a server, and only that one.
+  if (moveCleanupOwed()) void loadMove().then((m) => m.keepCleaningUp()).catch((err) => console.error('[zollify] the move clean-up could not start', err));
 }
 
 export interface SessionOptions {
@@ -490,6 +542,12 @@ export async function openSession(opts: SessionOptions): Promise<{ ready: Promis
  * only afterwards. Otherwise the server says who this is first, as before.
  */
 export async function bootApp(router: Router): Promise<void> {
+  // On this phone only: the account is on the device, and nobody else is asked anything - no sign-in, no renewal.
+  if (isLocalMode()) {
+    if (resumeLocalAccount()) await (await openSession({ modules: 'device-first' })).ready;
+    markBooted();
+    return;
+  }
   const resumed = resumeLocalSession();
   if (!resumed) await signInFromServer();
 
@@ -528,6 +586,7 @@ export async function refreshInBackground(router: Router, source: ModuleSource):
 function leaveRefusedSession(router: Router): void {
   stopAutoSync();
   stopAutoEvents();
+  stopAutoBackups();
   stopRealtime();
   const at = router.currentRoute.value;
   if (at.meta.public === true) return;

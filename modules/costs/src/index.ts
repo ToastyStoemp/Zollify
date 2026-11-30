@@ -24,6 +24,8 @@ export default defineModule({
     setSdk(sdk);
     sdk.routes.add({ path: '', name: 'index', title: 'Unit costs', component: () => import('./views/CostsView.vue') });
     sdk.nav.add({ routeName: 'index', group: 'books', label: 'Unit costs', icon: 'coins', order: 150 });
+    // The batches are on this device only, so they go into every backup (backup.ts, loaded only then).
+    sdk.backup?.({ label: 'cost batches', load: () => import('./backup').then((m) => m.default) });
     sdk.log.info('costs module ready');
   },
 

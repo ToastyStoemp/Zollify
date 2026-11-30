@@ -1,7 +1,11 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { CUSTOMS_BUNDLE_REQUEST, type CustomsBundleRequest } from '@zollify/customs-core';
 import { germanBundleProvider } from './bundle';
+import { DECLARANT_KEY } from './views/declarant';
 import { clearSdk, setSdk } from './runtime';
+
+/** What a backup carries: the declarant, with its EORI and Hauptzollamt, typed in once on this device. Events, products and their customs data are core's. */
+export const BACKUP_CONFIG_KEYS: readonly string[] = [DECLARANT_KEY];
 
 /**
  * Customs (Germany) - export/re-import paperwork for a booth crossing the
@@ -51,6 +55,8 @@ export default defineModule({
     // The customs hub's "export all documents" buttons ask each country module for its documents.
     sdk.events.on(CUSTOMS_BUNDLE_REQUEST, (req) => (req as CustomsBundleRequest).providers.push(germanBundleProvider));
 
+    // Its settings go into every backup, by name (BACKUP_CONFIG_KEYS).
+    sdk.backup?.({ label: 'declarant details', config: BACKUP_CONFIG_KEYS });
     sdk.log.info('customs-de module ready');
   },
 

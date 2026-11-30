@@ -72,8 +72,23 @@ export {
   isRemovalAnswer,
   type SessionEnd,
   type LoginResult,
+  startLocalAccount,
+  resumeLocalAccount,
 } from './session';
-export { secretsReady, secureStoreMode, type SecureMode } from './secure-store';
+export { previewCustomerName, eraseCustomerName, salesCsvNaming, wipeLocalAccount } from './local-tools';
+export { ERASED_LABEL } from './core/local-erasures';
+/** "Move to a sync account" (move/index.ts), loaded when it is opened: nothing of it is in the start-up bundle. */
+export const loadMove = () => import('./move');
+export { moveCleanupOwed } from './move/state';
+export type { MoveState, MoveCleanup } from './move/state';
+export type { MoveProgress, MoveStep } from './move';
+export type { MoveSession, MoveServer, SignInAnswer } from './move/session';
+export { isLocalMode, localMode, localShopOutsideApp, LocalModeError, isLocalModeError, isLocalId, LOCAL_ID_PREFIX, DEFAULT_PUBLIC_HOST, localUpdateChecks, setLocalUpdateChecks, type LocalAccountRecord } from './local-mode';
+export { secretsReady, secureStoreMode, getSecret, setSecret, flushSecrets, type SecureMode } from './secure-store';
+export { backupNotice, startAutoBackups, stopAutoBackups, requestAutoBackup, loadAutoBackup, forgetAutoBackup } from './auto-backup/start';
+export type { AutoBackupState, BackupReason, Reminder } from './auto-backup/schedule';
+export type { OwnBackup } from './auto-backup/retention';
+export type { Outcome as AutoBackupOutcome } from './auto-backup/runner';
 export { wipeAccountFromDevice, installDeviceWipe, keptUnsynced, keptMessage, signOutQuestion, unsyncedCount, type WipeOutcome } from './device-wipe';
 export { registerSignOutGuard, signOutWarnings, SIGN_OUT_GUARD_BUDGET_MS } from './core/sign-out-guards';
 export { normaliseServerUrl, cleartextPermitted, isLocalHost, upgradeStoredServerUrl, storedServerUrlWarning, type ServerAddress } from './server-url';

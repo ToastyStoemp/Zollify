@@ -6,7 +6,7 @@ import { CarbonPayment, ThermalPrinter, hasNativePlugin } from './native/plugins
 import { rasterizeReceipt } from './lib/receipt-raster';
 import { lineLinkQrs, liveSaleLineLinks, receiptQrPng, saleLineLinks } from './lib/after-sale';
 import { accountBranding, accountLogo, receiptSocials } from './lib/branding';
-import { sdk } from './runtime';
+import { localOnly, sdk } from './runtime';
 import { GIVEN_AWAY, GIVEN_AWAY_LABEL } from './lib/given-away';
 
 /**
@@ -208,7 +208,8 @@ export async function loadReceiptConfig(): Promise<{
     logoScreenB64: (await getSetting<string>(RECEIPT_KEYS.logoScreenB64)) ?? '',
     footerText: (await getSetting<string>(RECEIPT_KEYS.footerText)) ?? '',
     autoPrint: (await getSetting<boolean>(RECEIPT_KEYS.autoPrint)) ?? false,
-    printQr: (await getSetting<boolean>(RECEIPT_KEYS.printQr)) ?? true,
+    // Forced off on this phone only: the QR code points at an online receipt, which needs a server.
+    printQr: !localOnly() && ((await getSetting<boolean>(RECEIPT_KEYS.printQr)) ?? true),
     fields: receiptFields(await getSetting(RECEIPT_KEYS.fields)),
   };
 }

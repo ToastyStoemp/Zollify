@@ -23,6 +23,7 @@ import { registerDeviceLinkRoutes } from './device-link';
 import { registerDeviceUserRoutes } from './device-users';
 import { registerStatic } from './static';
 import { appendOps, registerSyncRoutes } from './routes/sync';
+import { registerImportRoutes } from './routes/sync-import';
 import { startAutoEvents } from './auto-events';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerAccountRoutes } from './routes/account';
@@ -360,6 +361,8 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
       if (mod.onOps && isEnabled(db, accountId, mod.id)) mod.onOps(services(mod), accountId, ops);
     }
   }, problems);
+  // A phone-only shop moving in: old sales, so none of the onOps above hears them.
+  registerImportRoutes(app, db, rooms);
   registerDeviceRoutes(app, db, push);
   registerAccountRoutes(app, db, { wipeAccount: eraser.wipeAccount, data: accountData, files: CORE_ACCOUNT_FILES, dataDir: opts.dataDir, appVersion: resolveCommit(opts.dataDir) });
   registerTeamRoutes(app, db, { accountData, rooms });

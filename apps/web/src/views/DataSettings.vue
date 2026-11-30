@@ -16,11 +16,15 @@ import {
   accountRetention,
   retentionRefusal,
   currentAccount,
+  localMode,
   visibleEvents,
+  loadAutoBackup,
   type BackupSummary,
   type LoadedBackup,
+  type ModuleRestoreReport,
 } from '@zollify/platform';
 import RecordsExport from '../components/RecordsExport.vue';
+import AutoBackupPanel from '../components/AutoBackupPanel.vue';
 
 const busy = ref<'export' | 'restore' | 'wipe' | null>(null);
 
@@ -33,6 +37,8 @@ const include = ref({
   transactions: true,
   discounts: true,
   images: true,
+  settings: true,
+  modules: true,
 });
 
 /** "all" is the same export this page always produced; "selected" narrows to a few events. */
@@ -113,9 +119,14 @@ async function exportBackup(): Promise<void> {
 
     status.value =
       `Exported ${backup.products.length} products (${backup.images?.length ?? 0} photos), ${backup.events.length} events, ` +
-      `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts.`;
+      `${backup.transactions.length} sales and ${backup.discounts?.length ?? 0} discounts` +
+      (backup.modules && Object.keys(backup.modules).length ? `, with the data of ${Object.keys(backup.modules).length} ${Object.keys(backup.modules).length === 1 ? 'module' : 'modules'}.` : '.') +
+      (Object.values(backup.modules ?? {}).some((m) => m.failed) ? ` Left out: ${Object.entries(backup.modules ?? {}).filter(([, m]) => m.failed).map(([id]) => id).join(', ')} (see the restore preview).` : '');
     // The file never passes through the server; this only puts "a backup was saved, by whom" on the audit trail.
-    void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
+    if (!localMode.value) void authFetch('/audit/export', { method: 'POST' }).catch(() => undefined);
+    // A whole export counts as a backup for the reminder (Home, and above). One narrowed to some events or categories does not.
+    const whole = eventScope.value === 'all' && Object.values(include.value).every(Boolean);
+    if (whole) void loadAutoBackup().then((m) => m.noteManualBackup()).catch(() => undefined);
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not create a backup.';
   } finally {
@@ -132,7 +143,15 @@ async function choose(event: Event): Promise<void> {
   status.value = null;
   pending.value = null;
 
+  locked.value = null;
   try {
+    // A backup locked with a password (an automatic one, see Automatic backups): its password first.
+    const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    if (new TextDecoder().decode(head) === 'ZFYENC01') {
+      if (file.size > LOCKED_MAX_BYTES) throw new Error('That file is too large to be a backup.');
+      locked.value = file;
+      return;
+    }
     const problem = await checkPickedFile('backupJson', file);
     if (problem) throw new Error(problem);
     const loaded = await readBackupFile(file);
@@ -150,6 +169,52 @@ async function choose(event: Event): Promise<void> {
     // Allow re-picking the same file after a failure.
     input.value = '';
   }
+}
+
+/** A picked backup that is locked with a password, waiting for it. */
+const locked = ref<File | null>(null);
+const lockedPassword = ref('');
+const LOCKED_MAX_BYTES = 256 * 1024 * 1024;
+async function unlockPicked(): Promise<void> {
+  const file = locked.value;
+  if (!file || !lockedPassword.value) return;
+  error.value = null;
+  busy.value = 'restore';
+  try {
+    const runner = await loadAutoBackup();
+    const loaded = await readBackupFile(await runner.unlockBackup(file, lockedPassword.value));
+    pending.value = { summary: inspectBackup(loaded.raw), loaded, name: file.name };
+    locked.value = null;
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'That backup could not be opened.';
+  } finally {
+    lockedPassword.value = '';
+    busy.value = null;
+  }
+}
+
+/** A backup picked from the automatic-backup folder: the same preview and confirmation as a picked file. */
+function fromFolder(payload: { loaded: LoadedBackup; name: string }): void {
+  error.value = null;
+  status.value = null;
+  try {
+    pending.value = { summary: inspectBackup(payload.loaded.raw), loaded: payload.loaded, name: payload.name };
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'That backup could not be read.';
+  }
+}
+
+/** What the modules' parts came to, in a sentence or two; '' when the backup had none. */
+function moduleOutcome(reports: ModuleRestoreReport[]): string {
+  const words: string[] = [];
+  for (const r of reports) {
+    if (r.status === 'restored') words.push(`${r.moduleId}: ${r.restored} restored${r.note ? ` - ${r.note}` : ''}`);
+    else if (r.status === 'not-loaded') words.push(`${r.moduleId}: not on this device - turn the module on and restore again`);
+    else if (r.status === 'newer') words.push(`${r.moduleId}: made by a newer version - update the app and restore again`);
+    else if (r.status === 'missing') words.push(`${r.moduleId}: was not in the backup`);
+    else words.push(`${r.moduleId}: could not be restored (${r.note ?? 'unknown error'})`);
+  }
+  return words.length ? ` Modules - ${words.join('; ')}.` : '';
 }
 
 async function confirmRestore(): Promise<void> {
@@ -171,8 +236,8 @@ async function confirmRestore(): Promise<void> {
     pending.value = null;
     status.value =
       `Restored ${result.products} products (${result.images} photos), ${result.events} events, ` +
-      `${result.transactions} sales and ${result.discounts} discounts. Syncing to your other devices…`;
-    void syncNow();
+      `${result.transactions} sales and ${result.discounts} discounts.${moduleOutcome(result.modules)}${localMode.value ? '' : ' Syncing to your other devices…'}`;
+    if (!localMode.value) void syncNow();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'The restore did not finish.';
   } finally {
@@ -184,7 +249,10 @@ async function confirmRestore(): Promise<void> {
 <template>
   <section class="data">
     <h2>Backup &amp; restore</h2>
-    <p class="hint">
+    <p v-if="localMode" class="hint">
+      This shop is on this phone only: a backup file is the only copy anywhere else. Keep automatic backups on, or export before every event.
+    </p>
+    <p v-else class="hint">
       Your business's data lives on this device. Sync copies it to your other devices, but an exported
       file is the only thing that survives losing them all - export before every convention.
     </p>
@@ -192,7 +260,9 @@ async function confirmRestore(): Promise<void> {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="status" class="ok" role="status">{{ status }}</p>
 
-    <RecordsExport v-if="currentAccount?.role !== 'member'" />
+    <AutoBackupPanel @restore="fromFolder" />
+
+    <RecordsExport v-if="currentAccount?.role !== 'member' && !localMode" />
 
     <fieldset class="scope">
       <legend>Events to export</legend>
@@ -219,7 +289,14 @@ async function confirmRestore(): Promise<void> {
         <label class="inline"><input v-model="include.transactions" type="checkbox" /> <span>Sales</span></label>
         <label class="inline"><input v-model="include.discounts" type="checkbox" /> <span>Discounts</span></label>
         <label class="inline"><input v-model="include.images" type="checkbox" /> <span>Photos</span></label>
+        <label class="inline"><input v-model="include.settings" type="checkbox" :disabled="eventScope === 'selected'" /> <span>Settings</span></label>
+        <label class="inline"><input v-model="include.modules" type="checkbox" :disabled="eventScope === 'selected'" /> <span>Modules' own data</span></label>
       </div>
+      <p class="hint">
+        Modules' own data is what they keep on this phone alone - receipt and terminal settings, quick expenses not yet
+        sent with their receipts, cost batches. Never passwords or keys: those are entered again.
+        <template v-if="eventScope === 'selected'">Settings and modules' data belong to the whole account, so an export of some events leaves them out.</template>
+      </p>
     </fieldset>
 
     <div class="actions">
@@ -229,8 +306,18 @@ async function confirmRestore(): Promise<void> {
 
       <label class="picker">
         <span>Restore from a file</span>
-        <input type="file" accept="application/zip,.zip,application/json,.json" :disabled="busy !== null" @change="choose" />
+        <input type="file" accept="application/zip,.zip,application/json,.json,.enc" :disabled="busy !== null" @change="choose" />
       </label>
+    </div>
+
+    <div v-if="locked" class="preview">
+      <h3>{{ locked.name }}</h3>
+      <p class="meta">This backup is locked with a password.</p>
+      <div class="row">
+        <input v-model="lockedPassword" type="password" autocomplete="off" placeholder="The backup's password" aria-label="The backup's password" @keyup.enter="unlockPicked" />
+        <button type="button" @click="locked = null">Cancel</button>
+        <button type="button" class="primary" :disabled="!lockedPassword || busy !== null" @click="unlockPicked">Open</button>
+      </div>
     </div>
 
     <div v-if="pending" class="preview">
@@ -250,7 +337,18 @@ async function confirmRestore(): Promise<void> {
         <li><strong>{{ pending.summary.transactions }}</strong> sales</li>
         <li><strong>{{ pending.summary.discounts }}</strong> discounts</li>
         <li><strong>{{ pending.summary.images }}</strong> photos</li>
+        <li v-if="pending.summary.settings"><strong>{{ pending.summary.settings }}</strong> settings</li>
       </ul>
+      <ul v-if="pending.summary.modules.length" class="modules">
+        <li v-for="m in pending.summary.modules" :key="m.moduleId">
+          <strong>{{ m.moduleId }}</strong>: {{ m.label }}
+          <template v-if="m.failed"> - not in this backup ({{ m.failed }})</template>
+          <template v-else> - {{ m.rows }} {{ m.rows === 1 ? 'entry' : 'entries' }}<template v-if="m.files">, {{ m.files }} {{ m.files === 1 ? 'file' : 'files' }}</template></template>
+        </li>
+      </ul>
+      <p v-if="!pending.summary.sameAccount && pending.summary.modules.length" class="hint">
+        What waits to be sent to the server (quick expenses, names for workshop places) stays out: it belongs to the other account.
+      </p>
       <div class="row">
         <button type="button" @click="pending = null">Cancel</button>
         <button type="button" class="primary" :disabled="busy !== null" @click="confirmRestore">
@@ -259,7 +357,11 @@ async function confirmRestore(): Promise<void> {
       </div>
     </div>
 
-    <template v-if="mayErase">
+    <p v-if="localMode" class="hint">
+      A customer's sales for an access request, erasing a customer's name, and erasing the whole phone are under
+      <router-link :to="{ name: 'settings', query: { panel: 'core.phone' } }">This phone &amp; app lock</router-link>.
+    </p>
+    <template v-if="mayErase && !localMode">
       <h2 class="danger-h">Start from scratch</h2>
       <p class="hint">
         Erases every product, event, sale and photo in this account - on the server and on this device.
@@ -295,6 +397,7 @@ label.inline { display: inline-flex; flex-direction: row; align-items: center; g
 .preview { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 12px; padding: 1rem; background: var(--zfy-surface, #fff); display: flex; flex-direction: column; gap: .6rem; }
 .counts { list-style: none; margin: 0; padding: 0; display: flex; gap: 1.25rem; flex-wrap: wrap; font-size: .875rem; }
 .counts strong { font-variant-numeric: tabular-nums; }
+.modules { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; }
 .row { display: flex; gap: .5rem; justify-content: flex-end; }
 .danger-h { margin-top: 1rem; color: var(--zfy-danger, #c6512f); }
 button.danger { border-color: var(--zfy-danger, #c6512f); color: var(--zfy-danger, #c6512f); }

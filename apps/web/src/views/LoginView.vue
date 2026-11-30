@@ -14,6 +14,7 @@ import {
   deviceId,
   deviceName,
   getApiBase,
+  localShopOutsideApp,
 } from '@zollify/platform';
 import { QrCode, ZSegmented, errorText, type ChoiceOption } from '@zollify/ui';
 import { openSession } from '../boot';
@@ -39,6 +40,11 @@ function switchMode(next: 'login' | 'register'): void {
 }
 /** Android app only: which Zollify server this device talks to. */
 const native = isNative();
+/**
+ * A phone-only shop stored in this browser (a dev build, say). It runs only
+ * in the Android app, so it is not opened here, and nothing of it is touched.
+ */
+const strandedLocalShop = localShopOutsideApp();
 /** Pre-filled with the hosted server; still editable for anyone self-hosting. */
 const server = ref(getServerUrl() || 'https://zollify.app');
 /** A local http address waiting for the person to accept it unencrypted (see server-url.ts). */
@@ -546,6 +552,10 @@ async function register(): Promise<void> {
     </form>
     <form v-else class="panel" @submit.prevent="mode === 'login' ? login() : register()">
       <h1><img src="/favicon.svg" alt="" class="mark" />Zollify<span>.</span></h1>
+      <p v-if="strandedLocalShop" class="stranded" role="note">
+        This browser holds a shop that was set up with "Use on this phone only". Such a shop runs only in the Zollify Android app, so it is not opened here.
+        Its data stays in this browser, untouched. Sign in to a sync account below, or open the shop in the Android app.
+      </p>
       <p v-if="firstRun" class="hint setup">First run - the account you create now owns this server.</p>
       <!-- One form whose fields are shared; the choice only changes what it does, so it is a choice, not tabs. -->
       <ZSegmented v-if="!firstRun" :model-value="mode" :options="MODES" label="Sign in or create an account" @update:model-value="switchMode" />
@@ -579,6 +589,14 @@ async function register(): Promise<void> {
         <button v-if="providers.google && !firstRun" type="button" class="google" :disabled="busy" @click="startGoogle"><GoogleMark /> Sign up with Google</button>
       </template>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <!-- The third way in, in the Android app only: no account at all (views/LocalSetupView.vue says plainly what that means). -->
+      <template v-if="native">
+        <div class="or" aria-hidden="true"><span>or</span></div>
+        <router-link :to="{ name: 'local-setup' }" class="local-choice">
+          <strong>Use on this phone only</strong>
+          <small>No account and no server - nothing leaves this phone</small>
+        </router-link>
+      </template>
     </form>
   </div>
 </template>
@@ -605,8 +623,14 @@ label.inline { flex-direction: row; align-items: center; gap: .4rem; }
 .hint { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .78rem; }
 .setup { color: var(--zfy-accent-ink, #0a5a4a); font-size: .85rem; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; font-size: .875rem; }
+.stranded { margin: 0; padding: .6rem .7rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 8px; font-size: .85rem; }
 .google { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; border: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); color: inherit; border-radius: 8px; font-weight: 500; }
 .google:hover { background: var(--zfy-surface-2, #e9edf1); }
+.or { display: flex; align-items: center; gap: .6rem; color: var(--zfy-faint, #8a94a2); font-size: .78rem; }
+.or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--zfy-line, #d6dde4); }
+.local-choice { display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: .6rem; border: 1px dashed var(--zfy-line, #d6dde4); border-radius: 8px; color: inherit; text-decoration: none; }
+.local-choice small { color: var(--zfy-muted, #5a6472); font-size: .78rem; text-align: center; }
+.local-choice:hover { background: var(--zfy-surface-2, #e9edf1); }
 .seg { display: flex; }
 .seg :deep(button) { flex: 1; }
 .qr-panel { align-items: stretch; text-align: center; }

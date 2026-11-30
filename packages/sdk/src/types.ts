@@ -33,6 +33,12 @@ export interface AccountSnapshot {
   profile: AccountProfile;
   /** Leads the store (its lead admin, or the server owner in their own account): may wipe or delete it. Absent from older servers. */
   lead?: boolean;
+  /**
+   * The account lives on this device only, with no sync server ("Use on this
+   * phone only"). Anything that needs a server (sdk.http, realtime, online
+   * receipts) fails or is hidden; say "Needs a sync account". Absent otherwise.
+   */
+  localOnly?: boolean;
 }
 
 // ── Shell contributions ─────────────────────────────────────────────────────
@@ -217,6 +223,103 @@ export interface SaleLineDetail {
 
 /** See `Sdk.beforeSignOut`: hands over what it can within `budgetMs`, then says what would be lost, or null. */
 export type SignOutGuard = (budgetMs: number) => Promise<string | null>;
+
+// ── Backups ─────────────────────────────────────────────────────────────────
+
+/**
+ * Where a module writes its part of a backup (see `Sdk.backup`). Rows are
+ * plain JSON - no Blob, Uint8Array, Date or class instance; anything binary
+ * goes through `file()`, which writes it as its own entry in the zip instead
+ * of base64 inside the JSON. Each call is a step the backup may stop at: it
+ * throws an AbortError when the backup was cancelled (a sale started, say) -
+ * let it through, do not catch it.
+ */
+export interface BackupWriter {
+  /** Adds rows to `table` (a name of the module's choosing). Call it again for the next chunk of the same table. */
+  rows(table: string, rows: unknown[]): Promise<void>;
+  /**
+   * Adds one binary file; resolves to the path it was stored under, which is
+   * what a row keeps to find it again (`BackupReader.file(path)`).
+   */
+  file(name: string, data: Blob | Uint8Array): Promise<string>;
+  /** Gives way between two pieces of the module's own work; throws an AbortError when the backup was cancelled. */
+  checkpoint(): Promise<void>;
+}
+
+/** A module's part of a backup, read back for a restore. */
+export interface BackupReader {
+  /** Every row the module wrote to `table`, in the order it wrote them; [] when there are none. */
+  rows<T = unknown>(table: string): T[];
+  /** A file the module wrote, by the path `BackupWriter.file` gave; null when it is not in the zip. */
+  file(path: string): Uint8Array | null;
+}
+
+export interface BackupRestoreContext {
+  /** The `version` of the module's part when the backup was made: never newer than the module's own (the shell skips those). */
+  version: number;
+  /**
+   * The backup was made in this account. False: it is another account's, and
+   * anything it holds that waits to be sent to the server (unsent expenses,
+   * names for bookings) must not be restored - it would land in this
+   * account's books, or nowhere. The shell lets the person restore another
+   * account's backup on purpose, as core does; queues stay behind.
+   */
+  sameAccount: boolean;
+  /** When the backup was made (ISO). */
+  exportedAt: string;
+}
+
+/** What a module's restore did, in numbers and, when something was held back, a sentence for the person. */
+export interface BackupRestoreResult {
+  restored: number;
+  /** Rows deliberately left out (another account's queue, say). */
+  skipped?: number;
+  note?: string;
+}
+
+/**
+ * A module's part of a backup. Only what exists on this device alone, and
+ * only what the person would want back on a new phone:
+ *   - never a secret: a token, a password, an API key (those live in the
+ *     secure store or must be entered again);
+ *   - never a copy of the server's data the module fetches again by itself
+ *     (an offline list of workshops or loyalty cards), unless the device's
+ *     copy is the only one;
+ *   - never device-only state that means nothing elsewhere (a paired
+ *     camera or Bluetooth printer, a folder permission).
+ * The shell includes nothing of a module's database or config on its own.
+ */
+export interface ModuleBackup {
+  /**
+   * The shape of this part. Raise it when `restore` would need to read rows
+   * differently; an older module that meets a newer part is not asked to
+   * restore it (the person is told to update), and a newer one gets the old
+   * version in `BackupRestoreContext.version` to read old rows by.
+   */
+  version: number;
+  export(out: BackupWriter): Promise<void>;
+  /**
+   * Writes a part back. Merge, never wipe: the restore is usually recovering
+   * a device, and what happened here since the backup must survive it.
+   */
+  restore(input: BackupReader, ctx: BackupRestoreContext): Promise<BackupRestoreResult>;
+}
+
+/** See `Sdk.backup`. */
+export interface ModuleBackupHook {
+  /** What the part holds, in a few words, for the restore preview: "quick expenses waiting to be sent". */
+  label: string;
+  /**
+   * Keys of this module's `sdk.config` to carry, by name: the shell copies
+   * them out and, on a restore, sets those of them not set on the device
+   * yet (config rows carry no time, so a value already here counts as the
+   * newer). A key not listed never goes, and a file cannot set one - so
+   * list settings only, never a key, a token or a copy of server data.
+   */
+  config?: readonly string[];
+  /** Loads the rest of the part (rows, files), as a dynamic import, so none of it is in the module's start-up code. */
+  load?(): Promise<ModuleBackup>;
+}
 
 /** A line a module put in the cart, as it stands now. */
 export interface TillLineInfo {
@@ -663,6 +766,14 @@ export interface Sdk {
    * Absent on older shells, so call it guarded.
    */
   beforeSignOut?(guard: SignOutGuard): Unsubscribe;
+
+  /**
+   * Adds this module's own data to every backup ("Export a backup" and the
+   * automatic ones) and restores it from them - see ModuleBackup for what
+   * belongs in one. A module that declares nothing is left out. One per
+   * module. Absent on older shells, so call it guarded.
+   */
+  backup?(hook: ModuleBackupHook): Unsubscribe;
 
   /**
    * A shared till: several people unlock this device with their own PIN.

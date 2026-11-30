@@ -5,7 +5,7 @@ import type { PaymentProviderId } from '../payments/provider';
 import { loadSumupCloudStatus } from '../payments/sumup-cloud';
 import { QrCode } from '@zollify/ui';
 import { isNativePlatform } from '../native/plugins';
-import { sdk } from '../runtime';
+import { localOnly, sdk } from '../runtime';
 import SumupSoloPairing from './SumupSoloPairing.vue';
 import Go2Connection from './Go2Connection.vue';
 import type { Go2Transport } from '../payments/mypos-go2';
@@ -87,7 +87,8 @@ onUnmounted(() => clearInterval(timer));
 /** Where to get the Android app readers need: the server's own download, when it publishes one. */
 const androidApp = ref<string | null>(null);
 onMounted(async () => {
-  if (isNativePlatform()) return;
+  // On this phone only nothing is asked of a server, this page's own included.
+  if (isNativePlatform() || localOnly()) return;
   try {
     if ((await fetch('/api/updates/latest')).ok) androidApp.value = `${location.origin}/api/updates/download/full`;
   } catch {

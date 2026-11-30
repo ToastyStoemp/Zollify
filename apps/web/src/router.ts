@@ -1,6 +1,8 @@
 import { booted, whenBooted } from './boot';
 import { createRouter, createWebHashHistory, type Router } from 'vue-router';
-import { getAccount, isAuthenticated, leaveOnPurpose } from '@zollify/platform';
+import { getAccount, isAuthenticated, isLocalMode, isNative, leaveOnPurpose } from '@zollify/platform';
+import { SERVER_ONLY_ROUTES } from './lib/local-gating';
+import { localSetupPending } from './lib/local-setup-state';
 import { roleAtLeast, type Role } from '@zollify/sdk';
 
 /**
@@ -14,6 +16,8 @@ export const router: Router = createRouter({
     { path: '/', redirect: '/home' },
     { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/reset-password', name: 'reset-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
+    // "Use on this phone only": starts signed out, carries on after the reload into local mode.
+    { path: '/local-setup', name: 'local-setup', component: () => import('./views/LocalSetupView.vue'), meta: { public: true } },
     { path: '/home', name: 'home', component: () => import('./views/HomeView.vue') },
     { path: '/welcome', name: 'welcome', component: () => import('./views/WelcomeView.vue'), meta: { minRole: 'admin' } },
     { path: '/events', name: 'events', component: () => import('./views/EventsView.vue'), props: { mode: 'events' } },
@@ -49,6 +53,13 @@ router.beforeEach(async (to) => {
     // routes existed; now that they do, resolve the same address again.
     if (to.name === 'not-found' && router.resolve(to.fullPath).name !== 'not-found') return to.fullPath;
   }
+  // On this phone only: no sign-in screens, and a screen that needs a server says so instead (lib/local-gating.ts).
+  if (isLocalMode()) {
+    const gated = gateLocal(to.name);
+    if (gated) return gated;
+  }
+  // "Use on this phone only" is the Android app's alone: a browser gets the sign-in.
+  if (to.name === 'local-setup' && !isNative()) return { name: 'login' };
   if (to.meta.public === true) return true;
 
   if (!isAuthenticated.value) {
@@ -74,6 +85,17 @@ router.beforeEach(async (to) => {
 
   return true;
 });
+
+/** Where a phone-only shop goes instead, or null to go on. */
+function gateLocal(name: unknown): { name: string; query?: Record<string, string> } | null {
+  const route = typeof name === 'string' ? name : '';
+  // Setup was started and not finished: the app lock and the backup folder come first.
+  if (localSetupPending() && route !== 'local-setup') return { name: 'local-setup' };
+  if (route === 'local-setup' && !localSetupPending()) return { name: 'home' };
+  if (route === 'login' || route === 'reset-password') return isAuthenticated.value ? { name: 'home' } : null;
+  if (route in SERVER_ONLY_ROUTES) return { name: 'settings', query: { panel: 'core.sync-account', for: route } };
+  return null;
+}
 
 // Dev only: how long each page switch takes, from the click to the first
 // painted frame of the new route - the number a "this feels slow" report is about.

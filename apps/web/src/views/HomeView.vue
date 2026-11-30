@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router';
 import {
   activeEvent,
   availabilityFor,
+  backupNotice,
   allProducts,
   countedAt,
   currentAccount,
@@ -17,6 +18,7 @@ import {
   transactionsOfEvent,
   setActiveEvent,
   syncState,
+  localMode,
   visibleEvents,
 } from '@zollify/platform';
 import { fmtDayRange, fmtPrice, isStore, localIsoDay, seesSalesTotals, sellsAt, thresholdDismissKey, tillEventCheck, type ThresholdWarning } from '@zollify/shared';
@@ -289,6 +291,7 @@ const refusedLine = computed(() => {
 });
 
 const syncLine = computed(() => {
+  if (localMode.value) return 'On this phone only - nothing is sent anywhere. Keep your backups on.';
   if (syncState.value === 'offline') return 'Offline - sales are kept on this device and sent when the connection returns.';
   if (syncState.value === 'error') return 'Last sync failed - tap Sync in the sidebar to retry.';
   return lastSyncAt.value ? `Synced ${new Date(lastSyncAt.value).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}.` : '';
@@ -315,6 +318,13 @@ const syncLine = computed(() => {
       <span>{{ refusedLine }}</span>
       <router-link :to="{ name: 'history' }" class="link">History</router-link>
       <button type="button" class="link" @click="dismissRefusedSales">Dealt with</button>
+    </p>
+
+    <!-- No backup for days with changes since, or the backup folder gone: said where the owner looks every morning. -->
+    <p v-if="isAdmin && backupNotice" class="stale" role="status">
+      <Icon name="alert-triangle" :size="14" />
+      <span>{{ backupNotice.message }}</span>
+      <router-link :to="{ name: 'settings', query: { panel: 'core.data' } }" class="link">Backup &amp; restore</router-link>
     </p>
 
     <div class="grid">

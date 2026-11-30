@@ -49,6 +49,12 @@ export interface QueuedExpense {
   nextAt: number;
   /** Why the last send did not go through, in plain words; null before the first try. */
   problem: string | null;
+  /**
+   * Came back from a backup (backup.ts): not sent until someone says so
+   * (`release`). The server records an id once, but an expense sent after
+   * the backup and deleted from the ledger since would come back unasked.
+   */
+  held?: boolean;
 }
 
 /** What the queue needs of a table; a Dexie table is one. */
@@ -174,9 +180,18 @@ export class ExpenseQueue {
     return 'removed';
   }
 
-  /** Back online (or the app came back to the front): everything waiting is tried now. */
+  /** Back online (or the app came back to the front): everything waiting is tried now - except what is held. */
   async retryNow(): Promise<void> {
-    for (const r of await this.list()) if (r.nextAt > 0) await this.deps.store.put({ ...r, nextAt: 0 });
+    for (const r of await this.list()) if (r.nextAt > 0 && !r.held) await this.deps.store.put({ ...r, nextAt: 0 });
+    await this.drain();
+  }
+
+  /** A held expense (from a backup) checked by a person: it goes now. */
+  async release(id: string): Promise<void> {
+    const row = await this.deps.store.get(id);
+    if (!row?.held) return;
+    await this.deps.store.put({ ...row, held: false, nextAt: 0, problem: null });
+    await this.changed();
     await this.drain();
   }
 
@@ -210,7 +225,7 @@ export class ExpenseQueue {
   private async sendDue(): Promise<void> {
     const me = this.deps.userId();
     if (!me) return;
-    const due = (await this.list()).filter((r) => r.createdBy === me && r.nextAt <= this.now());
+    const due = (await this.list()).filter((r) => r.createdBy === me && !r.held && r.nextAt <= this.now());
     for (const candidate of due) {
       if (this.stopped) return;
       let finish!: () => void;
@@ -246,7 +261,7 @@ export class ExpenseQueue {
     this.cancelTimer = null;
     if (this.stopped) return;
     const me = this.deps.userId();
-    const next = (await this.list()).filter((r) => r.createdBy === me).reduce((min, r) => Math.min(min, r.nextAt), Infinity);
+    const next = (await this.list()).filter((r) => r.createdBy === me && !r.held).reduce((min, r) => Math.min(min, r.nextAt), Infinity);
     if (!Number.isFinite(next)) return;
     const schedule = this.deps.schedule ?? ((ms: number, run: () => void) => {
       const t = setTimeout(run, ms);

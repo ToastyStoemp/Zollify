@@ -3,6 +3,19 @@ import { getStoredRefreshToken, isNative, storeRefreshToken } from './native';
 import { flushSecrets, secretsReady, secureStoreDegraded } from './secure-store';
 import type { AccountSnapshot, HttpError, Role } from '@zollify/sdk';
 import { emptyProfile, type ProfileUpdate, type TokenResponse } from '@zollify/shared';
+import {
+  LOCAL_ID_PREFIX,
+  LOCAL_OWNER_ID,
+  LocalModeError,
+  enterLocalModeForReload,
+  isLocalId,
+  leaveLocalModeForReload,
+  inAndroidApp,
+  isLocalMode,
+  readLocalRecord,
+  writeLocalRecord,
+  type LocalAccountRecord,
+} from './local-mode';
 
 /**
  * Session and token handling.
@@ -22,8 +35,13 @@ import { emptyProfile, type ProfileUpdate, type TokenResponse } from '@zollify/s
  */
 export type LoginResult = Omit<TokenResponse, 'refreshToken'> & { refreshToken?: string };
 
-/** Maps the server's AuthUser onto the snapshot modules see through the SDK. */
+/**
+ * Maps the server's AuthUser onto the snapshot modules see through the SDK.
+ * An id that starts like a local account's is refused: it would be taken for
+ * a phone-only shop (local-mode.ts), and phone-only data for the server's.
+ */
 function toSnapshot(user: TokenResponse['user']): AccountSnapshot {
+  if (isLocalId(user.accountId) || isLocalId(user.id)) throw new Error(`The server answered with an id starting with "${LOCAL_ID_PREFIX}", which this app keeps for accounts on this phone only. Refused.`);
   return {
     accountId: user.accountId,
     accountName: user.accountName,
@@ -138,7 +156,8 @@ function remember(snapshot: AccountSnapshot | null): void {
  * not be reached. False when nobody is remembered, or it was too long ago.
  */
 export function resumeOffline(now = Date.now()): boolean {
-  if (account.value) return false;
+  // A phone-only shop resumes as itself (resumeLocalAccount), never as a server account remembered from before.
+  if (account.value || isLocalMode()) return false;
   try {
     const raw = localStorage.getItem(REMEMBER_KEY);
     if (!raw) return false;
@@ -225,13 +244,91 @@ function notifyAccount(): void {
 }
 
 export function applyLogin(result: LoginResult): void {
+  // A phone-only shop becomes a server account only through the confirmed move, never a stray sign-in.
+  if (isLocalMode()) throw new LocalModeError('Signing in');
+  // Checked before anything is kept: a refused answer leaves no token behind.
+  const snapshot = toSnapshot(result.user);
   accessToken.value = result.accessToken;
   if (result.refreshToken) storeRefreshToken(result.refreshToken);
   // Fall back to a conservative minute if the token carries no usable exp, so a
   // malformed claim means "refresh soon" rather than "never refresh".
   expiresAt.value = expiryFromJwt(result.accessToken) || Date.now() + 60_000;
-  setAccount(toSnapshot(result.user));
+  setAccount(snapshot);
   remember(account.value);
+}
+
+// ── On this phone only ──────────────────────────────────────────────────────
+//
+// See local-mode.ts. The local account is the snapshot alone: no token, no
+// expiry, nothing to refresh. One person, the owner.
+
+/**
+ * Creates the phone-only account and puts the app in local mode. The caller
+ * reloads the app straight after (`leaveOnPurpose(); location.reload()`), so
+ * it starts cleanly in its new mode - nothing of a server session carries over.
+ */
+export function startLocalAccount(name: string, profile: Partial<AccountSnapshot['profile']> = {}): LocalAccountRecord {
+  if (!inAndroidApp()) throw new Error('A shop on this phone only runs in the Zollify Android app.');
+  if (account.value) throw new Error('Sign out first: a phone-only shop starts on a device nobody is signed in on.');
+  const accountName = name.trim().slice(0, 80) || 'My shop';
+  const record: LocalAccountRecord = {
+    mode: 'local',
+    createdAt: Date.now(),
+    snapshot: {
+      accountId: `${LOCAL_ID_PREFIX}${crypto.randomUUID()}`,
+      accountName,
+      userId: LOCAL_OWNER_ID,
+      email: '',
+      role: 'owner',
+      allowedEventIds: null,
+      profile: { ...emptyProfile(), ...profile },
+      lead: true,
+      localOnly: true,
+    },
+  };
+  writeLocalRecord(record);
+  if (!readLocalRecord()) throw new Error('This device could not keep the shop (its storage is blocked or full), so it cannot run on this phone only.');
+  enterLocalModeForReload();
+  return record;
+}
+
+/** Starts as the phone-only account this device holds. False when it is not in local mode. */
+export function resumeLocalAccount(): boolean {
+  if (account.value || !isLocalMode()) return false;
+  const record = readLocalRecord();
+  if (!record) return false;
+  setAccount(record.snapshot);
+  return true;
+}
+
+/**
+ * The last step of moving a phone-only shop to a sync account (move/index.ts):
+ * the phone-only record goes and the move's server session becomes this
+ * device's - its refresh token stored as any sign-in's, the account
+ * remembered so the app starts as it even before the server answers. The
+ * caller has already pointed the shop's databases at the server account
+ * (core/db.ts dbAccountId) and reloads straight after, so the app starts
+ * cleanly as the server account: nothing here tells the running screens.
+ */
+export function finishMoveToServer(result: LoginResult): void {
+  if (!isLocalMode()) throw new Error('Only a phone-only shop moves to a sync account.');
+  // Checked before anything changes: a refused answer leaves the shop as it was.
+  const snapshot = toSnapshot(result.user);
+  writeLocalRecord(null);
+  leaveLocalModeForReload();
+  accessToken.value = result.accessToken;
+  expiresAt.value = expiryFromJwt(result.accessToken) || Date.now() + 60_000;
+  // In the app the token came in the body; on the web the server's cookie holds it.
+  if (result.refreshToken) storeRefreshToken(result.refreshToken);
+  remember(snapshot);
+}
+
+/** Local mode: the account's name or profile changed on this phone. */
+function applyLocalSnapshot(next: AccountSnapshot): void {
+  const record = readLocalRecord();
+  if (!record || record.snapshot.accountId !== next.accountId) throw new Error('The phone-only account is not on this device any more.');
+  writeLocalRecord({ ...record, snapshot: { ...next, localOnly: true } });
+  setAccount({ ...next, localOnly: true });
 }
 
 export function clearSession(): void {
@@ -270,6 +367,11 @@ export async function changePassword(currentPassword: string, newPassword: strin
  */
 export async function signOut(): Promise<void> {
   await secretsReady();
+  if (isLocalMode()) {
+    // Nothing to tell a server; "Erase this phone" is what ends a phone-only shop.
+    clearSession();
+    return;
+  }
   try {
     await fetch(`${apiBase}/auth/logout`, { method: 'POST', credentials: 'same-origin', ...nativeAuthInit() });
   } catch {
@@ -344,8 +446,9 @@ export function configureApiBase(base: string): void {
   apiBase = base.replace(/\/+$/, '');
 }
 
+/** The server's API address; '' on this phone only, where there is none. */
 export function getApiBase(): string {
-  return apiBase;
+  return isLocalMode() ? '' : apiBase;
 }
 
 // ── Refresh ─────────────────────────────────────────────────────────────────
@@ -358,6 +461,8 @@ let refreshInFlight: Promise<boolean> | null = null;
  * would rotate the refresh token six times and invalidate its own session.
  */
 export async function refreshAccessToken(): Promise<boolean> {
+  // On this phone only there is no session to renew, and nobody to ask.
+  if (isLocalMode()) return false;
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {
@@ -488,6 +593,11 @@ async function parseBody(res: Response): Promise<unknown> {
   return res.text();
 }
 
+/** Every way to the server starts here: on this phone only it fails at once, before any network call. */
+function failIfLocal(): void {
+  if (isLocalMode() || isLocalId(account.value?.accountId)) throw new LocalModeError();
+}
+
 /**
  * Same-origin authenticated request. `credentials: 'same-origin'` keeps the
  * refresh cookie from ever being attached to a cross-origin request, and the
@@ -536,6 +646,8 @@ async function renewPerson(userId: string): Promise<boolean> {
 
 /** A request as one person on the device - null for the device session's user. */
 export async function authFetchAs(userId: string | null, path: string, options: ServerRequest = {}): Promise<unknown> {
+  // Before anything else: on this phone only, nothing may leave the device.
+  failIfLocal();
   const { timeoutMs = REQUEST_TIMEOUT_MS, ...init } = options;
   const person = (): PersonSession | null => (userId ? (people.get(userId) ?? null) : null);
   if (userId && !person()) throw httpError(401, null, 'Locked - enter the PIN again.');
@@ -597,6 +709,7 @@ export async function authFetchAs(userId: string | null, path: string, options: 
  * words and its body.
  */
 export async function authDownload(path: string): Promise<Response> {
+  failIfLocal();
   const userId = activeUserId.value;
   const personToken = (): string | null | undefined => (userId ? people.get(userId)?.token : null);
   if (userId && personToken()) {
@@ -628,6 +741,14 @@ export async function setSandbox(on: boolean): Promise<void> {
 
 /** Saves account-wide profile changes and adopts the server's view of the account. */
 export async function updateProfile(update: ProfileUpdate): Promise<void> {
+  if (isLocalMode()) {
+    const current = account.value;
+    if (!current) throw new Error('Not signed in.');
+    // The same rules the server applies (server-core routes/account.ts), here on the phone.
+    const { localProfileUpdate } = await import('./local-account');
+    applyLocalSnapshot(await localProfileUpdate(current, update));
+    return;
+  }
   const res = (await authFetch('/account/profile', {
     method: 'PUT',
     body: JSON.stringify(update),

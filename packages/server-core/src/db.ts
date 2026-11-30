@@ -424,6 +424,24 @@ const MIGRATIONS: string[] = [
     revokedAt INTEGER NOT NULL
   );
   `,
+  // v30 - a phone-only shop moving into an empty account (routes/sync-import.ts):
+  // one move at a time per account, which locks it against other devices'
+  // pushes until it is committed. Progress only - the data itself goes into ops.
+  `
+  CREATE TABLE sync_imports (
+    id          TEXT PRIMARY KEY,
+    accountId   TEXT NOT NULL REFERENCES accounts(id),
+    userId      TEXT,
+    deviceId    TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('committed','importing')), -- a finished move first: what a made-up row (account-audit.ts) takes, never a lock
+    opsReceived INTEGER NOT NULL DEFAULT 0,
+    chunks      INTEGER NOT NULL DEFAULT 0,
+    startedAt   INTEGER NOT NULL,
+    updatedAt   INTEGER NOT NULL,
+    committedAt INTEGER
+  );
+  CREATE UNIQUE INDEX idx_sync_imports_one ON sync_imports(accountId) WHERE status = 'importing';
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {

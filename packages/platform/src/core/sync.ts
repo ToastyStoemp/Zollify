@@ -14,6 +14,7 @@ import type {
 import { openCoreDb, type OutboxOp } from './db';
 import { isStaffOp } from '@zollify/shared';
 import { authFetchAs, deviceFetch, getAccount, getDeviceAccount, personSession } from '../session';
+import { isLocalMode } from '../local-mode';
 import { deviceFlavor, deviceId, deviceName } from './device';
 import { markSynced, pendingCount, pruneOutboxInBackground, refreshPendingCount, unsyncedOps } from './outbox';
 import { loadCatalog } from './catalog';
@@ -381,7 +382,7 @@ async function applyOne(db: ReturnType<typeof openCoreDb>, op: ServerOp): Promis
 }
 
 /** Well under the gateway's body limit, so a batch of image thumbnails still fits. */
-const PUSH_MAX_BYTES = 4 * 1024 * 1024;
+export const PUSH_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * Time limits on mobile data. A page of pulled changes can carry hundreds of
@@ -391,7 +392,7 @@ const PUSH_MAX_BYTES = 4 * 1024 * 1024;
  */
 const PULL_TIMEOUT_MS = 90_000;
 const SLOW_UPLOAD_BYTES_PER_S = 32 * 1024;
-const pushTimeoutMs = (bytes: number): number => 30_000 + Math.ceil(bytes / SLOW_UPLOAD_BYTES_PER_S) * 1000;
+export const pushTimeoutMs = (bytes: number): number => 30_000 + Math.ceil(bytes / SLOW_UPLOAD_BYTES_PER_S) * 1000;
 
 /**
  * Drains the outbox in batches bounded by op count and by bytes. Counting ops
@@ -564,6 +565,8 @@ function networkKind(): string {
  * over the same outbox rows.
  */
 export async function syncNow(): Promise<SyncResult> {
+  // On this phone only there is nowhere to sync to; nothing is attempted.
+  if (isLocalMode()) return { pushed: 0, pulled: 0, ok: false, error: 'On this phone only - there is no sync account.' };
   if (inFlight) return inFlight;
   if (!getAccount()) return { pushed: 0, pulled: 0, ok: false, error: 'Not signed in.' };
 
@@ -649,6 +652,7 @@ export function setLiveChannelProbe(probe: () => boolean): void {
  */
 export function startAutoSync(): void {
   stopAutoSync();
+  if (isLocalMode()) return console.warn('[zollify] sync is not started on this phone only');
   lastPollAt = Date.now();
   timer = setInterval(() => {
     const due = liveChannel() ? POLL_LIVE_MS : POLL_FALLBACK_MS;

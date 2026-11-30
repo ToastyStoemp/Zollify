@@ -1,4 +1,5 @@
 import { reactive, ref } from 'vue';
+import { isLocalMode } from '../local-mode';
 import type {
   DisplayCart,
   DisplayCartMessage,
@@ -153,6 +154,7 @@ function scheduleReconnect(): void {
 }
 
 export function startRealtime(): void {
+  if (isLocalMode()) return console.warn('[zollify] the live channel is not opened on this phone only');
   wanted = true;
   // Signed in: notes also come as pushes on Android, which reach the app while it is frozen.
   void startPush();

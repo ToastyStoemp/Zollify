@@ -9,6 +9,7 @@ import {
   notifyShellUpdateReady,
   reconcileAfterAppUpdate,
   runUpdateCheck,
+  finishAppUpdate,
   watchUpdateNotice,
   getServerUrl,
   isNative,
@@ -96,10 +97,13 @@ async function boot(): Promise<void> {
  * half applies.
  */
 async function startUpdates(): Promise<void> {
+  const startedAt = Date.now();
   // First: after an APK update, content queued under the old one must not come back on top of it.
-  await reconcileAfterAppUpdate().catch(() => false);
+  const appUpdated = await reconcileAfterAppUpdate().catch(() => false);
   watchUpdateNotice();
   await runUpdateCheck({ force: true });
+  // Just installed an APK whose content is already behind the server's: finish the update without a second ask.
+  if (appUpdated) await finishAppUpdate(startedAt).catch(() => false);
 }
 
 void start();

@@ -223,7 +223,7 @@ async function setPaid(s: Signup, paid: boolean): Promise<void> {
   if (await guard(() => updateSignup(s.id, { paid }), 'Could not update.')) await reloadSignups();
 }
 async function cancelSignup(s: Signup): Promise<void> {
-  if (!(await sdk().ui.confirm(`${s.name}'s ${s.seats === 1 ? 'place is' : `${s.seats} places are`} cancelled. Whoever is next on the waitlist moves up and is emailed.`, 'Cancel sign-up?'))) return;
+  if (!(await sdk().ui.confirm(`${s.name || 'This booking'}'s ${s.seats === 1 ? 'place is' : `${s.seats} places are`} cancelled. Whoever is next on the waitlist moves up and is emailed.`, 'Cancel sign-up?'))) return;
   let promoted = 0;
   if (await guard(async () => (promoted = (await updateSignup(s.id, { status: 'cancelled' })).promoted), 'Could not cancel.')) {
     await reloadSignups();
@@ -422,8 +422,9 @@ async function exportSignups(): Promise<void> {
         <ul class="people">
           <li v-for="s in signups" :key="s.id" :class="s.status">
             <div class="who">
-              <strong>{{ s.name }}</strong><span v-if="s.seats > 1"> × {{ s.seats }}</span>
+              <strong>{{ s.name || 'Sold at the till - name not in yet' }}</strong><span v-if="s.seats > 1"> × {{ s.seats }}</span>
               <span :class="['pill', s.status]">{{ statusLabel[s.status] }}</span>
+              <span v-if="s.overbooked" class="pill over" title="Sold at the till when the workshop had no room left - the customer has paid">overbooked</span>
               <small v-if="s.email">{{ s.email }}</small>
               <small v-if="s.note" class="note">“{{ s.note }}”</small>
             </div>
@@ -483,6 +484,7 @@ h2 { margin: 0; font-size: 1rem; }
 .past button { min-height: 1.8rem; padding: .1rem .5rem; font-size: .76rem; }
 .pill { font-size: .64rem; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; border-radius: 999px; padding: .12rem .45rem; background: var(--zfy-bg, #f1f4f6); color: var(--zfy-muted, #5a6472); }
 .pill.running, .pill.booked { background: var(--zfy-accent-soft, #deeee9); color: var(--zfy-accent-ink, #0a5a4a); }
+.pill.over { background: var(--zfy-danger-soft, #f8e1d9); color: var(--zfy-danger, #c6512f); }
 .pill.waitlist { background: var(--zfy-signal-soft, #e4ecf6); color: var(--zfy-ink, #1a2230); }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: .6rem; }
 .card { display: flex; flex-direction: column; gap: .35rem; padding: .8rem .9rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; }
@@ -494,12 +496,15 @@ summary { cursor: pointer; font-size: .82rem; font-weight: 600; }
 .form { display: flex; flex-direction: column; gap: .7rem; }
 .form label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
 .form label.check, label.check { flex-direction: row; align-items: center; gap: .4rem; font-size: .84rem; }
-fieldset { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .45rem; }
+/* A fieldset is as wide as its content by default (min-width: min-content): at phone width that pushed the form past the screen. */
+fieldset { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
 legend { font-size: .8rem; font-weight: 600; padding: 0 .3rem; }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .6rem; }
+.two > *, .inline input { min-width: 0; }
 .three { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .6rem; }
 .inline { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-.inline .seats { width: 4.5rem; }
+.inline .seats { width: 4.5rem; flex: 0 0 4.5rem; }
+.inline .grow { flex: 1 1 8rem; }
 .inline button { min-height: 2.2rem; }
 .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .people li { display: flex; align-items: center; gap: .6rem; padding: .45rem 0; border-bottom: 1px solid var(--zfy-line, #d6dde4); flex-wrap: wrap; }

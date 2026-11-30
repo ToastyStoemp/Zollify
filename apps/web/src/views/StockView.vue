@@ -18,7 +18,7 @@ import {
   visibleEvents,
   eventIsOver,
 } from '@zollify/platform';
-import { typeColor } from '@zollify/ui';
+import { ZTabList, ZTabPanel, ZTabs, typeColor, type ChoiceOption } from '@zollify/ui';
 import ProductThumb from '../components/ProductThumb.vue';
 
 /**
@@ -32,6 +32,10 @@ import ProductThumb from '../components/ProductThumb.vue';
 
 const account = currentAccount;
 const mode = ref<'inventory' | 'claims'>('inventory');
+const MODES: ChoiceOption<'inventory' | 'claims'>[] = [
+  { value: 'inventory', label: 'What we own' },
+  { value: 'claims', label: 'Claimed for an event' },
+];
 const eventId = ref<string>('');
 const error = ref<string | null>(null);
 
@@ -236,22 +240,20 @@ async function carryOver(): Promise<void> {
 </script>
 
 <template>
+  <ZTabs v-model="mode">
   <section class="page stock">
     <header>
       <h1>Inventory</h1>
       <div class="tools">
         <input v-model="search" type="search" placeholder="Search items…" aria-label="Search items" />
-        <div class="seg" role="tablist">
-          <button type="button" role="tab" :aria-selected="mode === 'inventory'" :class="{ active: mode === 'inventory' }" @click="mode = 'inventory'">What we own</button>
-          <button type="button" role="tab" :aria-selected="mode === 'claims'" :class="{ active: mode === 'claims' }" @click="mode = 'claims'">Claimed for an event</button>
-        </div>
+        <ZTabList :tabs="MODES" label="Stock view" />
       </div>
     </header>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
     <!-- ── The one inventory ────────────────────────────────────────────── -->
-    <template v-if="mode === 'inventory'">
+    <ZTabPanel value="inventory" class="tabpanel">
       <ul class="totals">
         <li><span class="label">On hand</span><strong>{{ totals.onHand }}</strong></li>
         <li><span class="label">Claimed</span><strong>{{ totals.claimed }}</strong></li>
@@ -311,10 +313,10 @@ async function carryOver(): Promise<void> {
           </template>
         </tbody>
       </table></div>
-    </template>
+    </ZTabPanel>
 
     <!-- ── Claims for one event ─────────────────────────────────────────── -->
-    <template v-else>
+    <ZTabPanel value="claims" class="tabpanel">
       <label class="scope">
         <span>Event</span>
         <select v-model="eventId">
@@ -422,11 +424,14 @@ async function carryOver(): Promise<void> {
           </template>
         </tbody>
       </table></div>
-    </template>
+    </ZTabPanel>
   </section>
+  </ZTabs>
 </template>
 
 <style scoped>
+/* A panel stands where its contents stood: the page's own column and gap carry on inside it. */
+.tabpanel { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .scope { display: flex; align-items: center; gap: .5rem; font-size: .875rem; }
 .warn { color: var(--zfy-danger, #c6512f); margin: 0; font-size: .9rem; }
 .totals { list-style: none; margin: 0; padding: 0; display: flex; gap: .75rem; flex-wrap: wrap; }

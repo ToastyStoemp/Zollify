@@ -114,6 +114,72 @@ export const CONFIG_KEYS = new Set(CONFIG_GROUPS.flatMap((g) => g.fields.map((f)
 export const SECRET_KEYS = new Set(CONFIG_GROUPS.flatMap((g) => g.fields.filter((f) => f.secret).map((f) => f.key)));
 const GROUP_KEYS = Object.fromEntries(CONFIG_GROUPS.map((g) => [g.id, g.fields.map((f) => f.key)])) as Record<string, string[]>;
 
+/**
+ * The settings that go into the account export (data/tax_settings.json): an
+ * allow-list. A field that is not named here does not leave the server -
+ * so a field added to a group later is withheld until someone decides, and
+ * config-export.test.ts fails until they have: every field must be here, be
+ * `secret`, or be in WITHHELD_FROM_EXPORT.
+ */
+export const EXPORTED_SETTINGS: ReadonlySet<string> = new Set([
+  // Lexware: how vouchers are booked.
+  'LEXWARE_API_URL',
+  'LEXWARE_FEE_CATEGORY',
+  'LEXWARE_DOMESTIC_VAT',
+  'LEXWARE_EVENT_TITLE_TEMPLATE',
+  'LEXWARE_EVENT_DESC_TEMPLATE',
+  'LEXWARE_ONLINE_TITLE_TEMPLATE',
+  'LEXWARE_ONLINE_DESC_TEMPLATE',
+  'LEXWARE_FEE_DESC_TEMPLATE',
+  // Which myPOS environment and account the statements come from.
+  'MYPOS_GATEWAY_URL',
+  'MYPOS_MODE',
+  'MYPOS_ACCOUNT',
+  // Which shop, read how.
+  'SHOPIFY_SHOP',
+  'SHOPIFY_API_VERSION',
+  'SHOPIFY_MODE',
+  // Which SumUp merchant.
+  'SUMUP_MERCHANT_CODE',
+  'SUMUP_API_URL',
+  'SUMUP_MODE',
+  // Invoice scanning: the model and its daily caps.
+  'ZOLLIFY_AI_MODEL',
+  'ZOLLIFY_AI_DAILY_CALLS',
+  'ZOLLIFY_AI_DAILY_TOKENS',
+]);
+
+/**
+ * Not marked secret (the settings page shows them), yet not exported: the
+ * identifying half of a credential pair. With its secret it signs in; in an
+ * archive kept for ten years it helps nobody but someone who found the file.
+ */
+export const WITHHELD_FROM_EXPORT: ReadonlySet<string> = new Set(['MYPOS_CLIENT_ID', 'MYPOS_MERCHANT_CLIENT_ID', 'MYPOS_PARTNER_ID', 'MYPOS_APPLICATION_ID', 'SHOPIFY_CLIENT_ID']);
+
+/** One connected service in the export: its settings, and of its credentials only whether any is saved. */
+export interface ExportedService {
+  label: string;
+  enabled: boolean;
+  credentialsSaved: boolean;
+  settings: Record<string, string>;
+}
+
+/** The export's view of a config: what is on the allow-list, per service - and nothing else, whatever the config holds. */
+export function exportedSettings(cfg: TaxConfig): { services: Record<string, ExportedService>; notExported: string } {
+  const services: Record<string, ExportedService> = {};
+  for (const group of CONFIG_GROUPS) {
+    const settings: Record<string, string> = {};
+    for (const { key } of group.fields) if (EXPORTED_SETTINGS.has(key) && cfg.values[key]) settings[key] = cfg.values[key]!;
+    services[group.id] = {
+      label: group.label,
+      enabled: groupEnabled(cfg, group.id),
+      credentialsSaved: group.fields.some((f) => f.secret && !!cfg.values[f.key]),
+      settings,
+    };
+  }
+  return { services, notExported: 'API keys, client ids and secrets, and access tokens of these services are not part of an export.' };
+}
+
 /** Values keyed by field, plus which groups are switched on. */
 export interface TaxConfig {
   values: Record<string, string>;

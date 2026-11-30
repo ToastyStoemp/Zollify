@@ -1,12 +1,12 @@
 import { computed, reactive, ref } from 'vue';
 import type { SaleEvent, SaleLine, SaleLineRef, TillLine, TillLineInfo } from '@zollify/sdk';
-import type { CardSettlement, SalesEvent } from '@zollify/shared';
+import type { CardRateSource, CardSettlement, SalesEvent } from '@zollify/shared';
 import { round2, toLocalPrice } from '@zollify/shared';
 
 import { getProvider } from './payments/registry';
 import { testTerminalProvider } from './payments/test-terminal';
-import type { PaymentProvider, PaymentResult } from './payments/provider';
-import { logDiagnostic } from './lib/diagnostics';
+import type { PaymentProvider, PaymentRequest, PaymentResult } from './payments/provider';
+import { reportLateApproval } from './lib/late-approvals';
 import { sdk } from './runtime';
 import { mintReceiptToken, saleTaxFor } from './lib/after-sale';
 import {
@@ -18,6 +18,7 @@ import {
 } from './discounts';
 
 import { GIVEN_AWAY } from './lib/given-away';
+import { keptRate, onDayRate, refreshRate, type DayRate } from './lib/day-rate';
 
 export { GIVEN_AWAY };
 
@@ -32,6 +33,13 @@ export interface CartLine extends SaleLine {
   fixed?: boolean;
   /** That module's key for the line, so the same thing is never added twice. */
   key?: string;
+  /**
+   * A price the seller typed in the charge currency (a misc item). Charged as
+   * typed: converting it to base and back loses cents (25 at 11.3 -> 24.97).
+   */
+  typed?: { unitPrice: number; currency: string };
+  /** Who the line is for, for the seller only (TillLine.person): shown in the cart, never part of the sale. */
+  person?: string;
 }
 
 interface CartState {
@@ -126,32 +134,92 @@ export async function setTestMode(on: boolean): Promise<{ restored: number }> {
   }
   return { restored };
 }
+/**
+ * The market rate cards are charged at (1 base = rate local), and when it was
+ * fetched. Only ever what this device already has: a sale never waits for a
+ * rate (see lib/day-rate.ts), it is refreshed in the background.
+ */
 export const cardFx = reactive({ enabled: false, rate: null as number | null, at: 0 });
 /**
  * The day's market rate for a converted sale (base -> charged), recorded with
- * each sale so its base value is what the money was worth that day. Fetched
- * with the card rate; a rate older than MARKET_RATE_MAX_AGE is not recorded -
+ * each sale so its base value is what the money was worth that day. The same
+ * rate as the card's; one older than MARKET_RATE_MAX_AGE is not recorded -
  * the sale is then valued at its date's rate later.
  */
 export const marketFx = reactive({ rate: null as number | null, at: 0, pair: '' });
 const MARKET_RATE_MAX_AGE = 3 * 86400000;
-export async function loadMarketFx(): Promise<void> {
-  const pair = `${cart.baseCurrency}:${cart.currency}`;
-  // A rate for another currency pair must never be recorded with this one's sales.
-  if (marketFx.pair !== pair) Object.assign(marketFx, { rate: null, at: 0, pair });
-  if (!isConverting.value) return;
-  try {
-    const latest = await sdk().fx?.latest(cart.baseCurrency, cart.currency);
-    if (latest && marketFx.pair === pair) Object.assign(marketFx, latest);
-  } catch {
-    /* none - the sale is valued at its date's rate later */
-  }
+const cartPair = (): string => `${cart.baseCurrency}:${cart.currency}`;
+
+/** Takes a rate for the cart's pair into the till. One for another pair (the till moved on meanwhile) is dropped. */
+function adoptRate(from: string, to: string, rate: DayRate | null): void {
+  if (!rate || `${from}:${to}` !== cartPair() || !isConverting.value) return;
+  Object.assign(cardFx, rate);
+  if (marketFx.pair === cartPair()) Object.assign(marketFx, rate);
 }
+// A background refresh may answer long after anyone waited for it; its rate still counts.
+onDayRate(adoptRate);
+
+/** A rate for another currency pair must never be recorded with this one's sales. */
+function keepMarketFxOnPair(): void {
+  if (marketFx.pair !== cartPair()) Object.assign(marketFx, { rate: null, at: 0, pair: cartPair() });
+}
+
+/**
+ * Asks the network for today's rate, for the card and for the books alike.
+ * Background work: nothing on the way to a sale may wait for this. It gives
+ * up after a few seconds, and a request still out is never joined by another.
+ */
+export async function refreshFx(opts: { force?: boolean } = {}): Promise<void> {
+  keepMarketFxOnPair();
+  if (!isConverting.value) return;
+  const [from, to] = [cart.baseCurrency, cart.currency];
+  adoptRate(from, to, await refreshRate(from, to, opts).catch(() => null));
+}
+/** The day's rate for the books, refreshed. Waits for the (limited) refresh - never call it on the way to a sale. */
+export const loadMarketFx = (): Promise<void> => refreshFx({ force: true });
+
 const marketRateNow = (): { rate: number; at: number } | null =>
-  marketFx.pair === `${cart.baseCurrency}:${cart.currency}` && marketFx.rate && Date.now() - marketFx.at < MARKET_RATE_MAX_AGE
+  marketFx.pair === cartPair() && marketFx.rate && Date.now() - marketFx.at < MARKET_RATE_MAX_AGE
     ? { rate: marketFx.rate, at: marketFx.at }
     : null;
 export const cardInBase = computed(() => cardFx.enabled && isConverting.value);
+/** Cards are to be charged in the base currency, but this device has never had a rate for the pair. */
+/**
+ * A kept rate older than this is not used for a card: a tablet that was
+ * offline for weeks must not charge at a weeks-old rate. The card is then
+ * charged as if the device had no rate at all (see noCardRateText).
+ */
+export const CARD_RATE_MAX_AGE_MS = 7 * 86_400_000;
+/** The kept card rate, when it is recent enough to charge at; null otherwise. */
+function usableCardRate(): number | null {
+  return cardFx.rate && Date.now() - cardFx.at < CARD_RATE_MAX_AGE_MS ? cardFx.rate : null;
+}
+/** Cards are to be charged in the base currency, but this device has no rate for the pair recent enough to use. */
+export const cardRateMissing = computed(() => cardInBase.value && !usableCardRate());
+/**
+ * Said when cards are to be charged in the base currency and this device has
+ * never had a market rate for the pair. The card is then charged in the
+ * event's own currency, the price as shown - exactly what the till does with
+ * the setting off. That cannot charge a wrong amount: every terminal is told
+ * the currency and either takes it or refuses it (none quietly charges it as
+ * another). The event's own rate is never used for a card - it is a pricing
+ * convenience, often a round 1:1, and would over- or undercharge.
+ */
+export const noCardRateText = (): string =>
+  cardFx.rate
+    ? `The ${cart.baseCurrency}/${cart.currency} rate on this device is from ${new Date(cardFx.at).toLocaleDateString()}, too old to use - the card is charged in ${cart.currency}, the price as shown.`
+    : `No ${cart.baseCurrency}/${cart.currency} rate on this device yet - the card is charged in ${cart.currency}, the price as shown.`;
+
+/**
+ * Which rate a card was charged at, for the sale record: the market rate this
+ * device kept ('market', see the settlement's rate and rateAt), or none at all
+ * ('none': charged in the sale's own currency). Absent when cards are not
+ * charged in the base currency.
+ */
+export function cardRateSource(): CardRateSource | undefined {
+  if (!cardInBase.value) return undefined;
+  return usableCardRate() ? 'market' : 'none';
+}
 
 /**
  * Points the cart at the till's event: where its sales are recorded, in which
@@ -174,24 +242,25 @@ export function setCartEvent(event: SalesEvent | null, fallbackCurrency: string)
   cart.tierOverrides = { ...(event?.localTierOverrides ?? {}) };
 }
 
-/** Reads the setting and, when it applies, today's rate (or the last one this device saw, offline). */
+/**
+ * Reads the setting and the rate this device kept - both from its own storage,
+ * so the till has them at once, online or not - then asks for today's rate in
+ * the background.
+ */
 export async function loadCardFx(): Promise<void> {
-  void loadMarketFx();
   cardFx.enabled = (await sdk().config.get<boolean>(CARD_IN_BASE_KEY)) ?? false;
-  if (!cardInBase.value) return;
-  try {
-    // Optional chaining: a shell older than this module has no fx.
-    const latest = await sdk().fx?.latest(cart.baseCurrency, cart.currency);
-    if (latest) Object.assign(cardFx, latest);
-  } catch {
-    /* no rate - a card checkout says so */
-  }
+  keepMarketFxOnPair();
+  if (!isConverting.value) return;
+  const [from, to] = [cart.baseCurrency, cart.currency];
+  adoptRate(from, to, await keptRate(from, to));
+  void refreshFx();
 }
 
 /** What a local-currency amount comes to on the card, in the base currency. Null when not charging cards in base. */
 export function cardSettlement(localAmount: number): CardSettlement | null {
-  if (!cardInBase.value || !cardFx.rate) return null;
-  return { amount: round2(localAmount / cardFx.rate), currency: cart.baseCurrency, rate: cardFx.rate };
+  const rate = usableCardRate();
+  if (!cardInBase.value || !rate) return null;
+  return { amount: round2(localAmount / rate), currency: cart.baseCurrency, rate, rateAt: cardFx.at };
 }
 
 /**
@@ -211,6 +280,15 @@ export function localPrice(productId: string, variantId: string | null, basePric
   if (!isConverting.value) return round2(basePrice);
   const override = cart.priceOverrides[`${productId}:${variantId ?? ''}`];
   return override != null ? override : toCharged(basePrice);
+}
+
+/**
+ * What one unit of a cart line is charged. A price typed in the charge
+ * currency stands as typed for as long as the cart still charges in it.
+ */
+export function chargedUnitPrice(line: Pick<CartLine, 'productId' | 'variantId' | 'unitPrice' | 'typed'>): number {
+  if (line.typed && isConverting.value && line.typed.currency === cart.currency) return line.typed.unitPrice;
+  return localPrice(line.productId, line.variantId, line.unitPrice);
 }
 
 function localTierTotal(ruleId: string, index: number | string, baseTotal: number): number {
@@ -265,9 +343,9 @@ export const totals = computed(() =>
  * Prices lands exactly at checkout instead of drifting through rounding.
  */
 const chargeLines = computed<DiscountCartLine[]>(() =>
-  discountLines.value.map((l) => {
-    const unitPrice = localPrice(l.pid, l.vid, l.unitPrice);
-    return { ...l, unitPrice, lineTotal: (Math.round(unitPrice * 100) * l.qty) / 100 };
+  cart.lines.map((line, i) => {
+    const unitPrice = chargedUnitPrice(line);
+    return { ...discountLines.value[i]!, unitPrice, lineTotal: (Math.round(unitPrice * 100) * line.qty) / 100 };
   }),
 );
 const localRules = computed(() =>
@@ -377,22 +455,83 @@ export interface CheckoutPayment {
 // "Complete by hand", retry) can no longer record the sale.
 let attempt = 0;
 let activeProvider: PaymentProvider | null = null;
+/** The request the terminal is working on, until it answers. */
+let terminalCall: Promise<PaymentResult> | null = null;
+/** A request the seller gave up on that the terminal has not answered yet: the next one waits for it. */
+let abandonedCall: Promise<PaymentResult> | null = null;
 
-/** Abandons the terminal request in flight, if any. Safe to call when nothing is pending. */
+/**
+ * Abandons the terminal request in flight, if any. Safe to call when nothing
+ * is pending. The cart is handed back at once, before the terminal is told:
+ * an online terminal hears of the cancel over the network, and on a stalled
+ * connection that would hold "Complete by hand" and cash for as long.
+ */
 export async function cancelCheckout(): Promise<void> {
   attempt++;
   const provider = activeProvider;
   activeProvider = null;
+  if (terminalCall) abandonedCall = terminalCall;
+  cart.busy = false;
   if (provider) await provider.cancel().catch(() => {});
 }
 
-/** Units of an item already on the ticket. */
-export function inCart(productId: string, variantId: string | null = null): number {
-  return cart.lines.filter((l) => l.productId === productId && (l.variantId ?? null) === variantId).reduce((n, l) => n + l.qty, 0);
+/** Sends one request to the terminal; a failure comes back as a declined result, never as a throw. */
+function askTerminal(provider: PaymentProvider, request: PaymentRequest): Promise<PaymentResult> {
+  const call = provider
+    .startPayment(request)
+    .catch((err: unknown): PaymentResult => ({ approved: false, provider: provider.id, error: err instanceof Error ? err.message : String(err) }));
+  terminalCall = call;
+  void call.then(() => {
+    if (terminalCall === call) terminalCall = null;
+    if (abandonedCall === call) abandonedCall = null;
+  });
+  return call;
 }
 
-/** A one-off item that is not in the catalogue: no stock, no rule discounts. */
-export function addMisc(title: string, unitPrice: number, qty: number): void {
+/** For tests: forget any terminal request still out, as on a fresh start. */
+export function resetCheckout(): void {
+  attempt++;
+  activeProvider = null;
+  terminalCall = null;
+  abandonedCall = null;
+  cart.busy = false;
+}
+
+const withRateSource = (): { rateSource?: CardRateSource } => {
+  const source = cardRateSource();
+  return source ? { rateSource: source } : {};
+};
+
+/** The key an item goes by in the till's lookups: "productId:variantId", '' for the product itself. */
+export const itemKey = (productId: string, variantId: string | null): string => `${productId}:${variantId ?? ''}`;
+
+/**
+ * Units of each item on the ticket, by itemKey. Worked out once per cart
+ * change: every tile on the grid asks, and going through the lines for each
+ * of them was what made a tap slow on a long catalogue.
+ */
+export const cartQty = computed(() => {
+  const qty = new Map<string, number>();
+  for (const l of cart.lines) {
+    const key = itemKey(l.productId, l.variantId ?? null);
+    qty.set(key, (qty.get(key) ?? 0) + l.qty);
+  }
+  return qty;
+});
+
+/** Units of an item already on the ticket. */
+export function inCart(productId: string, variantId: string | null = null): number {
+  return cartQty.value.get(itemKey(productId, variantId)) ?? 0;
+}
+
+/**
+ * A one-off item that is not in the catalogue: no stock, no rule discounts.
+ * `price` is what the seller typed, in the charge currency. The books get its
+ * base-currency value; the customer is charged the typed figure itself.
+ */
+export function addMisc(title: string, price: number, qty: number): void {
+  const converting = isConverting.value && cart.exchangeRate !== null;
+  const unitPrice = round2(converting ? price / cart.exchangeRate! : price);
   cart.lines.push({
     lineId: `l${++lineSeq}`,
     productId: `misc:${crypto.randomUUID()}`,
@@ -404,6 +543,7 @@ export function addMisc(title: string, unitPrice: number, qty: number): void {
     unitPrice,
     lineTotal: (Math.round(unitPrice * 100) * qty) / 100,
     taxRate: null,
+    ...(converting ? { typed: { unitPrice: round2(price), currency: cart.currency } } : {}),
   });
 }
 
@@ -432,6 +572,7 @@ export function addModuleLine(line: Omit<TillLine, 'ref'> & { ref?: SaleLineRef 
     ...(typeof line.commissionPct === 'number' ? { commissionPct: line.commissionPct } : {}),
     ...(line.ref ? { ref: line.ref } : {}),
     ...(line.link ? { link: line.link } : {}),
+    ...(line.person ? { person: line.person } : {}),
   });
   return true;
 }
@@ -488,28 +629,30 @@ export async function checkout(saleId: string, pay: CheckoutPayment): Promise<Ch
     let providerName = 'manual';
     let txRef: string | undefined;
     let cardBrand: string | undefined;
-    if ((pay.method === 'card' || pay.terminal) && cardInBase.value && !cardFx.rate) await loadCardFx();
+    // The card's base-currency figure comes from the rate the till already
+    // has. Nothing here asks the network for one: the customer is holding
+    // out a card, and on a stalled connection that request would not return.
     const settled = pay.method === 'card' ? cardSettlement(charged) : null;
     if (pay.terminal) {
       // A split only puts its card leg on the terminal; that leg's own
       // settlement figure travels in pay.legs, so the sale record stays as is.
       const onCard = pay.terminal.amount ?? charged;
+      // No market rate on the device: charged in the sale's currency (see noCardRateText).
       const onCardSettled = cardSettlement(onCard);
-      if (cardInBase.value && !onCardSettled) {
-        return { approved: false, error: `No ${cart.baseCurrency}/${cart.currency} exchange rate on this device yet - go online once, or turn off charging cards in ${cart.baseCurrency} under Settings → Card terminal.` };
-      }
+      // The terminal takes one request at a time: one the seller gave up on answers first.
+      if (abandonedCall) await abandonedCall;
+      if (thisAttempt !== attempt) return { approved: false, cancelled: true, error: 'Cancelled' };
       // In test mode, and in a test account, every card goes to the pretend terminal, whatever is configured.
       const provider = testMode.value || sandboxAccount() ? testTerminalProvider : getProvider(pay.terminal.providerId as never);
       activeProvider = provider;
-      const result = await provider
-        .startPayment(
-          onCardSettled
-            ? { amount: onCardSettled.amount, currency: onCardSettled.currency, reference: saleId }
-            : { amount: onCard, currency: cart.currency, reference: saleId },
-        )
-        .catch((err: unknown): PaymentResult => ({ approved: false, provider: provider.id, error: err instanceof Error ? err.message : String(err) }));
+      const request = onCardSettled
+        ? { amount: onCardSettled.amount, currency: onCardSettled.currency, reference: saleId }
+        : { amount: onCard, currency: cart.currency, reference: saleId };
+      const result = await askTerminal(provider, request);
       if (thisAttempt !== attempt) {
-        if (result.approved) logDiagnostic(`Terminal approved sale ${saleId} after the seller cancelled it - not recorded (txRef=${result.txRef ?? '-'})`);
+        // The card was charged for a sale the seller already gave up on. It is
+        // not recorded (a retry may be running), so the seller must be told.
+        if (result.approved) void reportLateApproval({ terminal: provider.label, amount: request.amount, currency: request.currency, txRef: result.txRef });
         return { approved: false, cancelled: true, error: 'Cancelled' };
       }
       if (!result.approved) return { approved: false, error: result.error ?? 'The payment was declined.' };
@@ -545,7 +688,7 @@ export async function checkout(saleId: string, pay: CheckoutPayment): Promise<Ch
       exchangeRate: cart.exchangeRate ?? undefined,
       ...(isConverting.value && marketRateNow() ? { marketRate: marketRateNow()! } : {}),
       // Each line carries the VAT rate actually applied (null when exempt or unknown).
-      lines: priced.map(({ lineId: _l, variantLabel: _vl, type: _t, fixed: _f, key: _k, ...line }, i) => ({ ...line, taxRate: tax?.rates[i] ?? null })),
+      lines: priced.map(({ lineId: _l, variantLabel: _vl, type: _t, fixed: _f, key: _k, typed: _ty, person: _p, ...line }, i) => ({ ...line, taxRate: tax?.rates[i] ?? null })),
       ...(tax ? { tax } : {}),
       // Minted for every sale, whether or not a QR is shown: a receipt can
       // still be handed over later from the sale's receipt screen.
@@ -574,6 +717,7 @@ export async function checkout(saleId: string, pay: CheckoutPayment): Promise<Ch
         txRef,
         cardBrand,
         ...(settled ? { settled } : {}),
+        ...(pay.method === 'card' || pay.legs?.some((l) => l.kind === 'card') ? withRateSource() : {}),
       },
     };
 
@@ -591,7 +735,11 @@ export async function checkout(saleId: string, pay: CheckoutPayment): Promise<Ch
   } catch (err) {
     return { approved: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
-    activeProvider = null;
-    cart.busy = false;
+    // An attempt the seller gave up on already handed the cart back (cancelCheckout);
+    // by now it may belong to the next payment.
+    if (thisAttempt === attempt) {
+      activeProvider = null;
+      cart.busy = false;
+    }
   }
 }

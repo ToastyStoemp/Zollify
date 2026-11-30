@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef } from 'vue';
 import { getStoredRefreshToken, isNative, storeRefreshToken } from './native';
+import { flushSecrets, secretsReady, secureStoreDegraded } from './secure-store';
 import type { AccountSnapshot, HttpError, Role } from '@zollify/sdk';
 import { emptyProfile, type ProfileUpdate, type TokenResponse } from '@zollify/shared';
 
@@ -31,6 +32,7 @@ function toSnapshot(user: TokenResponse['user']): AccountSnapshot {
     role: user.role as Role,
     allowedEventIds: user.allowedEventIds ?? null,
     profile: user.profile ?? emptyProfile(),
+    lead: user.lead === true,
   };
 }
 
@@ -233,6 +235,7 @@ export function applyLogin(result: LoginResult): void {
 }
 
 export function clearSession(): void {
+  if (account.value) endedAccountId = account.value.accountId;
   accessToken.value = null;
   expiresAt.value = 0;
   people.clear();
@@ -242,11 +245,31 @@ export function clearSession(): void {
 }
 
 /**
+ * Changes the signed-in person's password. The server signs every other
+ * device out and keeps this one: it is told which session is this device's
+ * (the cookie on the web, the stored token in the Android app) and answers
+ * with an access token that is still good. Returns how many sessions ended.
+ */
+export async function changePassword(currentPassword: string, newPassword: string, code?: string): Promise<number> {
+  // In the app the stored token comes from the secure store, which loads asynchronously.
+  if (isNative()) await secretsReady();
+  const refreshToken = isNative() ? getStoredRefreshToken() : null;
+  const res = (await deviceFetch('/auth/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword, ...(code ? { code } : {}), ...(refreshToken ? { refreshToken } : {}) }),
+  })) as { accessToken: string; sessionsEnded: number };
+  accessToken.value = res.accessToken;
+  expiresAt.value = expiryFromJwt(res.accessToken) || Date.now() + 60_000;
+  return res.sessionsEnded;
+}
+
+/**
  * Ends the session on this device. The server revokes the refresh token and
  * clears its cookie; the local state is dropped regardless, so signing out
  * always works even with no connection - the token then dies of expiry.
  */
 export async function signOut(): Promise<void> {
+  await secretsReady();
   try {
     await fetch(`${apiBase}/auth/logout`, { method: 'POST', credentials: 'same-origin', ...nativeAuthInit() });
   } catch {
@@ -254,6 +277,47 @@ export async function signOut(): Promise<void> {
   }
   storeRefreshToken(null);
   clearSession();
+  await flushSecrets();
+}
+
+// ── The server ending the session ───────────────────────────────────────────
+//
+// Two different things look alike from here. "Refused": the refresh token is
+// no good any more (expired, signed out elsewhere) - the session ends, the
+// data stays, and signing in again carries on where it was. "Removed": an
+// admin removed this device from the account, or the user is gone - the
+// device's credentials and till grants are dead and go at once, and what
+// happens to the data is up to device-wipe.ts (never the unsynced sales).
+
+export type SessionEnd = 'refused' | 'removed';
+
+/** The account whose session ended last, for whoever cleans up after it. */
+let endedAccountId: string | null = null;
+const endListeners = new Set<(reason: SessionEnd, accountId: string | null) => void>();
+
+export function onSessionEnded(handler: (reason: SessionEnd, accountId: string | null) => void): () => void {
+  endListeners.add(handler);
+  return () => endListeners.delete(handler);
+}
+
+function sessionEnded(reason: SessionEnd, accountId: string | null): void {
+  for (const listener of [...endListeners]) {
+    try {
+      listener(reason, accountId);
+    } catch (err) {
+      console.error('[zollify] session-end listener threw', err);
+    }
+  }
+}
+
+/** True when the server's answer says the device or the user was removed, not just that a token ran out. */
+export function isRemovalAnswer(status: number, body: unknown): boolean {
+  if (status !== 401 && status !== 403) return false;
+  const said = typeof body === 'object' && body !== null ? (body as { removed?: unknown; error?: unknown; message?: unknown }) : {};
+  if (said.removed === 'device' || said.removed === 'user') return true;
+  const text = typeof said.error === 'string' ? said.error : typeof said.message === 'string' ? said.message : '';
+  // The wording checkClaims() (server-core auth.ts) has always sent, so an older server is understood too.
+  return /device was removed from the account|user no longer exists/i.test(text);
 }
 
 // ── API base ────────────────────────────────────────────────────────────────
@@ -298,6 +362,12 @@ export async function refreshAccessToken(): Promise<boolean> {
 
   refreshInFlight = (async () => {
     try {
+      // The stored token comes from the secure store, which loads asynchronously.
+      await secretsReady();
+      // The store could not be read this run (a Keystore hiccup): a missing
+      // token means "unknown", not "none". Asking without one would be refused
+      // and sign the till out over something a restart fixes - stay as we are.
+      if (isNative() && !getStoredRefreshToken() && secureStoreDegraded()) return false;
       const native = nativeAuthInit();
       // Every request waits on this one: it must not wait forever on a stalled connection.
       const answer = await withTimeout(REFRESH_TIMEOUT_MS, null, async (signal) => {
@@ -308,18 +378,26 @@ export async function refreshAccessToken(): Promise<boolean> {
           signal,
           headers: { accept: 'application/json', ...(native.headers as Record<string, string> | undefined) },
         });
-        return { res, body: res.ok ? ((await res.json()) as LoginResult) : null };
+        return { res, body: res.ok ? ((await res.json()) as LoginResult) : ((await res.json().catch(() => null)) as unknown) };
       });
       const { res } = answer;
       if (!res.ok) {
         // Only a refusal ends the session. A 5xx is the gateway restarting or
         // a proxy with nothing behind it - signing the booth out for that would
         // drop the till mid-shift over a hiccup that fixes itself.
-        if (res.status === 401 || res.status === 403 || res.status === 400) clearSession();
+        if (res.status === 401 || res.status === 403 || res.status === 400) {
+          clearSession();
+          // The token is dead either way; keeping it only re-sends it next start.
+          storeRefreshToken(null);
+          sessionEnded(isRemovalAnswer(res.status, answer.body) ? 'removed' : 'refused', endedAccountId);
+        }
         return false;
       }
-      const body = answer.body!;
+      const body = answer.body as LoginResult;
       applyLogin(body);
+      // A rotated refresh token must be on the device before it is relied on:
+      // the old one stops working seconds from now (server reuse grace).
+      await flushSecrets();
       return true;
     } catch {
       return false;
@@ -369,7 +447,7 @@ function timeoutError(ms: number): TimeoutError {
  * `run` is still waiting on - the abort tells fetch to let go, and the race
  * makes sure nothing waits on it anyway.
  */
-async function withTimeout<T>(ms: number, outer: AbortSignal | null | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withTimeout<T>(ms: number, outer: AbortSignal | null | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const ctl = new AbortController();
   const onAbort = (): void => ctl.abort(outer?.reason);
   if (outer) {
@@ -494,6 +572,14 @@ export async function authFetchAs(userId: string | null, path: string, options: 
     ({ res, body } = await exchange());
   }
   if (res.status === 401 && body === null) body = await parseBody(res).catch(() => null);
+  // Device-session requests only: a colleague's token on a shared till being
+  // refused is about them, not about this device (see till-lock.ts).
+  if (!userId && isRemovalAnswer(res.status, body)) {
+    const who = account.value?.accountId ?? endedAccountId;
+    if (account.value) clearSession();
+    storeRefreshToken(null);
+    sessionEnded('removed', who);
+  }
 
   if (!res.ok) {
     const said = typeof body === 'object' && body !== null ? (body as { message?: unknown; error?: unknown }) : {};
@@ -502,6 +588,33 @@ export async function authFetchAs(userId: string | null, path: string, options: 
     throw httpError(res.status, body, message);
   }
   return body;
+}
+
+/**
+ * An authenticated request whose answer is a file, handed back unread so it
+ * can be saved as it arrives. No time limit: a download takes as long as it
+ * takes. A refusal is thrown like `authFetch` throws it, with the server's
+ * words and its body.
+ */
+export async function authDownload(path: string): Promise<Response> {
+  const userId = activeUserId.value;
+  const personToken = (): string | null | undefined => (userId ? people.get(userId)?.token : null);
+  if (userId && personToken()) {
+    if (Date.now() >= people.get(userId)!.expiresAt - REFRESH_SKEW_MS) await renewPerson(userId);
+  } else if (!tokenIsFresh() && account.value !== null) await refreshAccessToken();
+
+  const send = (): Promise<Response> => {
+    const headers = new Headers(nativeHeaders());
+    const token = personToken() ?? accessToken.value;
+    if (token) headers.set('authorization', `Bearer ${token}`);
+    return fetch(`${apiBase}${path}`, { headers, credentials: 'same-origin' });
+  };
+  let res = await send();
+  if (res.status === 401 && (userId && personToken() ? await renewPerson(userId) : await refreshAccessToken())) res = await send();
+  if (res.ok) return res;
+  const body = await parseBody(res).catch(() => null);
+  const said = typeof body === 'object' && body !== null ? (body as { message?: unknown; error?: unknown }) : {};
+  throw httpError(res.status, body, typeof said.message === 'string' ? said.message : typeof said.error === 'string' ? said.error : `Request failed with ${res.status}`);
 }
 
 /**

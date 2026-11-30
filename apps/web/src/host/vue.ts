@@ -7,4 +7,5 @@
  * instance. Two copies would silently break reactivity across the boundary,
  * which is the single nastiest failure mode in a plugin architecture.
  */
+import '../compat';
 export * from 'vue';

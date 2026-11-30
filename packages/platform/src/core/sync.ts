@@ -15,7 +15,7 @@ import { openCoreDb, type OutboxOp } from './db';
 import { isStaffOp } from '@zollify/shared';
 import { authFetchAs, deviceFetch, getAccount, getDeviceAccount, personSession } from '../session';
 import { deviceFlavor, deviceId, deviceName } from './device';
-import { markSynced, pendingCount, refreshPendingCount, unsyncedOps } from './outbox';
+import { markSynced, pendingCount, pruneOutboxInBackground, refreshPendingCount, unsyncedOps } from './outbox';
 import { loadCatalog } from './catalog';
 import { loadSalesEvents } from './sales-events';
 import { loadTransactions, removeTestRows } from './transactions';
@@ -26,6 +26,8 @@ import { claimClearedAt, loadInventory, rememberClaimCleared } from './inventory
 import { loadSellLockSettings } from './sell-lock';
 import { base64ToBlob } from './images';
 import { logDiagnostic } from './diagnostics';
+import { isSyncedSettingKey } from './synced-settings';
+import { applyRedaction, catchUpRedactions } from './redactions';
 
 /**
  * Offline-first sync.
@@ -50,6 +52,23 @@ export const syncProgress = ref<{ done: number; total: number } | null>(null);
 /** Ops behind before a pull counts as a backlog worth showing progress for. */
 const BACKLOG_OPS = 300;
 export const lastSyncAt = ref(0);
+
+/** Told after every sync that went through - proof the server answers. */
+type SyncCompleted = (done: { at: number; pulled: number; pushed: number }) => void;
+const completedListeners = new Set<SyncCompleted>();
+export function onSyncCompleted(listener: SyncCompleted): () => void {
+  completedListeners.add(listener);
+  return () => void completedListeners.delete(listener);
+}
+function announceCompleted(done: Parameters<SyncCompleted>[0]): void {
+  for (const listener of [...completedListeners]) {
+    try {
+      listener(done);
+    } catch {
+      // A listener failing is its own trouble; the sync went through.
+    }
+  }
+}
 export const lastSyncError = ref<string | null>(null);
 
 /** A sale made on this device that the server refused (PushResponse.refused). */
@@ -145,7 +164,8 @@ async function applyOps(ops: ServerOp[]): Promise<number> {
 
   await db.transaction(
     'rw',
-    [db.products, db.events, db.eventStock, db.transactions, db.discounts, db.inventory, db.images, db.settings],
+    // db.ops only for tx.redact, which also rewrites the sale's own unsent copy in the outbox.
+    [db.products, db.events, db.eventStock, db.transactions, db.discounts, db.inventory, db.images, db.settings, db.ops],
     async () => {
     for (const op of ops) {
       try {
@@ -220,6 +240,10 @@ async function applyOne(db: ReturnType<typeof openCoreDb>, op: ServerOp): Promis
       }
       return 0;
     }
+    // An erased customer's label taken off a sale's lines (redactions.ts). Server-written; a build
+    // from before it falls to `default` below and skips it, and catches up once it is updated.
+    case 'tx.redact':
+      return applyRedaction(db, op.payload);
     // Test mode (test-mode.ts): kept like any sale, but apart from the real ones.
     case 'tx.test.create': {
       const incoming = op.payload as Transaction;
@@ -336,6 +360,13 @@ async function applyOne(db: ReturnType<typeof openCoreDb>, op: ServerOp): Promis
       // helper without access to the event it names is protected at
       // read time, in loadSalesEvents()'s visibleEvents check, not here.
       const incoming = op.payload as { key: string; value: unknown; updatedAt?: number };
+      // Device-local rows (this device's id, cursor, receipt counter) share
+      // the table. No device should send one; if one arrives it is dropped,
+      // never written over this device's own.
+      if (!isSyncedSettingKey(incoming.key)) {
+        console.warn(`[zollify] ignored a synced setting for the device-local key "${String(incoming.key)}" (from device ${op.deviceId})`);
+        return 0;
+      }
       const existing = await db.settings.get(incoming.key);
       if (!existing || (incoming.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
         await db.settings.put(incoming);
@@ -421,10 +452,23 @@ async function push(): Promise<number> {
 }
 
 /**
+ * How far the server looked to build a page. An older server does not say, so
+ * it is worked out the old way: the last op of the page, or the tail when the
+ * page is empty or marked caught up.
+ */
+function scannedTo(page: PullResponse): number {
+  if (typeof page.scannedTo === 'number') return page.scannedTo;
+  if (!page.ops.length || page.caughtUp) return page.latestSeq;
+  return page.ops[page.ops.length - 1]!.serverSeq;
+}
+
+/**
  * Applies pages of ops until the server's tail is reached. The server pages
- * at 500, so the cursor moves to the last op actually applied - never to the
- * server's latestSeq, which would silently skip everything between the end
- * of one page and the tail of the log.
+ * at 500, so the cursor moves to where the server says it looked - never
+ * straight to latestSeq, which would silently skip everything between the end
+ * of one page and the tail of the log. A page can be empty and still not be
+ * the end: a restricted user's page may hold nothing they are allowed to read
+ * while products and prices they do need lie further on.
  */
 async function drain(first: PullResponse, since: number, query: string): Promise<{ applied: number; cursor: number }> {
   let page = first;
@@ -437,15 +481,12 @@ async function drain(first: PullResponse, since: number, query: string): Promise
   if (track) syncProgress.value = { done: 0, total };
   try {
     for (;;) {
-      if (!page.ops.length || page.caughtUp) {
-        if (page.ops.length) applied += await applyOps(page.ops);
-        // Caught up, or a page filtered empty (a restricted user, or nothing
-        // but this device's own ops): the tail is where we stand either way.
-        cursor = Math.max(cursor, page.latestSeq);
-        break;
-      }
       applied += await applyOps(page.ops);
-      cursor = page.ops[page.ops.length - 1]!.serverSeq;
+      const reached = scannedTo(page);
+      // A page that gets nowhere would be asked for again forever: stop here
+      // and let the next sync try, rather than guess at the tail.
+      if (reached <= cursor) break;
+      cursor = reached;
       if (track) syncProgress.value = { done: Math.min(total, cursor - since), total };
       if (cursor >= page.latestSeq) break;
       await writeCursor(cursor, page.epoch ?? 0);
@@ -457,8 +498,15 @@ async function drain(first: PullResponse, since: number, query: string): Promise
   return { applied, cursor };
 }
 
+/** Redactions this device skipped on an older build (redactions.ts). Never fails a sync: it is asked again next time. */
+async function redactionsMissed(firstSync: boolean): Promise<number> {
+  const fetchAll = () => deviceFetch('/sync/redactions', { timeoutMs: PULL_TIMEOUT_MS }) as Promise<{ ops?: ServerOp[] }>;
+  return catchUpRedactions(openCoreDb(requireAccountId()), firstSync, fetchAll).catch(() => 0);
+}
+
 async function pull(): Promise<number> {
   const { since, epoch } = await readCursor();
+  const caughtUp = await redactionsMissed(since === 0);
   // Past the first pull, skip this device's own ops: it made them and has
   // them already. A first pull (since 0) takes everything - a reinstall may
   // be getting back what it sent from this very device id.
@@ -495,7 +543,7 @@ async function pull(): Promise<number> {
 
   const result = await drain(res, since, query);
   await writeCursor(result.cursor, serverEpoch);
-  return result.applied;
+  return result.applied + caughtUp;
 }
 
 /** Failed syncs in a row - logged when it starts failing and when it works again, not on every retry. */
@@ -538,9 +586,11 @@ export async function syncNow(): Promise<SyncResult> {
         ]);
       }
       await refreshPendingCount();
+      pruneOutboxInBackground();
 
       lastSyncAt.value = Date.now();
       syncState.value = 'idle';
+      announceCompleted({ at: lastSyncAt.value, pulled, pushed });
       if (failuresInRow > 0) logDiagnostic(`sync working again after ${failuresInRow} failed attempt${failuresInRow === 1 ? '' : 's'} (network: ${networkKind()})`);
       failuresInRow = 0;
       if (retryTimer) clearTimeout(retryTimer);

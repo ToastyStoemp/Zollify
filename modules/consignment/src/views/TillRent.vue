@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { RENT_REF_KIND, fmtPrice, isStore } from '@zollify/shared';
 import { errorText, tillRent, type TillRental } from '../api';
 import { sdk } from '../runtime';
+import { SHEET_BUDGET_MS, askAtTill, isNoAnswer } from '../till-server';
 
 /**
  * Over the till: take rent for a space. Pick the artist's rental, see what
@@ -33,12 +34,13 @@ const owing = (r: TillRental): number => Math.round((r.charged - paid(r)) * 100)
 onMounted(async () => {
   if (!store.value || !isStore(store.value)) return;
   try {
-    const res = await tillRent(store.value.id);
+    const id = store.value.id;
+    const res = await askAtTill(SHEET_BUDGET_MS, (signal) => tillRent(id, signal));
     counted.value = new Set(res.counted);
     rows.value = res.rentals;
     for (const r of res.rentals) amounts[r.id] = String(owing(r) > 0 ? owing(r) : r.monthlyFee);
   } catch (err) {
-    error.value = errorText(err, 'Could not load rentals - this needs a connection.');
+    error.value = isNoAnswer(err) ? 'No connection - what each artist owes needs one, so rent cannot be taken now. Carry on with the sale.' : errorText(err, 'Could not load rentals - this needs a connection.');
   }
 });
 

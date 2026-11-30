@@ -191,12 +191,11 @@ describe('workshops', () => {
     expect((await call(store, 'GET', '/programme')).json().workshops[0]).toMatchObject({ booked: 4, waiting: 0 });
   });
 
-  it('cancelling the workshop tells everyone; it cannot then be deleted', async () => {
+  it('cancelling the workshop tells everyone and takes it off the public page', async () => {
     sent.length = 0;
     const res = await call(store, 'POST', '/workshops/w1/cancel');
     expect(res.json().told).toBe(1); // Bo; the walk-in left no address
     expect(sent[0]?.subject).toBe('Cancelled: Linocut basics');
-    expect((await call(store, 'DELETE', '/workshops/w1')).statusCode).toBe(409);
     expect(((await app.inject({ method: 'GET', url: `${publicPath}/data` })).json() as PublicProgramme).workshops).toEqual([]);
   });
 

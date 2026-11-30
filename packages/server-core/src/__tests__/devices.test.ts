@@ -94,9 +94,18 @@ describe('removing a device', () => {
     const dead = await app.inject({ method: 'GET', url: '/api/devices', headers: auth(second.accessToken) });
     expect(dead.statusCode).toBe(401);
     expect(dead.json().error).toMatch(/removed/);
-    expect((await app.inject({ method: 'POST', url: '/api/auth/refresh', cookies: { [REFRESH_COOKIE]: second.cookie }, payload: {} })).statusCode).toBe(401);
+    const refresh = await app.inject({ method: 'POST', url: '/api/auth/refresh', cookies: { [REFRESH_COOKIE]: second.cookie }, payload: {} });
+    expect(refresh.statusCode).toBe(401);
+    // Told apart from a session that ran out, so the app can take its data off the device.
+    expect(refresh.json()).toMatchObject({ removed: 'device', error: expect.stringMatching(/removed/) });
     // The owner's own session is untouched.
     expect((await app.inject({ method: 'GET', url: '/api/devices', headers: auth(owner) })).statusCode).toBe(200);
+  });
+
+  it('a token that simply is not valid is still a plain refusal', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: 'not-a-real-token-at-all' } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'Invalid refresh token' });
   });
 
   it('a later sign-in from the same device works and lists it again', async () => {

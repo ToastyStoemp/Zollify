@@ -252,10 +252,15 @@ export const cancelWorkshop = (id: string): Promise<{ told: number }> => sdk().h
 export const deleteWorkshop = (id: string): Promise<unknown> => sdk().http.del(`workshops/${encodeURIComponent(id)}`);
 export const loadSignups = async (workshopId: string): Promise<Signup[]> =>
   (await sdk().http.get<{ signups: Signup[] }>(`workshops/${encodeURIComponent(workshopId)}/signups`)).signups;
-export const addSignup = (workshopId: string, input: { name: string; email: string; seats: number; note: string; paid: boolean }): Promise<{ signup: Signup; emailed: boolean }> =>
-  sdk().http.post(`workshops/${encodeURIComponent(workshopId)}/signups`, input);
-export const tillWorkshops = async (storeId: string): Promise<(Workshop & { booked: number; unpaid: Signup[] })[]> =>
-  (await sdk().http.get<{ workshops: (Workshop & { booked: number; unpaid: Signup[] })[] }>(`till/workshops?storeId=${encodeURIComponent(storeId)}`)).workshops;
+/** `signal` lets the till let go of a booking it stopped waiting for (see till-server.ts). */
+export const addSignup = (workshopId: string, input: { name: string; email: string; seats: number; note: string; paid: boolean }, signal?: AbortSignal): Promise<{ signup: Signup; emailed: boolean }> =>
+  sdk().http.post(`workshops/${encodeURIComponent(workshopId)}/signups`, input, signal ? { signal } : undefined);
+/** The till's list: workshops, who still owes, and the till sales whose places are counted in `booked` already. */
+export const tillWorkshops = (storeId: string, signal?: AbortSignal): Promise<{ workshops: (Workshop & { booked: number; waiting?: number; unpaid: Signup[] })[]; counted?: string[] }> =>
+  sdk().http.get(`till/workshops?storeId=${encodeURIComponent(storeId)}`, signal ? { signal } : undefined);
+/** Who places sold at the till are for, once the sales have synced - see lib/till-places.ts. */
+export const sendPlaceDetails = (details: { id: string; name: string; email: string }[], signal?: AbortSignal): Promise<{ done: string[]; waiting: string[]; gone: string[] }> =>
+  sdk().http.post('signups/details', { details }, signal ? { signal } : undefined);
 /** A rental the till can take rent for. */
 export interface TillRental {
   id: string;
@@ -269,8 +274,8 @@ export interface TillRental {
   paidAtTill: number;
 }
 /** Rentals at a store, and the sales the server already counted in `paidAtTill`. */
-export const tillRent = (storeId: string): Promise<{ rentals: TillRental[]; counted: string[] }> =>
-  sdk().http.get(`till/rent?storeId=${encodeURIComponent(storeId)}`);
+export const tillRent = (storeId: string, signal?: AbortSignal): Promise<{ rentals: TillRental[]; counted: string[] }> =>
+  sdk().http.get(`till/rent?storeId=${encodeURIComponent(storeId)}`, signal ? { signal } : undefined);
 export const updateSignup = (id: string, patch: { paid?: boolean; status?: 'booked' | 'cancelled' }): Promise<{ signup: Signup; promoted: number }> =>
   sdk().http.put(`signups/${encodeURIComponent(id)}`, patch);
 

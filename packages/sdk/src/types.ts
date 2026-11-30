@@ -1,6 +1,6 @@
 import type { Component } from 'vue';
 import type Dexie from 'dexie';
-import type { AccountProfile, CardSettlement, DeviceSummary, DiscountRule, DisplayCart, EventStock, PaymentResultMessage, PaymentTriggerMessage, Product, SaleTax, SalesEvent, Transaction } from '@zollify/shared';
+import type { AccountProfile, CardRateSource, CardSettlement, DeviceSummary, DiscountRule, DisplayCart, EventStock, PaymentCancelMessage, PaymentResultMessage, PaymentTriggerMessage, Product, SaleTax, SalesEvent, Transaction } from '@zollify/shared';
 
 /**
  * Roles carried forward from ZollTool unchanged. A `member` with
@@ -31,6 +31,8 @@ export interface AccountSnapshot {
   allowedEventIds: string[] | null;
   /** Account-wide profile shared by every device: who the booth is. */
   profile: AccountProfile;
+  /** Leads the store (its lead admin, or the server owner in their own account): may wipe or delete it. Absent from older servers. */
+  lead?: boolean;
 }
 
 // ── Shell contributions ─────────────────────────────────────────────────────
@@ -188,11 +190,33 @@ export interface TillLine {
   commissionPct?: number;
   ref?: { kind: string; id: string };
   /**
+   * Who the line is for, for the seller's eyes only: shown beside the name in
+   * the cart and never written into the sale, the receipt or the customer
+   * display. A sale is kept for years and cannot be erased, so a person is
+   * only ever the `ref` - see `till.describeLines`.
+   */
+  person?: string;
+  /**
    * Printed on the receipt as a QR code with `label` under it, and linked
    * from the online receipt - where the customer follows what they paid for.
    */
   link?: SaleLineLink;
 }
+
+/**
+ * What the module behind a sale line's `ref` can say about it right now. Read
+ * live and never stored with the sale: once the person is erased, or the page
+ * gone, there is simply nothing to say.
+ */
+export interface SaleLineDetail {
+  /** Who it was for - a member, a participant - for the seller's screen. */
+  person?: string;
+  /** A page for the customer (a commission to follow), for the receipt of the moment. Must not be kept. */
+  link?: SaleLineLink;
+}
+
+/** See `Sdk.beforeSignOut`: hands over what it can within `budgetMs`, then says what would be lost, or null. */
+export type SignOutGuard = (budgetMs: number) => Promise<string | null>;
 
 /** A line a module put in the cart, as it stands now. */
 export interface TillLineInfo {
@@ -262,11 +286,13 @@ export interface SaleEvent {
      */
     method?: 'cash' | 'card' | 'split' | 'free' | (string & {});
     /** How the total was made up when more than one way paid (a split). */
-    legs?: { kind: 'cash' | 'card'; amount: number; provider?: string; settled?: CardSettlement }[];
+    legs?: { kind: 'cash' | 'card'; amount: number; provider?: string; settled?: CardSettlement; rateSource?: CardRateSource }[];
     txRef?: string;
     cardBrand?: string;
     /** The card was charged in another currency than `currency` - see PaymentLeg.settled. */
     settled?: CardSettlement;
+    /** Which rate the card was charged at, when cards are charged in the base currency ('market' or 'none'). */
+    rateSource?: CardRateSource;
     /** Cash handed over, when the seller counted it; change follows from it. */
     cashReceived?: number;
   };
@@ -277,6 +303,13 @@ export interface CoreEvents {
   'catalog:changed': { productIds: string[] };
   'event:activated': { eventId: string | null };
   'sync:completed': { at: number; pulled: number; pushed: number };
+  /**
+   * Lines of sales this device holds were taken out for a person a module
+   * erased (a loyalty member, say - the server's redaction, on any device).
+   * The refs those lines had, so a module can drop what it keeps about that
+   * person on this device too.
+   */
+  'sale:lines-redacted': { refs: SaleLineRef[] };
   /**
    * Someone opened a notification under the bell. Announced after the shell
    * has navigated to its link, so a module whose screen was already open can
@@ -621,6 +654,15 @@ export interface Sdk {
   /** Current account and user. Returns a snapshot; use `onAccountChange` to react. */
   account(): AccountSnapshot | null;
   onAccountChange(handler: (account: AccountSnapshot | null) => void): Unsubscribe;
+  /**
+   * Called when someone signs this device out, before its data goes: hand
+   * the server what only this device still holds, within `budgetMs`, and
+   * resolve to what would be lost if that failed - in plain words, for the
+   * person signing out - or null when nothing would be. They may then wait
+   * instead. Not called when a removed device is wiped. One per module.
+   * Absent on older shells, so call it guarded.
+   */
+  beforeSignOut?(guard: SignOutGuard): Unsubscribe;
 
   /**
    * A shared till: several people unlock this device with their own PIN.
@@ -655,8 +697,8 @@ export interface Sdk {
     deviceId(): Promise<string>;
     /** Every device that has signed in to this account - the possible targets. */
     devices(): Promise<DeviceSummary[]>;
-    sendPayment(msg: PaymentTriggerMessage | PaymentResultMessage): boolean;
-    onPayment(handler: (msg: PaymentTriggerMessage | PaymentResultMessage) => void): Unsubscribe;
+    sendPayment(msg: PaymentTriggerMessage | PaymentResultMessage | PaymentCancelMessage): boolean;
+    onPayment(handler: (msg: PaymentTriggerMessage | PaymentResultMessage | PaymentCancelMessage) => void): Unsubscribe;
   };
 
   /**
@@ -687,6 +729,14 @@ export interface Sdk {
     onLookup(handler: (code: string) => Promise<TillLookup | TillHandled | null>): Unsubscribe;
     /** The till's side: ask the modules about an unknown code. First answer wins. */
     lookup(code: string): Promise<TillLookup | TillHandled | null>;
+    /**
+     * A module that put lines with a `ref` on sales: say what each of its refs
+     * stands for now, keyed by `ref.id`. Called with this module's refs only.
+     * Leave out what is unknown or erased. Absent on older shells, so call it guarded.
+     */
+    describeLines?(handler: (refs: { kind: string; id: string }[]) => Promise<Record<string, SaleLineDetail>>): Unsubscribe;
+    /** The readers' side (History, a receipt): what the modules say about these lines, by index; null where nothing. Absent on older shells. */
+    lineDetails?(items: { ref?: SaleLineRef }[]): Promise<(SaleLineDetail | null)[]>;
     /** What the sale comes to right now, as charged; null when no till is open. Absent on older shells, so call it guarded. */
     total?(): TillTotal | null;
     /** The till's side: say what the sale comes to. Only one till listens at a time. */

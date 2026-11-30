@@ -1,6 +1,7 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
 import { resetState } from './state';
+import { startOutbox, stopOutbox } from './outbox';
 
 /**
  * Tax - the books (the ZollTax port).
@@ -13,8 +14,8 @@ import { resetState } from './state';
  */
 export default defineModule({
   id: 'tax',
-  version: '0.1.0',
-  sdk: '^0.1.0',
+  version: '0.1.1',
+  sdk: '^0.1.1',
   title: 'Tax & books',
   description: 'Payment clustering, myPOS verification, Lexware booking and a per-event ledger.',
   requires: ['events'],
@@ -49,10 +50,13 @@ export default defineModule({
       minRole: 'admin',
       order: 200,
     });
+    // Quick expenses typed in without a connection go out from here, in the background.
+    startOutbox();
     sdk.log.info('tax module ready');
   },
 
   teardown() {
+    stopOutbox();
     resetState();
     clearSdk();
   },

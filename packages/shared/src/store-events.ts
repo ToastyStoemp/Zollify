@@ -86,8 +86,14 @@ export interface Signup {
   note: string;
   status: SignupStatus;
   paid: boolean;
-  /** 'public' = the sign-up page; 'store' = added by the store. */
-  source: 'public' | 'store';
+  /** 'public' = the sign-up page; 'store' = added by the store; 'till' = booked from a place sold at the till (see workshopPlaceOf). */
+  source: 'public' | 'store' | 'till';
+  /**
+   * Booked from a till sale when the workshop had no room left (or was called
+   * off): the sale already happened, so the place is the customer's, and an
+   * admin was told. Set once, by the server.
+   */
+  overbooked?: boolean;
   /** Paid through the till: a recorded, not reverted, sale settles this sign-up. Derived, never stored. */
   paidAtTill?: boolean;
   createdAt: number;
@@ -147,6 +153,45 @@ export function promoteFromWaitlist(
 
 /** What a till sale line for a sign-up refers to (TxItem.ref.kind). */
 export const SIGNUP_REF_KIND = 'workshop-signup';
+/** The cart key of a sign-up's line; the sale line's product id is `module:` plus this. */
+export const signupLineKey = (signupId: string): string => `signup:${signupId}`;
+/**
+ * A place sold at the till to someone with no booking yet - a walk-in, at a
+ * counter that may have no connection. The till mints the booking's id, and
+ * the server books the place when the sale syncs (see workshopPlaceOf): the
+ * sale is the booking request. The cart key, and so the line's product id
+ * (`module:` plus this), says which workshop; the ref says which booking.
+ */
+export const workshopPlaceLineKey = (workshopId: string, signupId: string): string => `place:${workshopId}:${signupId}`;
+const PLACE_PID_PREFIX = 'module:place:';
+/**
+ * The workshop and booking a sale line sold a place for at the till, or null
+ * when the line is anything else (a place for an existing booking included).
+ * Both halves must agree: the product id names the booking the ref names.
+ */
+export function workshopPlaceOf(item: { pid?: string; productId?: string; ref?: { moduleId?: string; kind: string; id: string } }): { workshopId: string; signupId: string } | null {
+  const pid = item.pid ?? item.productId ?? '';
+  if (!pid.startsWith(PLACE_PID_PREFIX) || item.ref?.kind !== SIGNUP_REF_KIND || (item.ref.moduleId !== undefined && item.ref.moduleId !== 'consignment')) return null;
+  const rest = pid.slice(PLACE_PID_PREFIX.length);
+  const cut = rest.lastIndexOf(':');
+  if (cut <= 0) return null;
+  const workshopId = rest.slice(0, cut);
+  const signupId = rest.slice(cut + 1);
+  return signupId && signupId === item.ref.id ? { workshopId, signupId } : null;
+}
+/** A place's sale line. Never the participant's name - the line's `ref` says whose it is while they are on file. */
+export const workshopPlaceLineName = (workshopTitle: string): string => `Workshop place - ${workshopTitle.trim() || 'workshop'}`;
+/**
+ * How long a booking (name, email, note) is kept after the day of its
+ * workshop, before the server erases it by itself. A year: a shop that holds
+ * a workshop every year invites last year's participants to the next one,
+ * and a refund or a complaint is long settled by then. Far shorter than "for
+ * ever", which is what it used to be. The sale that paid for the place stays,
+ * without the name.
+ */
+export const WORKSHOP_SIGNUP_KEEP_DAYS = 365;
+/** What such a line reads once the booking was erased, and the workshop with it may be gone. */
+export const WORKSHOP_PLACE_REDACTED_LABEL = 'Workshop place';
 
 /** The split a workshop place sold at the till carries: who shares it, and what the store keeps. */
 export function workshopLineSplit(w: Pick<Workshop, 'hostConsignorId' | 'hostSharePct'>): { consignorId?: string; commissionPct?: number } {

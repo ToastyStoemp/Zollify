@@ -1,7 +1,10 @@
+import { describeSignupLines } from './line-people';
 import { defineComponent, h } from 'vue';
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { isStore } from '@zollify/shared';
 import { clearSdk, setSdk } from './runtime';
+import { scanLabel, serverIsBack } from './till-server';
+import { placesSold, sendDetails, signOutWarning } from './till-workshops';
 import { consignors, loadConsignors, loaded, loadPlanner, loadProgramme } from './api';
 import type { Page } from './views/ConsignmentView.vue';
 
@@ -56,26 +59,22 @@ export default defineModule({
       }
       return consignors.value.filter((c) => !c.archived).map((c) => ({ id: c.id, name: c.name }));
     });
-    // An artist's label scanned at a store: share the item there if the artist has not yet.
+    // An artist's label scanned at a store: share the item there if the artist has not yet (till-server.ts bounds the wait).
     sdk.till.onLookup(async (code) => {
       const store = sdk.data.events.active();
       if (!store || !isStore(store)) return null;
-      let found: { productId: string; variantId: string | null; consignorName: string; autoShared: boolean; priced: boolean };
-      try {
-        found = await sdk.http.post('scan', { code });
-      } catch {
-        return null;
-      }
-      if (!found.priced) {
-        sdk.ui.toast(`That is ${found.consignorName}'s item, now shared here - give it a price in your currency first (Stores → Artists' items → Prices).`, { kind: 'warning', timeoutMs: 8000 });
-        return null;
-      }
-      return {
-        productId: found.productId,
-        variantId: found.variantId,
-        message: found.autoShared ? `Shared from ${found.consignorName}'s catalogue and added - they have been told.` : `Added ${found.consignorName}'s item`,
-      };
+      return scanLabel(code);
     });
+    // A sync went through, so the server answers again: stop skipping it - and
+    // hand it who the places sold here are for, now that it may have the sales.
+    sdk.events.on('sync:completed', () => {
+      serverIsBack();
+      void sendDetails();
+    });
+    // A sale with places for people at the counter went through: their details are due.
+    sdk.events.on('sale', (sale) => void placesSold(sale).catch(() => undefined));
+    // Signing out takes this device's data away: names not handed over yet go first, or the person is told.
+    sdk.beforeSignOut?.(signOutWarning);
     // Artists' setup times on the home calendar, beside the sales events.
     sdk.calendar.source(async ({ from, to }) => {
       if (sdk.account()?.role === 'member') return [];
@@ -112,6 +111,8 @@ export default defineModule({
     // Taking payment for a workshop place, right at the till.
     sdk.till.action({ id: 'workshops', label: 'Workshop', icon: 'calendar', tile: true, component: () => import('./views/TillWorkshops.vue') });
   sdk.till.action({ id: 'rent', label: 'Rent', icon: 'layers', tile: true, component: () => import('./views/TillRent.vue') });
+    // History shows who a workshop place was for while the booking exists; the sale never says.
+    sdk.till.describeLines?.(describeSignupLines);
     sdk.log.info('consignment module ready');
   },
 

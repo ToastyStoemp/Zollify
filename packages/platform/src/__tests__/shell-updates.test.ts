@@ -27,7 +27,7 @@ const reload = vi.fn(async () => {});
   isPluginAvailable: () => true,
   Plugins: { CapacitorUpdater: { current: async () => ({ bundle: { id: 'x', version: current }, native: false }), download, next, notifyAppReady: async () => ({}), reload, getNextBundle: async () => queued } },
 };
-globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ version: '1.1.0', url: '/api/shell/1.1.0/bundle.zip', integrity: 'abc', sizeBytes: 900_000 }))) as typeof fetch;
+globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ version: '1.1.0', url: '/api/shell/1.1.0/bundle.zip', integrity: 'ab'.repeat(32), sizeBytes: 900_000 }))) as typeof fetch;
 
 beforeEach(() => {
   vi.resetModules();

@@ -26,6 +26,12 @@ export const isClosedStatus = (s: CommissionStatus): boolean => s === 'collected
 
 /** What a sale line carries in `ref.kind` when it pays for a commission. */
 export const COMMISSION_REF_KIND = 'commission';
+/** The cart key of a commission's payment line; the sale line's product id is `module:` plus this. */
+export const commissionLineKey = (commissionId: string): string => `commission:${commissionId}`;
+/** A commission payment's sale line: "Commission deposit - Dog portrait". No customer, and no tracking link. */
+export const commissionLineName = (kind: string, title: string): string => `Commission ${kind.trim().toLowerCase() || 'payment'} - ${title.trim() || 'commission'}`;
+/** What such a line reads once its customer was erased. */
+export const COMMISSION_REDACTED_LABEL = 'Commission payment';
 
 /** A commission's public link is the account's origin plus this path and the token. */
 export const COMMISSION_PUBLIC_PATH = '/p/commissions/';
@@ -191,6 +197,17 @@ export function nextStatuses(from: CommissionStatus): CommissionStatus[] {
 
 export const DEFAULT_KEEP_CUSTOMER_DAYS = 30;
 
+/**
+ * What a helper - staff tied to some events - sees of commissions, as the
+ * store's admins decide. `none`: commissions are closed to them. `name`: the
+ * commissions with the customer's name only, to hand the work to the right
+ * person. `contact`: the name, email and phone on those commissions, for a
+ * helper asked to reach out. Never the customer book itself (list, search,
+ * export, erasure): that stays with the store's staff and admins.
+ */
+export const COMMISSION_HELPER_ACCESS = ['none', 'name', 'contact'] as const;
+export type CommissionHelperAccess = (typeof COMMISSION_HELPER_ACCESS)[number];
+
 /** Where the owner says people collect from; shown on the tracking page. */
 export const CommissionSettingsSchema = z.object({
   /** Shown as the sender of the page; falls back to the account's name. */
@@ -209,6 +226,8 @@ export const CommissionSettingsSchema = z.object({
   requestIntro: z.string().trim().max(1000).default(''),
   /** At the till: a deposit first (the deposit field is offered), or the full price at once (it is not). */
   paymentMode: z.enum(COMMISSION_PAYMENT_MODES).default('deposit'),
+  /** What helpers tied to an event see of commissions (COMMISSION_HELPER_ACCESS); the name only until an admin says otherwise. */
+  helperAccess: z.enum(COMMISSION_HELPER_ACCESS).default('name'),
 });
 export type CommissionSettings = z.infer<typeof CommissionSettingsSchema>;
 

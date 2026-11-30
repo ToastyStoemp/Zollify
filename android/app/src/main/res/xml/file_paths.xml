@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  What the app's FileProvider (<applicationId>.fileprovider) may hand to
+  another app - these three folders and nothing else:
+  - shared/  receipts, exports and tickets shared or opened (FileSharePlugin.kt)
+  - updates/ the downloaded APK, for the system installer (UpdaterPlugin.kt)
+  - Pictures/ in the app's own external files folder: where Capacitor's file
+    input has the camera app write a product photo (BridgeWebChromeClient
+    createImageFile, same authority). Local notifications have a provider of
+    their own.
+  Before 6.0 this listed "." of external storage and of the cache: every file
+  either could name was shareable.
+-->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <cache-path name="shared" path="shared/" />
+    <cache-path name="updates" path="updates/" />
+    <external-files-path name="camera" path="Pictures/" />
 </paths>

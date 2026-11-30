@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ACTION_LABELS, daysBetween, dueIn, leadLabel, localIsoDay, normalizeLeadDays, type TaxDeadline } from '@zollify/shared';
-import { Icon } from '@zollify/ui';
+import { Icon, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 import { doneSet, loadState, offline, setDone, state } from '../api';
 import { groupDeadlines } from '../list';
 
@@ -95,12 +95,13 @@ const sections = computed(() =>
       <article v-for="s in sections" :key="s.key" :class="['card', s.key]">
         <h2>{{ s.title }}</h2>
         <ul class="list">
-          <li v-for="d in s.items" :key="d.id">
+          <ZCollapsible v-for="d in s.items" :key="d.id" :open="open === d.id" @update:open="open = $event ? d.id : null">
+          <li>
             <label class="tick" :title="`Tick off ${d.title} as filed`">
               <input type="checkbox" :disabled="busy === d.id || offline" :aria-label="`Mark ${d.title} filed`" @change="tick(d, true)" />
               <span>Filed</span>
             </label>
-            <button type="button" class="row" :aria-expanded="open === d.id" @click="open = open === d.id ? null : d.id">
+            <ZCollapsibleTrigger><button type="button" class="row">
               <span class="when">
                 <strong>{{ fmtDay(d.due) }}</strong>
                 <small :class="{ bad: d.due < today, warn: d.due >= today && daysBetween(today, d.due) <= 3 }">{{ dueIn(d.due, today) }}</small>
@@ -110,21 +111,23 @@ const sections = computed(() =>
                 <small>{{ ACTION_LABELS[d.action] }}<template v-if="d.where"> · {{ d.where }}</template><template v-if="d.custom"> · your own</template></small>
               </span>
               <Icon :name="open === d.id ? 'chevron-up' : 'chevron-down'" :size="14" />
-            </button>
-            <div v-if="open === d.id" class="detail">
+            </button></ZCollapsibleTrigger>
+            <ZCollapsibleContent><div class="detail">
               <p v-if="d.detail">{{ d.detail }}</p>
               <router-link v-if="smeReportLink(d)" :to="smeReportLink(d)!" class="figures">Open the figures for {{ d.period }}</router-link>
               <p v-if="d.statutory !== d.due" class="hint">The law says {{ fmtDay(d.statutory) }}; that is not a working day, so it moves to {{ fmtDay(d.due) }}.</p>
-            </div>
+            </div></ZCollapsibleContent>
           </li>
+          </ZCollapsible>
         </ul>
       </article>
 
-      <article v-if="groups.done.length" class="card">
-        <button type="button" class="quiet toggle" @click="showDone = !showDone">
+      <ZCollapsible v-if="groups.done.length" v-model:open="showDone">
+      <article class="card">
+        <ZCollapsibleTrigger><button type="button" class="quiet toggle">
           Show done ({{ groups.done.length }}) <Icon :name="showDone ? 'chevron-up' : 'chevron-down'" :size="14" />
-        </button>
-        <ul v-if="showDone" class="list done">
+        </button></ZCollapsibleTrigger>
+        <ZCollapsibleContent><ul class="list done">
           <li v-for="d in groups.done" :key="d.id">
             <label class="tick" :title="`Untick ${d.title}: not filed after all`">
               <input type="checkbox" checked :disabled="busy === d.id || offline" :aria-label="`Mark ${d.title} not filed`" @change="tick(d, false)" />
@@ -135,8 +138,9 @@ const sections = computed(() =>
               <span class="what"><span class="title">{{ d.title }}</span></span>
             </span>
           </li>
-        </ul>
+        </ul></ZCollapsibleContent>
       </article>
+      </ZCollapsible>
 
       <p class="hint small">Worked out from the rules in law, not tax advice. Your tax office or advisor has the final word on your dates.</p>
     </template>

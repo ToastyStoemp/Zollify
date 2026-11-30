@@ -26,6 +26,7 @@ import {
 } from '@zollify/shared';
 import {
   decodeUpload,
+  erased,
   issueChallenge,
   makeSecretBox,
   parseProfile,
@@ -36,9 +37,10 @@ import {
   type ServerModule,
 } from '@zollify/server-core';
 import { POW_SOLVER_JS } from './pow-client';
+import { commissionFollowLinks } from './commissions';
 import { nextPublicEvents } from './public-events';
-import { migrateSmartpos, registerSmartpos, registerSmartposPublic, smartposApps } from './smartpos';
-import { SUMUP_TABLES, migrateSumupCloud, registerSumupCloud, registerSumupCloudPublic, sumupLinks } from './sumup-cloud';
+import { SMARTPOS_ACCOUNT_TABLES, migrateSmartpos, registerSmartpos, registerSmartposPublic, smartposApps } from './smartpos';
+import { SUMUP_ACCOUNT_TABLES, migrateSumupCloud, registerSumupCloud, registerSumupCloudPublic, sumupLinks } from './sumup-cloud';
 
 /**
  * Online receipts - the server half of the POS module's receipt QR code.
@@ -321,12 +323,24 @@ function paymentLabel(tx: Transaction, kind: 'cash' | 'card', cardBrand?: string
   return cardBrand ? `Card · ${String(cardBrand).slice(0, 30)}` : 'Card';
 }
 
+/**
+ * Pages the sale's lines point the customer to. Sales no longer hold such a
+ * link (it is the customer's secret, and a sale is never erased): `live` is
+ * what the modules behind the lines' refs say now. Links older sales stored
+ * are still honoured, until a redaction takes them out.
+ */
+function followLinks(tx: Transaction, live: NonNullable<PublicReceipt['follow']>): NonNullable<PublicReceipt['follow']> {
+  const stored = receiptLinksOf(tx.items ?? []);
+  return [...stored, ...live.filter((l) => !stored.some((s) => s.path === l.path))];
+}
+
 /** The whitelist. Anything not copied here does not leave the server. */
 export function publicReceipt(
   tx: Transaction,
-  extra: { seller: PublicReceipt['seller']; event: string; branding?: Branding; footer?: Pick<PublicReceipt, 'links' | 'nextEvents'> },
+  extra: { seller: PublicReceipt['seller']; event: string; branding?: Branding; footer?: Pick<PublicReceipt, 'links' | 'nextEvents'>; follow?: PublicReceipt['follow'] },
 ): PublicReceipt {
   const rows = vatBreakdown(tx);
+  const follow = tx.revertedAt ? [] : followLinks(tx, extra.follow ?? []);
   const exempt = tx.tax?.exempt === true;
   return {
     // An exempt sale shows its exemption, not a VAT number - as on paper.
@@ -349,7 +363,7 @@ export function publicReceipt(
     status: tx.revertedAt ? 'voided' : 'paid',
     ...(tx.testRun ? { test: true } : {}),
     // Only what receiptLinksOf accepts - a public page of this server - and none on a cancelled sale.
-    ...(!tx.revertedAt && receiptLinksOf(tx.items ?? []).length ? { follow: receiptLinksOf(tx.items ?? []) } : {}),
+    ...(follow.length ? { follow } : {}),
     brand: {
       // Inline, so the logo needs no URL of its own that could name the account.
       logo: extra.branding?.logo ? `data:image/png;base64,${extra.branding.logo}` : undefined,
@@ -606,9 +620,12 @@ export const receiptsServerModule = (jwtSecret: string, box = makeSecretBox(jwtS
     migrateSmartpos(db);
     migrateSumupCloud(db);
   },
-  onAccountDeleted: (db, accountId) => {
-    for (const t of ['pos_branding', 'pos_receipt_socials', 'smartpos_apps', 'smartpos_links', 'smartpos_payments', 'smartpos_states', ...SUMUP_TABLES]) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
-  },
+  accountData: [
+    erased('pos_branding', 'Receipt logo and footer', 'merchant', 'rows'),
+    erased('pos_receipt_socials', 'Social links printed on receipts', 'merchant', 'rows'),
+    ...SMARTPOS_ACCOUNT_TABLES,
+    ...SUMUP_ACCOUNT_TABLES,
+  ],
 
   /** Signed in: the booth's receipt branding, read by every device, set by owners and admins. */
   routes: (ctx: ModuleContext) => async (app) => {
@@ -713,6 +730,7 @@ export const receiptsServerModule = (jwtSecret: string, box = makeSecretBox(jwtS
           event: eventName(ctx.db, found.accountId, found.tx.eventId),
           branding: readBranding(ctx.db, found.accountId),
           footer: footerExtras(ctx.db, found.accountId),
+          follow: commissionFollowLinks(ctx.db, found.accountId, found.tx.items ?? []),
         });
       },
     );

@@ -15,6 +15,13 @@ const config: CapacitorConfig = {
     buildOptions: { releaseType: 'APK' },
   },
   server: {
+    // Never change this. It is not a network connection - the WebView's
+    // pages are served from inside the APK - but it IS the origin that owns
+    // every device's IndexedDB and localStorage: the catalogue, the outbox of
+    // unsynced sales, the session. A different scheme is a different origin,
+    // so every installed till would start empty and its unsynced sales would
+    // be stranded where the app can no longer read them. Traffic to the
+    // server is https regardless (res/xml/network_security_config.xml).
     androidScheme: 'http',
   },
   plugins: {

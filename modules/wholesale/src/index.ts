@@ -15,7 +15,7 @@ import { loadOrders } from './api';
 export default defineModule({
   id: 'wholesale',
   version: '0.1.0',
-  sdk: '^0.1.0',
+  sdk: '^0.1.1',
   title: 'Wholesale',
   description: 'Trade prices and tiers, a catalogue to hand out, trade customers and their orders - reserving stock while open and selling it when shipped.',
   requires: ['catalog', 'events'],

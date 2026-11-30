@@ -1,4 +1,15 @@
-import { fmtPrice, round2 } from '@zollify/shared';
+import { COMMISSION_REF_KIND, commissionLineKey, commissionLineName, fmtPrice, round2 } from '@zollify/shared';
+import type { TillLine } from '@zollify/sdk';
+
+/**
+ * A commission payment, as the till sells it. The line says what is paid and
+ * refers to the commission by id. It holds no customer and no link: the
+ * tracking page's address is the customer's secret, and a sale - copied to
+ * every device, never erased - is no place for it (see line-links.ts).
+ */
+export function commissionTillLine(c: { id: string; title: string }, kind: string, amount: number): TillLine {
+  return { key: commissionLineKey(c.id), name: commissionLineName(kind, c.title), qty: 1, unitPrice: amount, ref: { kind: COMMISSION_REF_KIND, id: c.id } };
+}
 
 /**
  * What to do when the seller taps "Add to the sale" for a commission. Pure, so

@@ -1,4 +1,5 @@
 /** Core's shared domain - the catalogue, sales events and the sync outbox. */
+export { registerLineDescriber, refreshLineDetails, lineDetailOf, lineDetails, forgetLineDetails } from './line-details';
 export { openCoreDb, closeCoreDb, deleteCoreDb, coreDbName, type CoreDb, type OutboxOp, type SettingRow, type ImageRec } from './db';
 export {
   loadCatalog,
@@ -93,6 +94,7 @@ export {
   type RestoreResult,
   wipeAccountData,
 } from './backup';
+export { accountExportsMade, accountRetention, downloadAccountExport, retentionRefusal, type RetentionVerdict } from './account-export';
 export {
   loadDiscounts,
   discountsLoaded,

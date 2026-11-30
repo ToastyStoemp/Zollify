@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { fmtPrice } from '@zollify/shared';
-import { Icon } from '@zollify/ui';
+import { Icon, ZSegmented, type ChoiceOption } from '@zollify/ui';
 import { api, type Expense, type YearMaterials } from '../api';
 import { sdk } from '../runtime';
 import { yearChange, yearReview, yearsWithData, type YearBlock } from '../year';
@@ -23,6 +23,8 @@ const transactions = computed(() => sdk().data.transactions.recent());
 const events = computed(() => sdk().data.events.list());
 const years = computed(() => yearsWithData(transactions.value, expenses.value));
 const year = ref(new Date().getFullYear());
+/** The year row: one choice over the same report, so radio buttons, not tabs. */
+const yearOptions = computed<ChoiceOption[]>(() => years.value.map((y) => ({ value: String(y), label: String(y) })));
 
 onMounted(async () => {
   try {
@@ -77,9 +79,7 @@ const print = (): void => window.print();
       <button type="button" class="quiet noprint" @click="print"><Icon name="printer" :size="14" /> Print</button>
     </header>
 
-    <div class="chips noprint" role="tablist" aria-label="Year">
-      <button v-for="y in years" :key="y" type="button" class="chip" role="tab" :class="{ on: y === year }" :aria-selected="y === year" @click="year = y">{{ y }}</button>
-    </div>
+    <ZSegmented look="chips" class="noprint" :model-value="String(year)" :options="yearOptions" label="Year" @update:model-value="year = Number($event)" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="!loaded" class="hint">Loading…</p>
     <p v-else-if="empty" class="empty">Nothing sold or spent in {{ year }} yet.</p>
@@ -172,8 +172,9 @@ h2 { margin: 0; font-size: 1.05rem; }
 .lede, .hint, .empty { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .9rem; max-width: 70ch; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; }
 .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
-.chip { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
-.chip.on { background: var(--zfy-accent, #0e7c66); color: #fff; }
+/* The years are drawn by ZSegmented, a level below this file's scope: hence :deep. */
+.chips :deep(.chip) { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
+.chips :deep(.chip.on) { background: var(--zfy-accent, #0e7c66); color: #fff; }
 .good { color: var(--zfy-accent-ink, #0a5a4a); }
 .bad { color: var(--zfy-danger, #c6512f); }
 .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .6rem; }

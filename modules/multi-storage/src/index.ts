@@ -11,7 +11,7 @@ import { loadStorage, loaded, resetStorage } from './state';
 export default defineModule({
   id: 'multi-storage',
   version: '0.1.0',
-  sdk: '^0.1.0',
+  sdk: '^0.1.1',
   title: 'Storage locations',
   description: 'Keep stock at more than one place - a storage unit, the studio - sell from the one each device is at, and know what to fetch from where for each event.',
   requires: ['catalog'],

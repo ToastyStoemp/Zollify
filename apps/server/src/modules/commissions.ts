@@ -4,7 +4,9 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   COMMISSION_PUBLIC_PATH,
+  COMMISSION_REDACTED_LABEL,
   COMMISSION_REF_KIND,
+  commissionLineKey,
   COMMISSION_STATUS_LABEL,
   COMMISSION_TOKEN_RE,
   CommissionCreateSchema,
@@ -25,15 +27,16 @@ import {
   owedByCurrency,
   type Commission,
   type CommissionPayment,
+  type CommissionHelperAccess,
   type CommissionSettings,
   type CommissionTotals,
   type BriefPicture,
   type PublicCommission,
   type Transaction,
 } from '@zollify/shared';
-import { isEnabled, reduceTransactions, type ModuleContext, type PublicModuleContext, type ServerModule } from '@zollify/server-core';
+import { erased, isEnabled, redactSaleLines, reduceTransactions, runLinkCleanup, type LinkCleanup, type ModuleContext, type PublicModuleContext, type RedactionTarget, type ServerModule, withoutCredentials, withUser, type RequestIdentity, audit } from '@zollify/server-core';
 import { renderCommission, renderNotFound } from './commissions-page';
-import { deleteCustomerSide, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
+import { CUSTOMER_SIDE_ACCOUNT_TABLES, CUSTOMER_SIDE_SERVER_TABLES, eraseCustomerFiles, migrateCustomerSide, picturesOf, pushCount, pushUpdate, registerCustomerSide, registerOwnerSide, testSubject, type CommissionDeps } from './commissions-customer';
 
 /**
  * Commissions - the server half.
@@ -104,6 +107,21 @@ export function migrate(db: Database.Database): void {
   `);
   migrateCustomers(db);
   migrateCustomerSide(db);
+}
+
+/**
+ * The tracking pages of the commissions a sale's lines pay for, for the
+ * customer's online receipt. Read from the commission itself each time: a
+ * sale never holds the page's token (it could not be taken back out), and an
+ * erased customer's commission points nowhere.
+ */
+export function commissionFollowLinks(db: Database.Database, accountId: string, items: Pick<Transaction['items'][number], 'ref'>[]): { label: string; path: string }[] {
+  const ids = [...new Set(items.flatMap((i) => (i?.ref?.moduleId === MODULE_ID && i.ref.kind === COMMISSION_REF_KIND ? [i.ref.id] : [])))];
+  return ids.flatMap((id) => {
+    const row = rowOf(db, accountId, id);
+    if (!row?.token || parse(row).customerErasedAt) return [];
+    return [{ label: 'Follow your commission', path: `${COMMISSION_PUBLIC_PATH}${row.token}` }];
+  });
 }
 
 // ── Storage ─────────────────────────────────────────────────────────────────
@@ -262,12 +280,55 @@ export function migrateCustomers(db: Database.Database, now = Date.now()): numbe
   return made;
 }
 
-/** Erases a customer and clears the personal free text on every commission of theirs. Returns the commissions touched. */
-function eraseCustomer(db: Database.Database, accountId: string, customerId: string, now: number): number {
+/**
+ * The one-off clean-up of tracking links in sales already recorded.
+ *
+ * Tills used to put a commission's tracking page on its payment line, and
+ * that page's address is the token that opens it. Sales made since refer to
+ * the commission by id; this takes the link off the older ones, for every
+ * account, customer erased or not. Only the link: the line's label is left
+ * as it was written. A label is the kind of payment and the commission's
+ * title, which the shop typed and the commission itself still shows - it is
+ * not the secret, and where it happens to name the customer it goes when the
+ * customer is erased (eraseCustomer), which knows the name to look for. This
+ * job knows no names and does not guess.
+ */
+export const TRACKING_LINK_CLEANUP: LinkCleanup = {
+  name: 'commission-tracking-links-v1',
+  moduleId: MODULE_ID,
+  kind: COMMISSION_REF_KIND,
+  pidPrefix: `module:${commissionLineKey('')}`,
+  what: 'commission tracking link',
+};
+
+/** How commissionLineName starts: a payment line already written without a link or a name is left as it is. */
+const PAYMENT_NEUTRAL_PREFIX = 'Commission ';
+
+/**
+ * The payment lines of a commission on past sales, for the redaction: found
+ * by the line's ref, or by its product id on sales older than refs. Their
+ * link - the tracking page's token - always goes; the label too when it is in
+ * the old form or holds the customer's name.
+ */
+function paymentLinesOf(commissionId: string, personal: string[]): RedactionTarget {
+  return { moduleId: MODULE_ID, kind: COMMISSION_REF_KIND, refId: commissionId, pid: `module:${commissionLineKey(commissionId)}`, label: COMMISSION_REDACTED_LABEL, keepPrefix: PAYMENT_NEUTRAL_PREFIX, personal };
+}
+
+/**
+ * Erases a customer and clears the personal free text on every commission of
+ * theirs - and, in the same transaction, takes the tracking link (and any
+ * name) off the sale lines that paid for them; the sales themselves stay as
+ * the books need them (server-core redaction.ts). Returns the commissions
+ * touched. `by` is the admin who asked; null when the retention rule did.
+ */
+function eraseCustomer(db: Database.Database, accountId: string, customerId: string, now: number, by: string | null = null): number {
   let touched = 0;
   db.transaction(() => {
-    for (const { c } of commissionsOf(db, accountId)) {
-      if (c.customerId !== customerId) continue;
+    const customer = customerRow(db, accountId, customerId);
+    const personal = customer ? [customer.name, customer.email] : [];
+    const theirs = commissionsOf(db, accountId).filter(({ c }) => c.customerId === customerId);
+    redactSaleLines(db, { accountId, what: 'commission customer', by, targets: theirs.map(({ c }) => paymentLinesOf(c.id, personal)) }, now);
+    for (const { c } of theirs) {
       save(db, accountId, eraseCommission(c, now));
       eraseCustomerFiles(db, accountId, c.id);
       touched++;
@@ -436,6 +497,15 @@ function ownerView(req: FastifyRequest, c: Commission, token: string, totals: Co
   };
 }
 
+/**
+ * A commission as a helper closed out of commissions sees it: enough to take
+ * a payment at the till - what it is, its price, what is paid, its link for
+ * the receipt - and nothing about the customer or what was said with them.
+ */
+function tillOnly<T extends ReturnType<typeof ownerView>>(view: T): T {
+  return { ...view, customerName: '', email: '', phone: '', description: '', brief: null, notes: '', updates: [], pictures: [], pushDevices: 0 };
+}
+
 /** The single place that decides what the customer's page may know. */
 export function publicView(c: Commission, totals: CommissionTotals, settings: CommissionSettings, shop: string, pictures: BriefPicture[] = [], hasEmail = false, mailEnabled = false): PublicCommission {
   const pickup = { name: settings.pickupName, address: settings.pickupAddress, note: settings.pickupNote };
@@ -532,10 +602,13 @@ export const commissionsServerModule: ServerModule = {
   // Settings, link replacement and erasure are admin-only below.
   minRole: 'member',
   migrate,
-  onAccountDeleted: (db, accountId) => {
-    for (const t of ['commissions', 'commission_customers', 'commissions_settings']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
-    deleteCustomerSide(db, accountId);
-  },
+  accountData: [
+    erased('commissions', 'Commissions: the brief, price, status and the customer it is for', 'customers', withoutCredentials('token')),
+    withUser(erased('commission_customers', 'Returning commission customers: name, email, phone', 'customers', 'rows'), { retain: { reason: "The email here is a customer's, not a login's: a customer record is not staff access and follows the customer retention rules", period: 'as the customer retention setting says' } }, 'email = @email'),
+    erased('commissions_settings', 'How the booth takes commissions', 'merchant', 'rows'),
+    ...CUSTOMER_SIDE_ACCOUNT_TABLES,
+  ],
+  serverTables: CUSTOMER_SIDE_SERVER_TABLES,
   // Test data cleared (test mode): the test commissions go with the test sales.
   onOps: (svc, accountId, ops) => {
     if (ops.some((o) => o.type === 'tx.test.clear')) clearTestCommissions(svc.db, accountId);
@@ -548,6 +621,29 @@ export const commissionsServerModule: ServerModule = {
     const adminOnly = (role: string) => role === 'member';
     const forbidden = { error: 'forbidden', message: 'Only an admin can do that.' };
 
+    // A helper tied to events is at one booth for a weekend, not the shop's staff. What they
+    // see of commissions is the admins' call (settings `helperAccess`): nothing, the customer's
+    // name to hand the work to the right person (the default), or name, email and phone on the
+    // commissions they open, for a helper asked to reach out. Never the customer book itself:
+    // no list, no search, no record, no picking from it - whatever the setting.
+    const isHelper = (who: RequestIdentity): boolean => who.allowedEventIds !== null;
+    const notForHelpers = { error: 'forbidden', message: 'The customer book is not available to helpers tied to an event.' };
+    const closedToHelpers = { error: 'helpers_closed', message: 'Commissions are not open to helpers at this store - an admin decides this in the commission settings.' };
+    /** What this caller sees of commissions: everything for staff and admins, else what the admins set for helpers. */
+    const accessOf = (who: RequestIdentity): CommissionHelperAccess | 'all' => (isHelper(who) ? readSettings(db, who.accountId).helperAccess : 'all');
+    const contactSeenBy = <T extends Contact>(who: RequestIdentity, contact: T | null): T | null => (contact && accessOf(who) === 'name' ? { ...contact, email: '', phone: '' } : contact);
+
+    // A helper the admins closed commissions to is refused everything here but the settings,
+    // which say why (and hold no customer), and the list the till's commission sheet reads -
+    // a payment is still taken at the booth, without anything about who it is for
+    // (tillOnly below). One hook, so a route added later cannot forget it.
+    app.addHook('preHandler', async (req, reply) => {
+      if (req.method === 'GET' && req.routeOptions.url?.endsWith('/settings')) return undefined;
+      if (req.method === 'GET' && req.routeOptions.url?.endsWith('/commissions')) return undefined;
+      if (accessOf(ctx.identity(req)) === 'none') return reply.code(403).send(closedToHelpers);
+      return undefined;
+    });
+
     const contactOfCommission = (accountId: string, c: Commission): Contact | null => {
       const row = c.customerId ? customerRow(db, accountId, c.customerId) : undefined;
       return contactFor(c, row ? new Map([[row.id, row]]) : new Map());
@@ -555,7 +651,7 @@ export const commissionsServerModule: ServerModule = {
 
     /** One commission as the owner's screens get it, with its customer looked up. */
     const viewOf = (req: FastifyRequest, accountId: string, c: Commission, token: string) => {
-      return ownerView(req, c, token, totalsFor(db, accountId, [c]).get(c.id)!, contactOfCommission(accountId, c), db, accountId);
+      return ownerView(req, c, token, totalsFor(db, accountId, [c]).get(c.id)!, contactSeenBy(ctx.identity(req), contactOfCommission(accountId, c)), db, accountId);
     };
 
     // The server also sweeps at startup and every few hours; see `sweepCustomers`.
@@ -569,7 +665,16 @@ export const commissionsServerModule: ServerModule = {
     app.addHook('onReady', async () => sweep());
     const timer = setInterval(sweep, SWEEP_MS);
     timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    // In steps, in the background: a large log must not hold the server's start. Carries on after a restart.
+    let closing = false;
+    // A failure must be seen: the job stops where it failed and tries again at the next start, and a
+    // step that fails every time would otherwise leave links in place with nobody the wiser.
+    const cleanupFailed = (err: unknown): void => app.log.error({ err }, 'Commission tracking-link clean-up stopped; it carries on at the next start');
+    app.addHook('onReady', async () => void runLinkCleanup(db, TRACKING_LINK_CLEANUP, { stop: () => closing }).catch(cleanupFailed));
+    app.addHook('onClose', async () => {
+      closing = true;
+      clearInterval(timer);
+    });
 
     app.get<{ Querystring: { test?: string } }>('/commissions', async (req) => {
       const who = ctx.identity(req);
@@ -578,8 +683,9 @@ export const commissionsServerModule: ServerModule = {
       const rows = commissionsOf(db, who.accountId).filter((r) => !!r.c.test === test);
       const totals = totalsFor(db, who.accountId, rows.map((r) => r.c));
       const customers = customerMap(db, who.accountId);
+      const view = (r: (typeof rows)[number]) => ownerView(req, r.c, r.token, totals.get(r.c.id)!, contactSeenBy(who, contactFor(r.c, customers)), db, who.accountId);
       return {
-        commissions: rows.map((r) => ownerView(req, r.c, r.token, totals.get(r.c.id)!, contactFor(r.c, customers), db, who.accountId)),
+        commissions: rows.map((r) => (accessOf(who) === 'none' ? tillOnly(view(r)) : view(r))),
         settings: readSettings(db, who.accountId),
         emailEnabled: ctx.mail.enabled,
       };
@@ -600,12 +706,15 @@ export const commissionsServerModule: ServerModule = {
       const now = Date.now();
       // An existing customer, or a new one typed in the same form. A new one that looks like
       // someone we already have is offered back first; nothing is merged without the seller's say.
+      // Picking from the customer book is not for helpers: they type the customer in.
+      if (customerId && isHelper(who)) return reply.code(403).send(notForHelpers);
       let customer = customerId ? customerRow(db, who.accountId, customerId) : undefined;
       if (customerId && !customer) return reply.code(400).send(bad('That customer no longer exists.'));
       if (!customer && typedIn) {
         const matches = findDuplicates(typedIn, customersOf(db, who.accountId));
         if (matches.length && !forceNewCustomer) {
-          return reply.code(409).send({ error: 'customer_exists', message: 'A customer with this email or phone number already exists.', matches: matches.map(contactOf) });
+          // A helper is told there is a match, not who: the offer would otherwise answer "whose number is this?".
+          return reply.code(409).send({ error: 'customer_exists', message: 'A customer with this email or phone number already exists.', matches: isHelper(who) ? [] : matches.map(contactOf) });
         }
         customer = { id: randomUUID(), ...typedIn, keepFrom: 0, createdAt: now, updatedAt: now };
       }
@@ -627,7 +736,7 @@ export const commissionsServerModule: ServerModule = {
         if (!customerRow(db, who.accountId, customer!.id)) insertCustomer(db, who.accountId, customer!);
         save(db, who.accountId, c, token);
       })();
-      return reply.code(201).send(ownerView(req, c, token, commissionTotals(c.price, []), customer!, db, who.accountId));
+      return reply.code(201).send(ownerView(req, c, token, commissionTotals(c.price, []), contactSeenBy(who, customer!), db, who.accountId));
     });
 
     app.put<{ Params: { id: string } }>('/commissions/:id', async (req, reply) => {
@@ -719,8 +828,9 @@ export const commissionsServerModule: ServerModule = {
     });
 
     /** Search as you type, for picking a customer on a new commission. Name, email or phone. */
-    app.get<{ Querystring: { q?: string; test?: string } }>('/customers/search', { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } }, async (req) => {
+    app.get<{ Querystring: { q?: string; test?: string } }>('/customers/search', { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } }, async (req, reply) => {
       const who = ctx.identity(req);
+      if (isHelper(who)) return reply.code(403).send(notForHelpers);
       const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
       if (q.trim().length < 2) return { customers: [] };
       // Someone only made in test mode is only offered in test mode.
@@ -728,8 +838,9 @@ export const commissionsServerModule: ServerModule = {
       return { customers: searchCustomers(db, who.accountId, q, SEARCH_LIMIT + hidden.size).filter((r) => !hidden.has(r.id)).slice(0, SEARCH_LIMIT).map(contactOf) };
     });
 
-    app.get<{ Querystring: { q?: string; test?: string } }>('/customers', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
+    app.get<{ Querystring: { q?: string; test?: string } }>('/customers', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => {
       const who = ctx.identity(req);
+      if (isHelper(who)) return reply.code(403).send(notForHelpers);
       const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
       const days = readSettings(db, who.accountId).keepCustomerDays;
       const wanted = new Set(searchCustomers(db, who.accountId, q, MAX_CUSTOMER_LIST).map((r) => r.id));
@@ -742,6 +853,7 @@ export const commissionsServerModule: ServerModule = {
 
     app.get<{ Params: { id: string } }>('/customers/:id', async (req, reply) => {
       const who = ctx.identity(req);
+      if (isHelper(who)) return reply.code(403).send(notForHelpers);
       const days = readSettings(db, who.accountId).keepCustomerDays;
       const state = erasureStates(db, who.accountId, Date.now(), days).find((s) => s.customer.id === req.params.id);
       if (!state) return reply.code(404).send({ error: 'not_found' });
@@ -758,6 +870,7 @@ export const commissionsServerModule: ServerModule = {
     /** Corrects a customer's details. Staff may: a typo in a phone number is everyday work. */
     app.put<{ Params: { id: string } }>('/customers/:id', async (req, reply) => {
       const who = ctx.identity(req);
+      if (isHelper(who)) return reply.code(403).send(notForHelpers);
       const body = CustomerInputSchema.safeParse(req.body);
       if (!body.success) return reply.code(400).send(bad(body.error.issues[0]?.message ?? 'That customer is not valid.'));
       const res = db
@@ -775,9 +888,10 @@ export const commissionsServerModule: ServerModule = {
       let erased = 0;
       for (const s of erasureStates(db, who.accountId, now, readSettings(db, who.accountId).keepCustomerDays)) {
         if (s.decision.needed) continue;
-        eraseCustomer(db, who.accountId, s.customer.id, now);
+        eraseCustomer(db, who.accountId, s.customer.id, now, who.userId);
         erased++;
       }
+      if (erased) audit(db, req, 'commission.customer_erased', { detail: `${erased} closed customers` });
       return { erased };
     });
 
@@ -789,7 +903,9 @@ export const commissionsServerModule: ServerModule = {
       const state = erasureStates(db, who.accountId, Date.now(), days).find((s) => s.customer.id === req.params.id);
       if (!state) return reply.code(404).send({ error: 'not_found' });
       if (state.decision.needed) return reply.code(409).send(bad('This customer still has an open commission. Collect or cancel it first.'));
-      return { ok: true, commissions: eraseCustomer(db, who.accountId, state.customer.id, Date.now()) };
+      const commissions = eraseCustomer(db, who.accountId, state.customer.id, Date.now(), who.userId);
+      audit(db, req, 'commission.customer_erased', { target: state.customer.id });
+      return { ok: true, commissions };
     });
 
     app.get('/settings', async (req) => readSettings(db, ctx.identity(req).accountId));
@@ -799,7 +915,10 @@ export const commissionsServerModule: ServerModule = {
       if (adminOnly(who.role)) return reply.code(403).send(forbidden);
       const body = CommissionSettingsSchema.safeParse(req.body);
       if (!body.success) return reply.code(400).send(bad(body.error.issues[0]?.message ?? 'Those settings are not valid.'));
+      const before = readSettings(db, who.accountId).helperAccess;
       db.prepare('INSERT INTO commissions_settings (accountId, doc) VALUES (?, ?) ON CONFLICT(accountId) DO UPDATE SET doc = excluded.doc').run(who.accountId, JSON.stringify(body.data));
+      // Who may see customers' contact details is access, so it goes on the audit trail.
+      if (before !== body.data.helperAccess) audit(db, req, 'commission.helper_access_changed', { detail: `${before} -> ${body.data.helperAccess}` });
       return body.data;
     });
   },

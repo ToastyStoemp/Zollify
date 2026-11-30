@@ -21,6 +21,13 @@ export const LOYALTY_MEMBER_REF_KIND = 'member';
 export const LOYALTY_REWARD_REF_KIND = 'reward';
 export const LOYALTY_MEMBER_LINE_KEY = 'loyalty:member';
 export const LOYALTY_REWARD_LINE_KEY = 'loyalty:reward';
+/**
+ * What the member's line is called in the sale. Never the member's name: a
+ * sale is kept for years and cannot be erased, so the person is only ever
+ * the `ref` on the line, which stops resolving once they are erased.
+ */
+/** Offline the programme's name may not be known yet: the line then reads just "Loyalty card". */
+export const loyaltyMemberLineName = (programme: string): string => (programme.trim() ? `Loyalty card - ${programme.trim()}` : 'Loyalty card');
 /** The customer's card: `/p/loyalty/c/<code>`; joining: `/p/loyalty/j/<join token>`. */
 export const LOYALTY_PUBLIC_PATH = '/p/loyalty/';
 

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { roleAtLeast, type NavGroup, type Role } from '@zollify/sdk';
+import { roleAtLeast } from '@zollify/sdk';
+import { CORE_NAV, buildSections, placeModuleEntry, sectionOf, type NavEntry, type NavSection } from './lib/nav';
 import {
   authFetch,
   currentAccount,
@@ -35,6 +36,7 @@ import ConfirmDialog from './views/ConfirmDialog.vue';
 import LockScreen from './views/LockScreen.vue';
 import FeedbackDialog from './components/FeedbackDialog.vue';
 import UpdateBanner from './components/UpdateBanner.vue';
+import GoToSearch from './components/GoToSearch.vue';
 import { Icon, ModalShell, ZSheet } from '@zollify/ui';
 import { isStore, sellsAt, type AppNotification } from '@zollify/shared';
 
@@ -63,75 +65,52 @@ function runToastAction(toast: Toast) {
   if (i >= 0) toasts.splice(i, 1);
 }
 
-type Group = NavGroup | 'addons';
-interface Entry { routeName: string; label: string; icon: string; group: Group; order: number; minRole?: Role }
-
 /**
  * Laid out the way a shop admin is: a short list of top-level sections, each
  * with an icon, and the section you are in unfolds its pages underneath. A
  * module's screen sits inside the section for the job it belongs to; the
- * seller never sees the word "module".
+ * seller never sees the word "module". Sections and placement: lib/nav.ts.
  */
-const SECTIONS: { id: Group; icon: string; label?: string }[] = [
-  { id: 'selling', icon: 'shopping-cart' },
-  { id: 'stock', icon: 'package' },
-  { id: 'events', icon: 'calendar' },
-  { id: 'stores', icon: 'store' },
-  // Several unrelated module pages share this one; it keeps its own name rather than
-  // taking its first page's, which once made the whole section read "Costs".
-  { id: 'books', icon: 'book', label: 'Books' },
-  { id: 'suppliers', icon: 'truck' },
-  { id: 'addons', icon: 'puzzle' },
-];
-
-const coreNav: Entry[] = [
-  { routeName: 'history', label: 'History', icon: 'clock', group: 'selling', order: 110 },
-  { routeName: 'cashup', label: 'Cash up', icon: 'banknote', group: 'selling', order: 115 },
-  { routeName: 'analytics', label: 'Analytics', icon: 'bar-chart', group: 'selling', order: 120 },
-  { routeName: 'catalog', label: 'Products', icon: 'package', group: 'stock', order: 20 },
-  { routeName: 'stock', label: 'Inventory', icon: 'layers', group: 'stock', order: 25 },
-  { routeName: 'discounts', label: 'Discounts', icon: 'tag', group: 'stock', order: 30, minRole: 'admin' },
-  { routeName: 'events', label: 'Events', icon: 'calendar', group: 'events', order: 10 },
-  // Heads the Stores section, above the consignment pages (200+).
-  { routeName: 'stores', label: 'Stores', icon: 'store', group: 'stores', order: 10 },
-];
-
-interface Section { id: Group; icon: string; head: Entry; /** What the sidebar calls it. */ title: string; /** Listed under the title in the sidebar. */ children: Entry[]; /** Every page, once - for the phone's chip row. */ pages: Entry[] }
-
-/**
- * Each section's first page is the section itself: clicking "Selling" opens
- * the till, and History and Cash up hang below it. A section with one page is
- * just that page.
- */
-const allNav = computed<Entry[]>(() => {
+const allNav = computed<NavEntry[]>(() => {
   const acct = account.value;
   if (!acct) return [];
   // Events and Stores show for what the account runs (asked at setup).
   const runs = sellsAt(acct.profile, visibleEvents.value.some((e) => isStore(e) && !e.deletedAt));
-  const mine = coreNav.filter(
+  const mine = CORE_NAV.filter(
     (e) => (!e.minRole || roleAtLeast(acct.role, e.minRole)) && (e.routeName !== 'events' || runs.events) && (e.routeName !== 'stores' || runs.stores),
   );
-  const theirs: Entry[] = contributions.navFor(acct.role).map((item) => ({
-    routeName: item.routeName,
-    label: item.label,
-    icon: item.icon ?? '',
-    group: item.group ?? 'addons',
-    order: item.order ?? 100,
-  }));
+  const theirs = contributions.navFor(acct.role).map(placeModuleEntry);
   return [...mine, ...theirs].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
 });
-const sections = computed<Section[]>(() => {
-  const all = allNav.value;
-  return SECTIONS.flatMap((sec) => {
-    const pages = all.filter((e) => e.group === sec.id);
-    const [head, ...rest] = pages;
-    if (!head) return [];
-    // A named section with several pages lists them all beneath its own name; otherwise
-    // the first page is the section and the others hang below it.
-    const named = Boolean(sec.label) && rest.length > 0;
-    return [{ id: sec.id, icon: named ? sec.icon : head.icon || sec.icon, head, title: named ? sec.label! : head.label, children: named ? pages : rest, pages }];
-  });
+const sections = computed<NavSection[]>(() => buildSections(allNav.value));
+
+/**
+ * Where you are: "Section › Page" over the page, with the section's other
+ * pages beside it - only for a section with more than one page, and never on
+ * the till or a customer display.
+ */
+const crumbSection = computed(() => {
+  if (!account.value || settingUp.value || route.name === 'pos:index') return null;
+  const sec = sectionOf(sections.value, route.name);
+  return sec && sec.pages.length > 1 ? sec : null;
 });
+const crumbPage = computed(() => crumbSection.value?.pages.find((p) => p.routeName === route.name) ?? null);
+
+// "Go to…": Ctrl+K (Cmd+K on a Mac) from anywhere, or the search buttons.
+const goToOpen = ref(false);
+function onGoToKey(e: KeyboardEvent): void {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'k' || e.altKey || e.shiftKey) return;
+  if (!account.value || settingUp.value || tillLocked.value) return;
+  e.preventDefault();
+  menuOpen.value = false;
+  goToOpen.value = !goToOpen.value;
+}
+onMounted(() => window.addEventListener('keydown', onGoToKey));
+onUnmounted(() => window.removeEventListener('keydown', onGoToKey));
+function openGoTo(): void {
+  menuOpen.value = false;
+  goToOpen.value = true;
+}
 
 /** Account-level module pages (the ZollTool importer, …) sit with Modules and Settings, under the rule. */
 const accountNav = computed(() => allNav.value.filter((e) => e.group === 'account'));
@@ -184,7 +163,7 @@ const menuOpen = ref(false);
 watch(() => route.fullPath, () => { menuOpen.value = false; });
 
 /** The section holding the current page unfolds; the others stay one line each. */
-const inSection = (sec: Section): boolean =>
+const inSection = (sec: NavSection): boolean =>
   sec.head.routeName === route.name || sec.children.some((c) => c.routeName === route.name);
 
 const syncPct = computed(() => {
@@ -276,6 +255,7 @@ const fmtAgo = (ms: number): string => {
         <!-- On a phone the nav is a drawer, and while open a modal side sheet; on a desk it is the sidebar. -->
         <ZSheet :open="menuOpen" media="(max-width: 900px)" @close="menuOpen = false">
         <nav id="main-nav" aria-label="Main">
+          <button type="button" class="item top goto" @click="openGoTo"><Icon name="search" /><span>Go to…</span><kbd>Ctrl K</kbd></button>
           <router-link :to="{ name: 'home' }" class="item top"><Icon name="home" /><span>Home</span></router-link>
 
           <div v-for="sec in sections" :key="sec.id" :class="['section', { open: inSection(sec) }]">
@@ -354,8 +334,20 @@ const fmtAgo = (ms: number): string => {
       <!-- App or content update: at the top, in the page's flow (never over the till's buttons), and never on a customer display. -->
       <UpdateBanner v-if="account && !settingUp && route.name !== 'display'" :over-till="route.name === 'pos:index'" />
       <router-link v-if="account?.profile.sandbox" :to="{ name: 'settings', query: { panel: 'core.security' } }" class="sandbox-banner" title="This account is marked as a test account under Settings → Account & security">Test account - nothing here is real money</router-link>
+      <div v-if="crumbSection && crumbPage" class="crumbs">
+        <nav aria-label="Breadcrumb" class="trail">
+          <router-link v-if="crumbSection.head.routeName !== route.name" :to="{ name: crumbSection.head.routeName }">{{ crumbSection.title }}</router-link>
+          <span v-else>{{ crumbSection.title }}</span>
+          <template v-if="crumbPage.label !== crumbSection.title"><Icon name="chevron-right" :size="12" /><span aria-current="page">{{ crumbPage.label }}</span></template>
+        </nav>
+        <div class="siblings">
+          <router-link v-for="p in crumbSection.pages" :key="p.routeName" :to="{ name: p.routeName }" class="chip" exact-active-class="on">{{ p.label }}</router-link>
+        </div>
+        <button type="button" class="quiet find" aria-label="Go to a page or setting" title="Go to… (Ctrl K)" @click="openGoTo"><Icon name="search" :size="16" /></button>
+      </div>
       <router-view />
     </main>
+    <GoToSearch v-if="goToOpen" :sections="sections" @close="goToOpen = false" />
 
     <!-- A first sync (or one back from long offline) can take a while; the
          screens fill in when it lands, so say what is happening. -->
@@ -533,6 +525,19 @@ nav { flex: 1; }
 .sync-progress .track i.indeterminate { width: 35%; animation: sync-slide 1.2s ease-in-out infinite; }
 @keyframes sync-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 @media (prefers-reduced-motion: reduce) { .sync-progress .track i.indeterminate { animation: none; width: 100%; opacity: .5; } }
+.crumbs { display: flex; align-items: center; gap: .6rem; width: 100%; margin-bottom: .9rem; font-size: .8rem; color: var(--zfy-muted); }
+/* A <nav>, so it must undo the sidebar's nav rules (column, flex: 1, scroll). */
+.crumbs .trail { display: flex; flex-direction: row; flex: none; overflow: visible; align-items: center; gap: .3rem; }
+.crumbs .trail a { color: inherit; text-decoration: none; }
+.crumbs .trail a:hover { color: var(--zfy-accent-ink); text-decoration: underline; }
+.crumbs .trail [aria-current] { color: var(--zfy-ink); font-weight: 600; }
+.crumbs .siblings { display: flex; gap: .3rem; overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; justify-content: flex-end; }
+.crumbs .chip { flex-shrink: 0; padding: .2rem .65rem; border: 1px solid var(--zfy-line); border-radius: 999px; color: inherit; text-decoration: none; white-space: nowrap; background: var(--zfy-surface); }
+.crumbs .chip:hover { border-color: var(--zfy-accent); color: var(--zfy-accent-ink); }
+.crumbs .chip.on { background: var(--zfy-accent-soft); border-color: transparent; color: var(--zfy-accent-ink); font-weight: 600; }
+.crumbs .find { min-height: 2rem; min-width: 2rem; padding: .2rem; flex-shrink: 0; }
+.item.goto { width: 100%; border: 0; background: none; font: inherit; color: var(--zfy-muted); text-align: left; cursor: pointer; }
+.item.goto kbd { margin-left: auto; font: inherit; font-size: .68rem; padding: .05rem .35rem; border: 1px solid var(--zfy-line); border-radius: 4px; }
 .content { padding: 1.5rem; min-width: 0; width: 100%; max-width: min(96%, 120rem); margin: 0 auto; }
 /* Wide layout: nothing else keeps the page below an edge-to-edge status bar, so the update banner keeps itself there. */
 @media (min-width: 901px) {
@@ -578,6 +583,9 @@ nav { flex: 1; }
    bar and the tab bar pad themselves past the status and gesture bars
    (Capacitor injects --safe-area-inset-*; env() covers iOS and the web). */
 @media (max-width: 900px) {
+  .crumbs .siblings { display: none; }
+  .crumbs { justify-content: space-between; margin-bottom: .6rem; }
+  .item.goto kbd { display: none; }
   .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
   .sidebar {
     display: flex; flex-direction: row; align-items: center; gap: .5rem; padding: .5rem .75rem;

@@ -55,6 +55,10 @@ export interface PrintFarmApi {
     again(id: string): Promise<Settings>;
     /** Shows the sliced file in the file manager. */
     open(id: string): Promise<void>;
+    /** This plate's own settings, once; a sliced plate goes back to the queue. */
+    setSettings(id: string, settings: Record<string, string>): Promise<Settings>;
+    /** Slices again, a step quicker each time, until the plate takes no more than `minutes`. */
+    fitTime(id: string, minutes: number): Promise<{ fits: boolean; minutes: number; steps: string[] }>;
   };
   /** What the 3D preview draws. */
   scene: {

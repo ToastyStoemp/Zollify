@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { newPrinter, PRINTER_KINDS, SLICERS, type PrinterConfig, type PrinterKind, type SlicerKind } from '../electron/shared';
+import { family } from '../electron/settings';
 import { api, guard, save, say, settings, states } from './state';
+import SettingsEditor from './SettingsEditor.vue';
 
 /**
  * The printers on the network, each with how to reach it, its bed, and the slicer and profiles
@@ -129,6 +131,15 @@ const base = (f: string): string => f.split(/[\\/]/).pop() ?? f;
         <p><code v-if="open.filamentProfile" :title="open.filamentProfile">{{ base(open.filamentProfile) }}</code><span v-else class="muted">None</span>
           <button type="button" @click="pickFilament(open)">Choose</button>
           <button v-if="open.filamentProfile" type="button" class="quiet" @click="change(open, { filamentProfile: '' })">Remove</button></p>
+      </div>
+      <div class="wide">
+        <span class="label">Print settings for this printer</span>
+        <SettingsEditor
+          :model-value="open.settings"
+          :families="[family(open.slicer)]"
+          hint="Over its profiles, on every plate it prints: its purge volumes, prime tower, bed type. The slicer's own keys, as in its profile files; a model's settings (Library) and a plate's go over these."
+          @update:model-value="change(open, { settings: $event })"
+        />
       </div>
       <label class="wide"><span>More slicer arguments</span><input :value="open.extraArgs" placeholder="--key=value" @change="change(open, { extraArgs: ($event.target as HTMLInputElement).value })" /><small class="muted">Added at the end of the slicer's command line, so they can override what Print Farm passes.</small></label>
     </div>

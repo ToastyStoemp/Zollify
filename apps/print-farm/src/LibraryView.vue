@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue';
 import { duration, guessMinutes, type Model } from '../electron/shared';
 import { copyCost, gramsOf, money } from '../electron/cost';
+import { family } from '../electron/settings';
+import SettingsEditor from './SettingsEditor.vue';
 import { api, busy, currency, error, guard, models, perGram, preview, rows, saveForAccount, say, settings } from './state';
 
 /**
@@ -10,6 +12,10 @@ import { api, busy, currency, error, guard, models, perGram, preview, rows, save
  */
 
 const filter = ref('');
+/** The model whose settings are open. */
+const openSettings = ref<string | null>(null);
+/** The slicers the printers use, for the settings' suggestions. */
+const families = computed(() => [...new Set((settings.value?.printers ?? []).map((p) => family(p.slicer)))]);
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase();
   return models.value.filter((m) => !q || `${m.name} ${m.filament} ${itemLabel(m.item)}`.toLowerCase().includes(q));
@@ -63,7 +69,8 @@ const size = (m: Model): string => `${Math.round(m.size.x)} × ${Math.round(m.si
         <tr><th>Model</th><th>Zollify item</th><th>Filament</th><th class="num" title="Copies one print of the file makes">Copies per print</th><th>Size</th><th class="num">One print</th><th class="num" title="Filament per copy, at its Sourcing material's price now (Setup → Filament and cost)">Filament a copy</th><th></th></tr>
       </thead>
       <tbody>
-        <tr v-for="m in shown" :key="m.id">
+        <template v-for="m in shown" :key="m.id">
+        <tr>
           <td>
             <input class="name" :value="m.name" aria-label="Name" @change="change(m, { name: ($event.target as HTMLInputElement).value.trim() || m.name })" />
             <div class="muted small file" :title="m.file">{{ m.file }}</div>
@@ -86,9 +93,21 @@ const size = (m: Model): string => `${Math.round(m.size.x)} × ${Math.round(m.si
           <td class="row-actions">
             <button type="button" class="quiet" :title="`See ${m.name} in 3D`" @click="preview = { kind: 'model', id: m.id }">3D</button>
             <button type="button" class="quiet" title="Read the file again" @click="add([m.file])">Reload</button>
+            <button type="button" class="quiet" :aria-expanded="openSettings === m.id" :title="'Slicer settings for this model, over the printer\'s'" @click="openSettings = openSettings === m.id ? null : m.id">Settings{{ Object.keys(m.settings ?? {}).length ? ` (${Object.keys(m.settings ?? {}).length})` : '' }}</button>
             <button type="button" class="quiet" @click="remove(m)">Remove</button>
           </td>
         </tr>
+        <tr v-if="openSettings === m.id" class="settings-row">
+          <td colspan="8">
+            <SettingsEditor
+              :model-value="m.settings"
+              :families="families"
+              hint="Over the printer's settings, whenever this model prints: more walls, supports, another infill. It shares plates only with models with the same settings."
+              @update:model-value="change(m, { settings: Object.keys($event).length ? $event : undefined })"
+            />
+          </td>
+        </tr>
+        </template>
       </tbody>
     </table>
     <datalist id="filaments"><option v-for="f in filaments" :key="f" :value="f" /></datalist>
@@ -103,4 +122,5 @@ const size = (m: Model): string => `${Math.round(m.size.x)} × ${Math.round(m.si
 .file { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td select { max-width: 20rem; }
 .small { font-size: .8rem; }
+.settings-row td { background: var(--zfy-bg); }
 </style>

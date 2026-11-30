@@ -1,3 +1,4 @@
+import { settingsKey } from './settings.js';
 import { demandKey, guessMinutes, printsFor, sameFilament, type Model, type Plate, type PlateGrouping, type PlatePart, type PrinterConfig } from './shared.js';
 
 /**
@@ -10,6 +11,8 @@ import { demandKey, guessMinutes, printsFor, sameFilament, type Model, type Plat
  *     whose prints take about as long (`mixWithin`), so no plate waits hours on one tall part;
  *   - model: one model per plate, always;
  *   - filament: any models of one filament together, for the fewest plates.
+ * - Models with print settings of their own (Library) only share a plate with models with the
+ *   same settings, since a plate is sliced with one set.
  * - With `fill`, a last plate with room left is filled up with more of the model it holds most
  *   of: 8 dragons wanted and a plate fits 12 prints 12. The extra copies go to stock.
  * - A plate goes to a printer with that filament loaded; when none has it, to any printer, and
@@ -205,7 +208,8 @@ export function planPlates(input: PlanInput): PlanResult {
   const byFilament = (list: Model[]): Map<string, { filament: string; queue: Model[] }> => {
     const out = new Map<string, { filament: string; queue: Model[] }>();
     for (const m of list) {
-      const k = filamentOf(m).toLowerCase();
+      // Models with settings of their own only share a plate with models with the same settings.
+      const k = `${filamentOf(m).toLowerCase()}|${settingsKey(m.settings)}`;
       if (!out.has(k)) out.set(k, { filament: filamentOf(m), queue: [] });
       out.get(k)!.queue.push(m);
     }

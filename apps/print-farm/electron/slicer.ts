@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { open, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { iniOf, patchJson, settingsOfGcode, validKey, type Overrides } from './settings.js';
 import { splitArgs, type PrinterConfig, type SlicerKind } from './shared.js';
-import { slicedProject } from './threemf.js';
+import { settingsOfProject, slicedProject } from './threemf.js';
 
 /**
  * Slicing a plate's 3MF with the slicer its printer is set up for, by its command line:
@@ -23,6 +24,14 @@ export interface Sliced {
   file: string;
   minutes?: number;
   grams?: number;
+  /** The settings it was sliced with, as the slicer resolved them (none for binary G-code). */
+  settings?: Overrides;
+}
+
+/** The profile files a slice loads: the printer's own, or copies with this plate's settings in them. */
+export interface ProfileFiles {
+  profiles: string[];
+  filament: string;
 }
 
 /** The usual install places, for the Browse box to start from. */
@@ -34,15 +43,15 @@ export const DEFAULT_PATHS: Record<SlicerKind, string[]> = {
 export const findSlicer = (kind: SlicerKind): string => DEFAULT_PATHS[kind].find((p) => existsSync(p)) ?? '';
 
 /** The command line for a plate. `out` is the file name without extension, in the plate's folder. */
-export function sliceArgs(printer: PrinterConfig, input: string, dir: string, out: string): string[] {
+export function sliceArgs(printer: PrinterConfig, input: string, dir: string, out: string, files: ProfileFiles = { profiles: printer.profiles, filament: printer.filamentProfile }): string[] {
   const extra = splitArgs(printer.extraArgs);
   if (printer.slicer === 'prusaslicer') {
-    return ['--export-gcode', '--dont-arrange', ...printer.profiles.flatMap((p) => ['--load', p]), ...(printer.filamentProfile ? ['--load', printer.filamentProfile] : []), '--output', join(dir, `${out}.gcode`), ...extra, input];
+    return ['--export-gcode', '--dont-arrange', ...files.profiles.flatMap((p) => ['--load', p]), ...(files.filament ? ['--load', files.filament] : []), '--output', join(dir, `${out}.gcode`), ...extra, input];
   }
   return [
     input,
-    ...(printer.profiles.length ? ['--load-settings', printer.profiles.join(';')] : []),
-    ...(printer.filamentProfile ? ['--load-filaments', printer.filamentProfile] : []),
+    ...(files.profiles.length ? ['--load-settings', files.profiles.join(';')] : []),
+    ...(files.filament ? ['--load-filaments', files.filament] : []),
     '--arrange', '0',
     '--orient', '0',
     '--slice', '0',
@@ -84,10 +93,56 @@ export function gcodeStats(text: string): { minutes?: number; grams?: number } {
   return { minutes, grams: Number.isFinite(g) && g > 0 ? g : undefined };
 }
 
-export async function slice(exe: string, printer: PrinterConfig, input: string, dir: string, out: string): Promise<Sliced> {
+/**
+ * The profile files with `settings` in them, written into `dir`. OrcaSlicer and Bambu Studio:
+ * copies of the JSON profiles, each key changed where a profile has it, keys none has added to the
+ * process profile. PrusaSlicer: the printer's .ini files and one more after them.
+ */
+export async function profilesWith(printer: PrinterConfig, settings: Overrides, dir: string, out: string): Promise<ProfileFiles> {
+  const keep = Object.fromEntries(Object.entries(settings).filter(([k]) => validKey(k)));
+  const plain: ProfileFiles = { profiles: printer.profiles, filament: printer.filamentProfile };
+  if (!Object.keys(keep).length) return plain;
+  if (printer.slicer === 'prusaslicer') {
+    const ini = join(dir, `${out}.settings.ini`);
+    await writeFile(ini, iniOf(keep));
+    // Loaded last, after the filament too, so these win.
+    return { profiles: [...printer.profiles, ...(printer.filamentProfile ? [printer.filamentProfile] : [])], filament: ini };
+  }
+  const read = async (f: string): Promise<Record<string, unknown>> => {
+    try {
+      return JSON.parse(await readFile(f, 'utf8')) as Record<string, unknown>;
+    } catch {
+      throw new Error(`The profile ${basename(f)} is not JSON the app can read.`);
+    }
+  };
+  const all = [...printer.profiles, ...(printer.filamentProfile ? [printer.filamentProfile] : [])];
+  const docs = await Promise.all(all.map(read));
+  const left = new Set(Object.keys(keep));
+  const patched = docs.map((d) => {
+    const r = patchJson(d, keep);
+    for (const k of r.used) left.delete(k);
+    return r.profile;
+  });
+  // Keys no profile has: into the process profile ("type": "process", else the last printer profile).
+  if (left.size) {
+    const idx = docs.findIndex((d, i) => i < printer.profiles.length && d.type === 'process');
+    const at = idx >= 0 ? idx : printer.profiles.length - 1;
+    for (const k of left) patched[at]![k] = keep[k];
+  }
+  const files = await Promise.all(
+    patched.map(async (d, i) => {
+      const f = join(dir, `${out}.${i}.${basename(all[i]!).replace(/[^\w.-]+/g, '_')}`);
+      await writeFile(f, JSON.stringify(d, null, 2));
+      return f;
+    }),
+  );
+  return { profiles: files.slice(0, printer.profiles.length), filament: printer.filamentProfile ? files.at(-1)! : '' };
+}
+
+export async function slice(exe: string, printer: PrinterConfig, input: string, dir: string, out: string, settings: Overrides = {}): Promise<Sliced> {
   const problem = profileProblem(printer, exe);
   if (problem) throw new Error(problem);
-  await run(exe, sliceArgs(printer, input, dir, out));
+  await run(exe, sliceArgs(printer, input, dir, out, await profilesWith(printer, settings, dir, out)));
   if (printer.slicer === 'prusaslicer') {
     const file = join(dir, `${out}.gcode`);
     if (!existsSync(file)) throw new Error('PrusaSlicer wrote no G-code.');
@@ -102,14 +157,17 @@ export async function slice(exe: string, printer: PrinterConfig, input: string, 
       return { file: b };
     }
     const text = await readFile(file, 'latin1');
-    return { file, ...gcodeStats(text.slice(-200_000)) };
+    const tail = text.slice(-400_000);
+    return { file, ...gcodeStats(tail), settings: settingsOfGcode(tail) };
   }
   const project = join(dir, `${out}.gcode.3mf`);
   if (!existsSync(project)) throw new Error('The slicer wrote no .gcode.3mf.');
-  const sliced = slicedProject(await readFile(project));
-  if (printer.kind === 'bambu') return { file: project, minutes: sliced.minutes, grams: sliced.grams };
+  const buf = await readFile(project);
+  const sliced = slicedProject(buf);
+  const used = settingsOfProject(buf);
+  if (printer.kind === 'bambu') return { file: project, minutes: sliced.minutes, grams: sliced.grams, settings: used };
   const gcode = join(dir, `${out}.gcode`);
   await writeFile(gcode, sliced.gcode);
   const stats = gcodeStats(sliced.gcode.subarray(-200_000).toString('latin1'));
-  return { file: gcode, minutes: sliced.minutes ?? stats.minutes, grams: sliced.grams ?? stats.grams };
+  return { file: gcode, minutes: sliced.minutes ?? stats.minutes, grams: sliced.grams ?? stats.grams, settings: used };
 }

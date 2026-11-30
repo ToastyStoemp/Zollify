@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('printFarm', {
     remove: invoke('plates:remove'),
     again: invoke('plates:again'),
     open: invoke('plates:open'),
+    setSettings: invoke('plates:setSettings'),
+    fitTime: invoke('plates:fitTime'),
   },
   counts: { fillTarget: invoke('counts:fillTarget') },
   materials: { list: invoke('materials:list') },

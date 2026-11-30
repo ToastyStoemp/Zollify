@@ -11,6 +11,7 @@ import { PLATE_OVERHEAD_MIN, planPlates, plateLabel } from './plan.js';
 import { driverFor, jobFileName, type PrinterDriver } from './printers.js';
 import { DEFAULT_PATHS, findSlicer, slice } from './slicer.js';
 import { demandKey, guessMinutes, isStockKey, toTarget, type Model, type Scene, type Plate, type PrinterConfig, type PrinterState, type Settings, type SlicerKind } from './shared.js';
+import { family, layered, SPEED_KEYS, speedUpSteps, validKey, type Overrides } from './settings.js';
 import { Store } from './store.js';
 import { partTransform, plate3mf } from './threemf.js';
 import { Zollify, ZollifyError, type LoginInput } from './zollify.js';
@@ -258,11 +259,20 @@ void app.whenReady().then(() => {
       const out = `plate${plate.n}-${plate.id.slice(0, 6)}`;
       const input = join(dir, `${out}.3mf`);
       await writeFile(input, plate3mf(plate.parts, meshes));
-      const sliced = await slice(store.data.slicers[printer.slicer], printer, input, dir, out);
+      // The printer's settings, then the model's (a plate's models all have the same), then this plate's own.
+      const model = models().find((x) => x.id === plate.parts[0]?.modelId);
+      const settings = layered(printer.settings, model?.settings, plate.settings);
+      const sliced = await slice(store.data.slicers[printer.slicer], printer, input, dir, out, settings);
       plate.file = sliced.file;
       if (sliced.minutes) plate.minutes = sliced.minutes;
       if (sliced.grams) plate.grams = Math.round(sliced.grams * 10) / 10;
-      learn(plate, sliced.minutes, sliced.grams);
+      const keys = [...Object.values(SPEED_KEYS[family(printer.slicer)]), 'nozzle_diameter'];
+      plate.slicedWith = Object.fromEntries(keys.filter((k) => sliced.settings?.[k] !== undefined).map((k) => [k, sliced.settings![k]!]));
+      // A plate with settings of its own says nothing about what a model usually takes.
+      if (!Object.keys(plate.settings ?? {}).length) {
+        learn(plate, sliced.minutes, sliced.grams);
+        plate.baseMinutes = sliced.minutes;
+      }
       plate.state = 'sliced';
     } catch (err) {
       plate.state = 'failed';
@@ -274,6 +284,56 @@ void app.whenReady().then(() => {
     }
   }
   ipcMain.handle('plates:slice', (_e, id: string) => slicePlate(id).catch(fail));
+
+  // ── One plate's own settings: a one-time change, gone when the plate is planned again ──
+  const editable = (p: Plate): void => {
+    if (!['queued', 'sliced', 'failed'].includes(p.state)) throw new Error('This plate is on its printer: its settings can no longer change.');
+  };
+  /** Sets the plate's own settings; a sliced plate goes back to the queue, to be sliced with them. */
+  async function setPlateSettings(p: Plate, settings: Overrides): Promise<void> {
+    editable(p);
+    const clean = Object.fromEntries(Object.entries(settings).map(([k, v]): [string, string] => [k.trim(), String(v).trim()]).filter(([k, v]) => validKey(k) && v));
+    p.settings = Object.keys(clean).length ? clean : undefined;
+    if (p.file) await rm(p.file, { force: true }).catch(() => {});
+    Object.assign(p, { state: 'queued', file: undefined, message: undefined });
+  }
+  ipcMain.handle('plates:setSettings', async (_e, id: string, settings: Overrides) => {
+    await setPlateSettings(plateById(id), settings ?? {}).catch(fail);
+    return saved();
+  });
+  /**
+   * Makes a plate take no longer than `target` minutes, for this once: sliced again with less
+   * infill, then thicker layers, then a wall fewer, then thicker layers still, until it fits. It
+   * keeps the first step that fits, or the quickest when none does; Reset takes it back.
+   */
+  ipcMain.handle('plates:fitTime', async (_e, id: string, target: number): Promise<{ fits: boolean; minutes: number; steps: string[] }> => {
+    try {
+      const plate = plateById(id);
+      editable(plate);
+      const printer = printerOf(plate);
+      if (plate.state !== 'sliced' || !plate.slicedWith) await slicePlate(id);
+      const now = plateById(id);
+      if (now.minutes <= target) return { fits: true, minutes: now.minutes, steps: [] };
+      const base = now.settings ?? {};
+      const nozzle = parseFloat(now.slicedWith?.nozzle_diameter ?? '') || 0.4;
+      const steps = speedUpSteps(printer.slicer, { ...now.slicedWith, ...base }, nozzle);
+      if (!steps.length) return { fits: false, minutes: now.minutes, steps: [] };
+      const tried: string[] = [];
+      for (const step of steps) {
+        tried.push(step.label);
+        await setPlateSettings(plateById(id), layered(base, step.settings));
+        saved();
+        await slicePlate(id);
+        const p = plateById(id);
+        if (p.minutes <= target) return { fits: true, minutes: p.minutes, steps: tried };
+      }
+      return { fits: false, minutes: plateById(id).minutes, steps: tried };
+    } catch (err) {
+      return fail(err);
+    } finally {
+      saved();
+    }
+  });
 
   /** Whether a printer can take a new plate: on, not printing, and no plate of ours on it. */
   const free = (printerId: string): boolean => {

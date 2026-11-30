@@ -4,6 +4,7 @@ import { plateLabel } from '../electron/plan';
 import { demandKey, duration, isStockKey, type Plate, type PlateState } from '../electron/shared';
 import { money, plateGrams } from '../electron/cost';
 import { account, api, busy, counts, currency, guard, itemName, models, perGram, plates, preview, rowByKey, save, saveForAccount, say, settings, states } from './state';
+import PlateAdjust from './PlateAdjust.vue';
 import PlatePreview from './PlatePreview.vue';
 
 /**
@@ -66,6 +67,8 @@ async function plan(): Promise<void> {
 const STATE: Record<PlateState, string> = { queued: 'Queued', slicing: 'Slicing', sliced: 'Sliced', sending: 'Sending', printing: 'Printing', check: 'Did it finish?', done: 'Done', failed: 'Failed' };
 const showDone = computed(() => !!settings.value && plates.value.some((p) => p.state === 'done'));
 const doneShown = ref(false);
+/** The plate whose one-time settings are open. */
+const adjusting = ref<string | null>(null);
 const shownPlates = computed(() => plates.value.filter((p) => doneShown.value || p.state !== 'done').slice().sort((a, b) => a.n - b.n));
 const left = computed(() => plates.value.filter((p) => p.state !== 'done' && p.state !== 'failed').reduce((n, p) => n + p.minutes, 0));
 const run = (what: string, fn: () => Promise<unknown>): Promise<unknown> => guard(what, fn);
@@ -188,9 +191,11 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
               <button type="button" @click="run('Saving', () => api.plates.mark(p.id, false))">It failed</button>
             </template>
             <button v-if="p.state === 'failed' || p.state === 'done'" type="button" @click="run('Saving', () => api.plates.again(p.id))">Print again</button>
+            <button v-if="['queued', 'sliced', 'failed'].includes(p.state)" type="button" class="quiet" :aria-expanded="adjusting === p.id" @click="adjusting = adjusting === p.id ? null : p.id">Adjust{{ p.settings ? ` (${Object.keys(p.settings).length})` : '' }}</button>
             <button v-if="p.file" type="button" class="quiet" @click="api.plates.open(p.id)">Show file</button>
             <button v-if="!['sending', 'printing'].includes(p.state)" type="button" class="quiet" @click="run('Removing', () => api.plates.remove(p.id))">Remove</button>
           </div>
+          <PlateAdjust v-if="adjusting === p.id && ['queued', 'sliced', 'failed'].includes(p.state)" :plate="p" :printer="printers.find((x) => x.id === p.printerId)" />
         </div>
       </article>
     </div>

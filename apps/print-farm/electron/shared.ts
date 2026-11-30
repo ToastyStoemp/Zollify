@@ -41,6 +41,8 @@ export interface PrinterConfig {
   storage: string;
   /** Further arguments for the slicer, as typed (space-separated, quotes allowed). */
   extraArgs: string;
+  /** Slicer settings this printer needs over its profiles (its purge volumes, its bed type), by the slicer's own keys. */
+  settings: Record<string, string>;
   enabled: boolean;
   /** Set when a secret is stored for it; the secret itself never reaches the window. */
   hasSecret?: boolean;
@@ -63,6 +65,8 @@ export interface Model {
   volume: number;
   /** May turn by 90° on the plate to fit more. */
   rotate: boolean;
+  /** Slicer settings this model needs over the printer's (more walls, supports, another infill). Its plates hold only models with the same. */
+  settings?: Record<string, string>;
   /** Minutes one print takes, learned from sliced plates. */
   minutes?: number;
   /** Grams of filament one print takes, learned from sliced plates. */
@@ -113,6 +117,12 @@ export interface Plate {
   endedAt?: number;
   /** Its copies went into Zollify's stock. */
   counted?: boolean;
+  /** Settings for this plate only, over the printer's and the model's: a one-time change, e.g. to make it quicker. */
+  settings?: Record<string, string>;
+  /** What the last slice used of the settings that trade quality for time (layer height, infill, walls). */
+  slicedWith?: Record<string, string>;
+  /** Minutes the plate took when sliced without its own settings, to show what they changed. */
+  baseMinutes?: number;
   /** How far the printer got, as last seen (for what a failed plate used). */
   progress?: number;
   /**
@@ -244,6 +254,7 @@ export const newPrinter = (id: string): PrinterConfig => ({
   amsSlot: null,
   storage: 'usb',
   extraArgs: '',
+  settings: {},
   enabled: true,
 });
 

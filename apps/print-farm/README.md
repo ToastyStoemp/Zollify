@@ -94,6 +94,29 @@ npm run start -w @zollify/print-farm
     can override any of these.
   - The slicer's time and filament replace the planner's guess, and each model
     learns from them what one print takes.
+- **Print settings, in layers** (electron/settings.ts): slicer settings over
+  a printer's profiles, by the slicer's own keys as its profile files write
+  them (`prime_volume`, `flush_multiplier`, `sparse_infill_density`,
+  `wall_loops`; PrusaSlicer's `wipe_tower`, `fill_density`, `perimeters`):
+  - **per printer** (Printers → Print settings for this printer): what that
+    printer always needs, such as its purge volumes or bed type;
+  - **per model** (Library → Settings): over the printer's, wherever the
+    model prints: more walls, supports, another infill. A plate is sliced with
+    one set of settings, so a model with settings of its own shares plates only
+    with models with the same;
+  - **per plate, once** (Plates → Adjust): over both, for that plate only, and
+    gone when it is planned again. Layer height, infill and walls have boxes of
+    their own, showing what the last slice used.
+  They reach the slicer in its profiles, not as command-line flags: OrcaSlicer
+  and Bambu Studio get copies of the printer's JSON profiles with each key set
+  where a profile has it (keys none has go into the process profile);
+  PrusaSlicer gets one more .ini, loaded after the others.
+- **Fit in a time** (Plates → Adjust → Fit in): a plate that takes 24 h but is
+  needed in 22 h is sliced again, a step quicker each time, until it fits: less
+  infill, then thicker layers (up to 70% of the nozzle), then a wall fewer,
+  then thicker layers still. It keeps the first step that fits (or the quickest,
+  and says so), shows the time before and after, and **Reset** takes it back.
+  Plates with settings of their own don't teach the models' usual print times.
 - **3D preview**: click a plate's picture (or **3D** on a model in the
   Library) to see it in 3D (three.js): the bed with a 10 mm grid and its
   margin, every part placed and turned exactly as the slicer gets it, one

@@ -65,3 +65,16 @@ export function slicedProject(buf: Buffer): { gcodeName: string; gcode: Buffer; 
   const seconds = meta('prediction');
   return { gcodeName, gcode: zip.get(gcodeName)!, minutes: seconds ? Math.round(seconds / 60) : undefined, grams: meta('weight') };
 }
+
+/** The settings a sliced .gcode.3mf was made with (OrcaSlicer and Bambu Studio keep them in it). */
+export function settingsOfProject(buf: Buffer): Record<string, string> {
+  const raw = readZip(buf).get('Metadata/project_settings.config')?.toString('utf8');
+  if (!raw) return {};
+  try {
+    const json = JSON.parse(raw) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(json).map(([k, v]) => [k, Array.isArray(v) ? String(v[0] ?? '') : String(v)]));
+  } catch {
+    return {};
+  }
+}
+

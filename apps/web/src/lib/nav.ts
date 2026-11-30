@@ -74,6 +74,7 @@ export const PLACEMENT: Record<string, { group: SectionId; order?: number }> = {
   'label-printer:index': { group: 'print', order: 30 },
   'print-stories:index': { group: 'print', order: 40 },
   'print-desk:index': { group: 'print', order: 50 },
+  'print-farm:index': { group: 'print', order: 60 },
   'tax:ledger': { group: 'reports', order: 20 },
   'tax:ranking': { group: 'reports', order: 30 },
   'tax:year': { group: 'reports', order: 40 },

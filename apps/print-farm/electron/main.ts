@@ -1,0 +1,571 @@
+import { BrowserWindow, app, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import { basename, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { followPlate, sharedOf, statusReport, withShared, type FarmRequest, type SharedConfig } from './farm.js';
+import { loadMesh, modelInfo, MODEL_EXTENSIONS, type Mesh } from './mesh.js';
+import { PLATE_OVERHEAD_MIN, planPlates, plateLabel } from './plan.js';
+import { driverFor, jobFileName, type PrinterDriver } from './printers.js';
+import { DEFAULT_PATHS, findSlicer, slice } from './slicer.js';
+import { demandKey, guessMinutes, isStockKey, toTarget, type Model, type Plate, type PrinterConfig, type PrinterState, type Settings, type SlicerKind } from './shared.js';
+import { Store } from './store.js';
+import { plate3mf } from './threemf.js';
+import { Zollify, ZollifyError, type LoginInput } from './zollify.js';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const store = new Store(join(app.getPath('userData'), 'print-farm.json'));
+for (const k of Object.keys(store.data.slicers) as SlicerKind[]) if (!store.data.slicers[k]) store.data.slicers[k] = findSlicer(k);
+const platesDir = join(app.getPath('userData'), 'plates');
+
+/** A secret as stored: safeStorage's ciphertext (base64) when `encrypted`, else as it is. */
+function readSecret(value: string | undefined, encrypted: boolean | undefined): string {
+  if (!value) return '';
+  if (!encrypted) return value;
+  try {
+    return safeStorage.decryptString(Buffer.from(value, 'base64'));
+  } catch {
+    return '';
+  }
+}
+function sealSecret(secret: string): { value: string; encrypted: boolean } {
+  const encrypted = !!secret && safeStorage.isEncryptionAvailable();
+  return { value: encrypted ? safeStorage.encryptString(secret).toString('base64') : secret, encrypted };
+}
+function writeRefresh(token: string): void {
+  const { value, encrypted } = sealSecret(token);
+  store.data.refreshToken = value;
+  store.data.refreshEncrypted = encrypted;
+  store.save();
+}
+const printerSecret = (id: string): string => readSecret(store.data.secrets?.[id]?.value, store.data.secrets?.[id]?.encrypted);
+
+/** IPC errors reach the renderer as a message only, so a 2FA prompt travels as a prefix. */
+const fail = (err: unknown): never => {
+  if (err instanceof ZollifyError && err.needs2fa) throw new Error(`2FA:${err.message}`);
+  throw new Error(err instanceof Error ? err.message : String(err));
+};
+const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    title: 'Zollify Print Farm',
+    webPreferences: { preload: join(here, '..', 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true },
+  });
+  win.setMenuBarVisibility(false);
+  void win.loadFile(join(here, '..', 'dist', 'index.html'));
+  return win;
+}
+
+void app.whenReady().then(() => {
+  const zollify = new Zollify(store.data.server, readSecret(store.data.refreshToken, store.data.refreshEncrypted), store.data.deviceId, writeRefresh);
+  const owner = (e: Electron.IpcMainInvokeEvent): BrowserWindow => BrowserWindow.fromWebContents(e.sender) ?? BrowserWindow.getAllWindows()[0]!;
+  nativeTheme.themeSource = store.data.theme;
+
+  const account = (): string => {
+    const a = zollify.session?.accountId;
+    if (!a) throw new Error('Sign in to Zollify first.');
+    return a;
+  };
+  const models = (): Model[] => (store.data.models[account()] ??= []);
+  const plates = (): Plate[] => (store.data.plates[account()] ??= []);
+  const counts = (): Record<string, number> => (store.data.counts[account()] ??= {});
+
+  // ── What the window sees: the settings, the printers' states, what the farm is busy with ──
+  const states: Record<string, PrinterState> = {};
+  let busy = '';
+  let lastError = '';
+  /** Zollify's Print Farm module is off for the account, or this server has none: not asked again until the next sign-in. */
+  let farmOff = false;
+  const update = (): void => {
+    const payload = { settings: store.settings(), states, busy, error: lastError };
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('farm:update', payload);
+  };
+  const saved = (): Settings => {
+    store.save();
+    update();
+    return store.settings();
+  };
+
+  ipcMain.handle('settings:get', (): Settings => store.settings());
+  ipcMain.handle('settings:set', (_e, patch: Partial<Settings>): Settings => {
+    Object.assign(store.data, patch);
+    if (patch.theme) nativeTheme.themeSource = patch.theme;
+    if (patch.printers) refreshDrivers();
+    pushShared(patch);
+    return saved();
+  });
+  ipcMain.handle('farm:state', () => ({ settings: store.settings(), states, busy, error: lastError }));
+
+  // ── Printers: one driver per printer, made again when its set-up or secret changes ──
+  const drivers = new Map<string, { sig: string; driver: PrinterDriver }>();
+  function refreshDrivers(): void {
+    const ids = new Set(store.data.printers.map((p) => p.id));
+    for (const [id, d] of drivers) {
+      if (!ids.has(id)) {
+        d.driver.close();
+        drivers.delete(id);
+        delete states[id];
+      }
+    }
+    for (const p of store.data.printers) {
+      const secret = printerSecret(p.id);
+      const sig = JSON.stringify([p.kind, p.host, p.serial, p.user, p.storage, p.amsSlot, p.name, p.enabled, secret]);
+      const had = drivers.get(p.id);
+      if (had?.sig === sig) continue;
+      had?.driver.close();
+      if (!p.enabled || !p.host.trim()) {
+        drivers.delete(p.id);
+        states[p.id] = { state: 'offline', message: p.enabled ? 'No address set' : 'Switched off here' };
+        continue;
+      }
+      drivers.set(p.id, { sig, driver: driverFor(p, secret) });
+    }
+  }
+  ipcMain.handle('printer:setSecret', (_e, id: string, secret: string): Settings => {
+    const s = String(secret ?? '');
+    store.data.secrets = { ...store.data.secrets, [id]: sealSecret(s) };
+    if (!s) delete store.data.secrets[id];
+    refreshDrivers();
+    return saved();
+  });
+  ipcMain.handle('pick:exe', async (e, kind: SlicerKind) => {
+    const r = await dialog.showOpenDialog(owner(e), { properties: ['openFile'], title: `Where is ${kind}?`, defaultPath: DEFAULT_PATHS[kind]?.[0] });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  ipcMain.handle('pick:profiles', async (e, multi: boolean) => {
+    const r = await dialog.showOpenDialog(owner(e), { properties: multi ? ['openFile', 'multiSelections'] : ['openFile'], title: 'Slicer profiles', filters: [{ name: 'Slicer profiles', extensions: ['json', 'ini'] }] });
+    return r.canceled ? [] : r.filePaths;
+  });
+  ipcMain.handle('pick:models', async (e) => {
+    const r = await dialog.showOpenDialog(owner(e), { properties: ['openFile', 'multiSelections'], filters: [{ name: '3D models', extensions: [...MODEL_EXTENSIONS] }] });
+    return r.canceled ? [] : r.filePaths;
+  });
+
+  // ── The library ──
+  /** Reads each file and adds it; a file already in the library is read again (its size may have changed). Errors per file. */
+  ipcMain.handle('library:add', async (_e, files: string[]): Promise<{ settings: Settings; errors: string[] }> => {
+    const errors: string[] = [];
+    for (const file of files) {
+      try {
+        const info = modelInfo(await loadMesh(file));
+        meshCache.delete(file);
+        const had = models().find((m) => m.file === file);
+        if (had) Object.assign(had, { size: info.size, volume: info.volume });
+        else models().push({ id: randomUUID(), name: basename(file, extname(file)), file, item: null, filament: '', yield: 1, size: info.size, volume: info.volume, rotate: true });
+      } catch (err) {
+        errors.push(`${basename(file)}: ${message(err)}`);
+      }
+    }
+    return { settings: saved(), errors };
+  });
+  const meshCache = new Map<string, Mesh>();
+  const meshOf = async (file: string): Promise<Mesh> => {
+    let m = meshCache.get(file);
+    if (!m) {
+      m = await loadMesh(file);
+      meshCache.set(file, m);
+    }
+    return m;
+  };
+
+  // ── Plates ──
+  /** Copies already on plates being printed: the plan leaves them out. */
+  const inPrint = (): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const p of plates()) if (['slicing', 'sending', 'printing', 'check'].includes(p.state)) for (const [k, n] of Object.entries(p.items)) out[k] = (out[k] ?? 0) + n;
+    return out;
+  };
+  /** Plans the copies wanted again: plates not started yet go, new ones come. */
+  async function plan(): Promise<{ plates: number; unplaced: string[] }> {
+    const acc = account();
+    const keep = plates().filter((p) => !['queued', 'sliced', 'failed'].includes(p.state));
+    const gone = plates().filter((p) => !keep.includes(p));
+    for (const p of gone) if (p.file) await rm(p.file, { force: true }).catch(() => {});
+    const hidden = new Set(store.data.hidden[acc] ?? []);
+    const printing = inPrint();
+    const want: Record<string, number> = {};
+    for (const [k, n] of Object.entries(counts())) if (!hidden.has(k)) want[k] = Math.max(0, n - (printing[k] ?? 0));
+    const load: Record<string, number> = {};
+    for (const p of keep) if (p.state !== 'done') load[p.printerId] = (load[p.printerId] ?? 0) + p.minutes;
+    const res = planPlates({
+      models: models(),
+      counts: want,
+      printers: store.data.printers,
+      spacing: store.data.spacing,
+      groupBy: store.data.groupBy,
+      order: store.data.order[acc] ?? [],
+      load,
+      firstN: keep.reduce((n, p) => Math.max(n, p.n), 0) + 1,
+    });
+    store.data.plates[acc] = [...keep, ...res.plates.map((p) => ({ ...p, id: randomUUID() }))];
+    saved();
+    const name = (id: string): string => models().find((m) => m.id === id)?.name ?? id;
+    return { plates: res.plates.length, unplaced: res.unplaced.map((u) => `${name(u.modelId)} (${u.prints}): ${u.reason}`) };
+  }
+  ipcMain.handle('plates:plan', () => plan().catch(fail));
+
+  /** Sets what one print of each model on a sliced plate takes, from the slicer's figures. */
+  function learn(plate: Plate, minutes?: number, grams?: number): void {
+    const parts = plate.parts.map((p) => models().find((m) => m.id === p.modelId)).filter((m): m is Model => !!m);
+    const guess = parts.reduce((n, m) => n + guessMinutes(m), 0) || 1;
+    for (const m of new Set(parts)) {
+      const share = parts.filter((x) => x === m).length;
+      const weight = (guessMinutes(m) * share) / guess;
+      if (minutes) {
+        const each = Math.max(1, ((minutes - PLATE_OVERHEAD_MIN) * weight) / share);
+        m.minutes = Math.round(m.minutes ? (m.minutes + each) / 2 : each);
+      }
+      if (grams) {
+        const each = (grams * weight) / share;
+        m.grams = Math.round((m.grams ? (m.grams + each) / 2 : each) * 10) / 10;
+      }
+    }
+  }
+  const plateById = (id: string): Plate => {
+    const p = plates().find((x) => x.id === id);
+    if (!p) throw new Error('That plate is gone: plan again.');
+    return p;
+  };
+  const printerOf = (p: Plate): PrinterConfig => {
+    const pr = store.data.printers.find((x) => x.id === p.printerId);
+    if (!pr) throw new Error(`Plate ${p.n}'s printer is no longer set up: plan again.`);
+    return pr;
+  };
+  async function slicePlate(id: string): Promise<void> {
+    const plate = plateById(id);
+    const printer = printerOf(plate);
+    plate.state = 'slicing';
+    plate.message = undefined;
+    busy = `Slicing ${plateLabel(plate)}`;
+    saved();
+    try {
+      const meshes = new Map<string, { name: string; mesh: Mesh }>();
+      for (const part of plate.parts) {
+        if (meshes.has(part.modelId)) continue;
+        const m = models().find((x) => x.id === part.modelId);
+        if (!m) throw new Error('A model on this plate left the library: plan again.');
+        meshes.set(m.id, { name: m.name, mesh: await meshOf(m.file) });
+      }
+      const dir = join(platesDir, account());
+      await mkdir(dir, { recursive: true });
+      const out = `plate${plate.n}-${plate.id.slice(0, 6)}`;
+      const input = join(dir, `${out}.3mf`);
+      await writeFile(input, plate3mf(plate.parts, meshes));
+      const sliced = await slice(store.data.slicers[printer.slicer], printer, input, dir, out);
+      plate.file = sliced.file;
+      if (sliced.minutes) plate.minutes = sliced.minutes;
+      if (sliced.grams) plate.grams = Math.round(sliced.grams * 10) / 10;
+      learn(plate, sliced.minutes, sliced.grams);
+      plate.state = 'sliced';
+    } catch (err) {
+      plate.state = 'failed';
+      plate.message = message(err);
+      throw err;
+    } finally {
+      busy = '';
+      saved();
+    }
+  }
+  ipcMain.handle('plates:slice', (_e, id: string) => slicePlate(id).catch(fail));
+
+  /** Whether a printer can take a new plate: on, not printing, and no plate of ours on it. */
+  const free = (printerId: string): boolean => {
+    const s = states[printerId]?.state;
+    return (s === 'idle' || s === 'finished' || s === 'failed') && !plates().some((p) => p.printerId === printerId && ['sending', 'printing', 'check'].includes(p.state));
+  };
+  async function startPlate(id: string): Promise<void> {
+    let plate = plateById(id);
+    const printer = printerOf(plate);
+    if (!free(printer.id)) throw new Error(`${printer.name} is not free: ${states[printer.id]?.state ?? 'offline'}.`);
+    if (plate.state !== 'sliced' || !plate.file) await slicePlate(id);
+    plate = plateById(id);
+    const d = drivers.get(printer.id);
+    if (!d) throw new Error(`${printer.name} is not connected.`);
+    const name = jobFileName(plate.n, plate.id, plate.file!);
+    plate.state = 'sending';
+    plate.jobName = name;
+    plate.startedAt = Date.now();
+    plate.message = undefined;
+    saved();
+    try {
+      await d.driver.print(plate.file!, name);
+    } catch (err) {
+      plate.state = 'failed';
+      plate.message = message(err);
+      saved();
+      throw err;
+    }
+  }
+  ipcMain.handle('plates:start', (_e, id: string) => startPlate(id).catch(fail));
+  /** Starts the next plate on each free printer (or on one); how many started, and why others didn't. */
+  async function startNext(printerId?: string): Promise<{ started: number; errors: string[] }> {
+    let started = 0;
+    const errors: string[] = [];
+    for (const pr of store.data.printers.filter((p) => p.enabled && (!printerId || p.id === printerId))) {
+      if (!free(pr.id)) continue;
+      const next = plates().find((p) => p.printerId === pr.id && (p.state === 'queued' || p.state === 'sliced'));
+      if (!next) continue;
+      try {
+        await startPlate(next.id);
+        started++;
+      } catch (err) {
+        errors.push(`${pr.name}: ${message(err)}`);
+      }
+    }
+    return { started, errors };
+  }
+  ipcMain.handle('plates:startNext', (_e, printerId?: string) => startNext(printerId).catch(fail));
+
+  /** A plate finished: its copies come off the counts and, when set, go into the stock. */
+  function finish(plate: Plate, ok: boolean, why?: string): void {
+    plate.state = ok ? 'done' : 'failed';
+    plate.endedAt = Date.now();
+    plate.message = why;
+    if (ok) {
+      const c = counts();
+      for (const [k, n] of Object.entries(plate.items)) c[k] = Math.max(0, (c[k] ?? 0) - n);
+      plate.counted = !store.data.addToStock || !Object.keys(plate.items).some(isStockKey);
+    }
+  }
+  ipcMain.handle('plates:mark', (_e, id: string, ok: boolean) => {
+    finish(plateById(id), !!ok, ok ? undefined : 'Marked as failed.');
+    void countStock();
+    return saved();
+  });
+  ipcMain.handle('plates:remove', async (_e, id: string) => {
+    const p = plateById(id);
+    if (['sending', 'printing'].includes(p.state)) throw new Error('That plate is on a printer: mark it done or failed first.');
+    if (p.file) await rm(p.file, { force: true }).catch(() => {});
+    store.data.plates[account()] = plates().filter((x) => x !== p);
+    return saved();
+  });
+  /** Puts a failed or done plate back in the queue, to print the same again. */
+  ipcMain.handle('plates:again', (_e, id: string) => {
+    const p = plateById(id);
+    if (!['failed', 'done'].includes(p.state)) throw new Error('Only a failed or done plate can go again.');
+    Object.assign(p, { state: p.file ? 'sliced' : 'queued', message: undefined, jobName: undefined, startedAt: undefined, endedAt: undefined, counted: undefined });
+    return saved();
+  });
+  ipcMain.handle('plates:open', (_e, id: string) => {
+    const p = plateById(id);
+    return p.file ? shell.showItemInFolder(p.file) : undefined;
+  });
+
+  /** Copies of finished plates not in the stock yet go there: added onto Zollify's count as it is now. */
+  let counting = false;
+  async function countStock(): Promise<void> {
+    if (counting || !zollify.session) return;
+    counting = true;
+    try {
+      for (const p of plates().filter((x) => x.state === 'done' && !x.counted)) {
+        const items = Object.entries(p.items)
+          .filter(([k]) => isStockKey(k))
+          .map(([k, n]) => {
+            const i = k.indexOf(':');
+            return { productId: k.slice(0, i), variantId: k.slice(i + 1), add: n };
+          });
+        try {
+          await zollify.addOnHand(items);
+          p.counted = true;
+        } catch (err) {
+          p.message = `Not in the stock yet: ${message(err)}`;
+        }
+      }
+    } finally {
+      counting = false;
+      saved();
+    }
+  }
+
+  /** Counts to reach each linked item's target from Zollify's stock. */
+  async function fillToTarget(): Promise<number> {
+    const acc = account();
+    const rows = new Map((await zollify.catalog()).map((r) => [r.key, r.onHand]));
+    const hidden = new Set(store.data.hidden[acc] ?? []);
+    const targets = store.data.itemTargets[acc] ?? {};
+    const c = counts();
+    let total = 0;
+    for (const m of models()) {
+      if (!m.item || hidden.has(m.item)) continue;
+      const n = toTarget(rows.get(m.item) ?? 0, targets[m.item] ?? store.data.target);
+      c[m.item] = n;
+      total += n;
+    }
+    saved();
+    return total;
+  }
+  ipcMain.handle('counts:fillTarget', () => fillToTarget().catch(fail));
+
+  // ── Zollify ──
+  ipcMain.handle('zollify:resume', async () => {
+    const s = await zollify.resume();
+    farmOff = false;
+    update();
+    return s;
+  });
+  ipcMain.handle('zollify:login', async (_e, input: LoginInput) => {
+    const session = await zollify.login(input).catch(fail);
+    farmOff = false;
+    store.data.server = input.server;
+    store.save();
+    return session;
+  });
+  ipcMain.handle('zollify:linkStart', (_e, server: string) => zollify.linkStart(server).catch(fail));
+  ipcMain.handle('zollify:linkPoll', async (_e, id: string, pollSecret: string) => {
+    const r = await zollify.linkPoll(id, pollSecret).catch(fail);
+    if (r.status === 'approved') {
+      farmOff = false;
+      store.data.server = zollify.server;
+      store.save();
+    }
+    return r;
+  });
+  ipcMain.handle('zollify:logout', () => zollify.logout());
+  ipcMain.handle('zollify:catalog', () => zollify.catalog().catch(fail));
+
+  // ── Zollify's Print Farm module: shared settings, this desk's status, requests to it (as Print Desk) ──
+  let unsent: Record<string, unknown> = {};
+  let sharing: Promise<void> = Promise.resolve();
+  const sendUnsent = async (): Promise<void> => {
+    const body = { ...unsent };
+    if (!Object.keys(body).length) return;
+    try {
+      await zollify.farm('PUT', 'config', body);
+      for (const k of Object.keys(body)) if (unsent[k] === body[k]) delete unsent[k];
+    } catch (err) {
+      if (err instanceof ZollifyError && (err.status === 403 || err.status === 404)) unsent = {};
+    }
+  };
+  function pushShared(patch: Partial<Settings>): void {
+    const acc = zollify.session?.accountId;
+    const change = acc ? sharedOf(patch, acc) : {};
+    if (!Object.keys(change).length) return;
+    unsent = { ...unsent, ...change };
+    sharing = sharing.then(sendUnsent);
+  }
+  async function syncShared(): Promise<void> {
+    const acc = zollify.session?.accountId;
+    if (!acc) return;
+    await (sharing = sharing.then(sendUnsent));
+    const { config, updatedAt } = await zollify.farm<{ config: SharedConfig; updatedAt: number }>('GET', 'config');
+    if (!updatedAt) pushShared(store.data);
+    else if (!Object.keys(unsent).length) {
+      const mine = sharedOf(store.data, acc) as Record<string, unknown>;
+      const missing = Object.fromEntries(Object.entries(mine).filter(([k]) => !(k in config)));
+      Object.assign(store.data, withShared(store.data, acc, config));
+      saved();
+      if (Object.keys(missing).length) {
+        unsent = { ...missing, ...unsent };
+        sharing = sharing.then(sendUnsent);
+      }
+    }
+  }
+  ipcMain.handle('farm:sync', () => syncShared().then(() => store.settings()).catch(fail));
+
+  const desk = encodeURIComponent(store.data.deviceId);
+  async function report(): Promise<void> {
+    const acc = zollify.session?.accountId;
+    if (!acc) return;
+    const linked = [...new Set((store.data.models[acc] ?? []).map(demandKey).filter(isStockKey))];
+    const status = statusReport(store.data.printers, states, plates(), counts(), linked, { busy, error: lastError });
+    await zollify.farm('PUT', `status/${desk}`, { ...status, name: hostname().slice(0, 80) || 'Print Farm', version: app.getVersion(), email: zollify.session?.email, allowRemote: store.data.allowRemote });
+  }
+  async function takeRequests(): Promise<void> {
+    const requests = (await zollify.farm<{ requests: FarmRequest[] }>('GET', `requests?deviceId=${desk}`)).requests;
+    for (const r of requests) {
+      const claimed = await zollify.farm('POST', `requests/${encodeURIComponent(r.id)}/claim`, { deviceId: store.data.deviceId }).then(() => true, () => false);
+      if (!claimed) continue;
+      let status: 'done' | 'failed' | 'refused' = 'done';
+      let result = '';
+      try {
+        if (r.kind === 'counts') {
+          store.data.counts[account()] = Object.fromEntries(Object.entries(r.payload.counts ?? {}).filter(([, n]) => n > 0));
+          result = 'Counts set.';
+        } else if (r.kind === 'fill') result = `${await fillToTarget()} copies to print.`;
+        else if (r.kind === 'plan') {
+          const p = await plan();
+          result = `${p.plates} ${p.plates === 1 ? 'plate' : 'plates'} planned.${p.unplaced.length ? ` Not placed: ${p.unplaced.join('; ')}` : ''}`;
+        } else if (r.kind === 'start') {
+          if (!store.data.allowRemote) {
+            status = 'refused';
+            result = 'This desk does not start prints when asked from Zollify.';
+          } else {
+            const s = await startNext(r.payload.printerId);
+            result = `${s.started} ${s.started === 1 ? 'plate' : 'plates'} started.${s.errors.length ? ` ${s.errors.join('; ')}` : ''}`;
+          }
+        }
+        saved();
+      } catch (err) {
+        status = 'failed';
+        result = message(err);
+      }
+      await zollify.farm('POST', `requests/${encodeURIComponent(r.id)}/outcome`, { status, result: result.slice(0, 500) }).catch(() => {});
+    }
+  }
+
+  // ── Every few seconds: the printers' states, the plates on them, the stock, Zollify ──
+  const TICK_MS = 5000;
+  let ticking = false;
+  let lastSync = 0;
+  async function tick(): Promise<void> {
+    if (ticking) return;
+    ticking = true;
+    try {
+      await Promise.all([...drivers].map(async ([id, d]) => (states[id] = await d.driver.status())));
+      const acc = zollify.session?.accountId;
+      if (acc) {
+        let changed = false;
+        for (const p of plates()) {
+          const s = states[p.printerId];
+          if (!s) continue;
+          const next = followPlate(p, s, Date.now());
+          if (!next) continue;
+          changed = true;
+          if (next.state === 'done') finish(p, true);
+          else if (next.state === 'failed') finish(p, false, next.message);
+          else Object.assign(p, { state: next.state, message: next.message });
+        }
+        if (changed) store.save();
+        if (store.data.addToStock && plates().some((p) => p.state === 'done' && !p.counted)) await countStock();
+        if (!farmOff) {
+          try {
+            await report();
+            await takeRequests();
+            if (Date.now() - lastSync > 30_000) {
+              lastSync = Date.now();
+              await syncShared();
+            }
+          } catch (err) {
+            // The module is off, or the server has none: stop asking.
+            if (err instanceof ZollifyError && (err.status === 403 || err.status === 404)) farmOff = true;
+          }
+        }
+      }
+    } catch (err) {
+      lastError = message(err);
+    } finally {
+      ticking = false;
+      update();
+    }
+  }
+  refreshDrivers();
+  const timer = setInterval(() => void tick(), TICK_MS);
+  ipcMain.handle('farm:tick', () => tick());
+  app.on('will-quit', () => {
+    clearInterval(timer);
+    for (const d of drivers.values()) d.driver.close();
+  });
+
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

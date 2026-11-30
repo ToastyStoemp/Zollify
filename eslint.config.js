@@ -17,7 +17,7 @@ const TS_AND_VUE = ['**/*.ts', '**/*.mts', '**/*.cts', '**/*.vue'];
 // Files no tsconfig includes (build configs, script typings, and the Electron tests that
 // tsconfig.electron.json leaves out). They are linted without type
 // information rather than added to a project just for the linter.
-const UNTYPED = ['**/vite.config.ts', '**/vitest.config.ts', 'capacitor.config.ts', 'scripts/**/*.d.mts', 'apps/print-desk/electron/**/*.test.ts'];
+const UNTYPED = ['**/vite.config.ts', '**/vitest.config.ts', 'capacitor.config.ts', 'scripts/**/*.d.mts', 'apps/print-desk/electron/**/*.test.ts', 'apps/print-farm/electron/**/*.test.ts'];
 
 export default tseslint.config(
   {
@@ -51,7 +51,7 @@ export default tseslint.config(
   // every workspace is checked under the compiler options it is built with.
   {
     files: TS_AND_VUE,
-    ignores: [...UNTYPED, 'apps/print-desk/electron/**'],
+    ignores: [...UNTYPED, 'apps/print-desk/electron/**', 'apps/print-farm/electron/**'],
     languageOptions: {
       parserOptions: {
         projectService: true,
@@ -73,6 +73,16 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/print-farm/electron/**/*.ts'],
+    ignores: UNTYPED,
+    languageOptions: {
+      parserOptions: {
+        project: ['apps/print-farm/tsconfig.electron.json'],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
+  {
     files: ['**/*.vue'],
     languageOptions: {
       parser: vueParser,
@@ -82,11 +92,11 @@ export default tseslint.config(
 
   // Where the code runs.
   {
-    files: ['apps/web/**', 'apps/print-desk/src/**', 'modules/**', 'packages/**'],
+    files: ['apps/web/**', 'apps/print-desk/src/**', 'apps/print-farm/src/**', 'modules/**', 'packages/**'],
     languageOptions: { globals: globals.browser },
   },
   {
-    files: ['scripts/**', 'apps/server/**', 'apps/print-desk/electron/**', 'packages/server-core/**', '**/*.config.{js,ts,mjs}', '**/*.cjs'],
+    files: ['scripts/**', 'apps/server/**', 'apps/print-desk/electron/**', 'apps/print-farm/electron/**', 'packages/server-core/**', '**/*.config.{js,ts,mjs}', '**/*.cjs'],
     languageOptions: { globals: globals.node },
   },
   { files: ['**/*.cjs'], languageOptions: { sourceType: 'commonjs' } },

@@ -95,11 +95,11 @@ export const systemNotificationState = (): NotificationPermission | null => {
 };
 
 /**
- * Kinds that ask someone to go and do something now (the printer waiting for the next sheet): a
- * silent toast is easy to miss there, so they get a system notification, with its sound, even
- * with the app in front.
+ * Kinds that ask someone to go and do something now (the printer waiting for the next sheet, a
+ * 3D printer's bed to clear): a silent toast is easy to miss there, so they get a system
+ * notification, with its sound, even with the app in front.
  */
-const CALLS_FOR_SOMEONE = new Set(['print-desk']);
+const CALLS_FOR_SOMEONE = new Set(['print-desk', 'print-farm']);
 
 /** Whether a note gets a system notification too: in the background always, in front only when it calls for someone. */
 export const wantsSystemNotification = (n: Pick<AppNotification, 'kind'>, visible: boolean): boolean => !visible || (!!n.kind && CALLS_FOR_SOMEONE.has(n.kind));

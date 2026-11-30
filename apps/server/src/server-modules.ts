@@ -13,6 +13,7 @@ import { taxDeadlinesServerModule } from './modules/tax-deadlines';
 import { wholesaleServerModule } from './modules/wholesale';
 import { loyaltyServerModule } from './modules/loyalty';
 import { printDeskServerModule } from './modules/print-desk';
+import { printFarmServerModule } from './modules/print-farm';
 
 /**
  * Every server module half compiled into this deploy, in one place: the
@@ -39,5 +40,6 @@ export function serverModules(jwtSecret: string): ServerModule[] {
     wholesaleServerModule,
     loyaltyServerModule(jwtSecret),
     printDeskServerModule,
+    printFarmServerModule,
   ];
 }

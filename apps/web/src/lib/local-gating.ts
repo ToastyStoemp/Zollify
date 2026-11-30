@@ -80,6 +80,7 @@ export const SERVER_ONLY_MODULES: Record<string, string> = {
   economic: 'e-conomic bookkeeping',
   wholesale: 'Wholesale',
   'print-desk': 'Print Desk',
+  'print-farm': 'Print Farm',
   sourcing: 'Sourcing',
   'tax-deadlines': 'Tax deadlines',
   'price-cards': 'Price Cards',

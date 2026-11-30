@@ -39,6 +39,7 @@ modules/
   price-cards/    printable price tags from the catalogue
   print-stories/  points of interest on a print's picture, story cards, Shopify hotspots
   print-desk/     the Print Desk app from any device: status, shared targets, requests (client + server half)
+  print-farm/     the Print Farm app (3D printers) from any device: printers, plates, shared targets, requests (client + server half)
   label-printer/  Bluetooth label printer for price tags and staff badges
   costs/          per-item cost from shipment batches, margins in the catalogue
   convention-checklist/  packing checklist per convention
@@ -54,6 +55,8 @@ modules/
 apps/
   web/            the shell (first target)
   server/         deployable gateway; mounts server module halves
+  print-desk/     desktop app (Electron): prints art prints through PhotoCraft, counts them into stock
+  print-farm/     desktop app (Electron): 3D model library, build plates, slicing, Bambu / PrusaLink / Klipper printers
 ```
 
 `modules/` build to standalone ESM bundles; server halves compile into
@@ -637,6 +640,28 @@ cartridge nearly full, raises an *Ink and maintenance* note once: for everyone
 when none of its material is in stock, quietly for the devices that asked
 otherwise. A tank whose level jumps back up was swapped, and takes one off its
 material.
+
+*Print Farm* - the `print-farm` module (under Products) shows the Print Farm
+desktop app (apps/print-farm) from any device. Print Farm runs 3D printers
+(Bambu Lab, PrusaLink, Klipper through Moonraker), keeps a library of models
+linked to products and variants, turns the copies wanted into build plates,
+slices and prints them, and counts finished copies into stock. Each desk
+reports every few seconds: each printer's state, progress, time left, plate,
+message and filament, the plates queued with what is on them, the copies
+wanted, and which items have a model; a desk that stops reporting shows as
+offline after 45 s. The targets (main, per item), hidden items, order, the
+spacing between parts on a plate and whether finished copies go into stock
+are one document per account that every desk syncs, merged per setting like
+Print Desk's; the model files stay on each computer. Owners and admins can
+change the targets (saved as they type), set the copies wanted (sent to the
+desk by themselves a moment after the last change), ask the desk to fill them
+to target or to plan the plates, and start the next plate on one printer or
+on every idle one. A request is taken by one desk, once, and expires after
+10 minutes; starting a print on request only happens on a desk that allows
+it under Setup. When a printer finishes a plate and waits for the bed to be
+cleared, or a print fails, the account gets a *Plate done* note (kind
+`print-farm`; low level for a plate done, normal for a failure), once per
+plate, even over a restart of the server.
 
 *Wholesale* - the `wholesale` module (admins) sells to shops outright, the
 reverse of consignment. **Trade prices**: per product, whether it is offered

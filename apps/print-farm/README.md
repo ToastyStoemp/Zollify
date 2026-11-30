@@ -1,0 +1,131 @@
+# Print Farm
+
+A desktop app (Electron) for the 3D printers: a library of model files linked
+to Zollify products or variants, build plates planned from the copies you want,
+sliced with OrcaSlicer, Bambu Studio or PrusaSlicer, sent to Bambu Lab, Prusa
+(PrusaLink) or Klipper (Moonraker) printers on the local network, and the
+finished copies counted into the Zollify inventory.
+
+It works like Print Desk (apps/print-desk) does for paper: the files, profiles
+and printer passwords never leave this computer; only the stock count, the
+shared targets and what the farm is doing go to Zollify.
+
+## Needs
+
+- One or more printers on the same network as this computer:
+  - **Bambu Lab** (X1, P1, A1) with **LAN mode** on. The access code and serial
+    number are on the printer's network screen.
+  - **Prusa** (MK4, MK3.9, XL, MINI, Core One) with **PrusaLink**: the user
+    (`maker`) and password are on the printer under Settings → Network.
+  - **Klipper** with **Moonraker** (Voron, Creality K1 rooted, Sovol…), and its
+    API key if it asks for one.
+- The slicer each printer slices with, installed: **OrcaSlicer**,
+  **Bambu Studio** or **PrusaSlicer**. The usual install folders are found on
+  their own; otherwise point the app at them under Setup → Slicers.
+- The slicer's profiles for each printer, exported from the slicer:
+  - OrcaSlicer / Bambu Studio: the printer (machine) and process profiles and
+    the filament profile, as `.json` (in the slicer: the profile's menu →
+    Export, or the user presets folder).
+  - PrusaSlicer: a config `.ini` (File → Export → Export Config), and a
+    filament `.ini` if you keep it apart.
+- A Zollify account on a server you can reach, as an owner or admin (staff
+  cannot change the inventory).
+
+## Run
+
+On Windows, double-click **Print Farm.cmd** in this folder. It installs the
+dependencies on first run, then builds and starts the app. From a terminal at
+the repo root:
+
+```bash
+npm run start -w @zollify/print-farm
+```
+
+## How it works
+
+- **Sign-in** is the shell's, as in Print Desk: a password, or a QR approved
+  from a signed-in phone. The refresh token and every printer's access code,
+  password or API key are kept encrypted with Electron's `safeStorage` and never
+  sent to the window.
+- **Library**: add STL, OBJ or 3MF files (or drop them on the list). Each file
+  is read for its size and volume (a 3MF with components in other model files,
+  as Bambu Studio and OrcaSlicer save them, is read whole). Link it to the
+  Zollify item its prints add to, name the filament it prints in, and say how
+  many copies one print makes (a set of four earrings: 4). A model not linked
+  to an item can still be planned and printed; it is not counted into stock.
+- **Copies wanted** (Plates): per item, the copies to print. **Fill to target**
+  sets each linked item to what it takes to reach its target from its Zollify
+  stock (its own target, else the main one under Setup). ↑ ↓ set the order:
+  the first items go on the first plates. **Hide** leaves an item out of the
+  fills and plans (printed elsewhere).
+- **Plan plates** packs the prints onto the beds (electron/plan.ts):
+  - one filament per plate, or one model per plate (Setup → A plate holds);
+  - a plate goes to a printer with its filament loaded, else to any printer
+    that fits it, and says what to load;
+  - of the printers that can take it, the one with the least work planned gets
+    it, so the farm finishes together;
+  - parts are packed by footprint (MaxRects, best short side fit), turned 90°
+    when that fits more and the model allows it, with the spacing from Setup
+    between them and the printer's margin free along the edges;
+  - copies already on plates being printed are left out; plates not started
+    are planned again each time. What fits no printer (too tall, too wide) is
+    named.
+- **Slicing**: the plate is written as a 3MF with each part placed as planned
+  (electron/threemf.ts), and sliced by the printer's slicer
+  (electron/slicer.ts):
+  - OrcaSlicer, Bambu Studio: `--load-settings "machine.json;process.json"
+    --load-filaments filament.json --arrange 0 --orient 0 --slice 0
+    --export-3mf plate.gcode.3mf`. A Bambu printer gets that file; for the
+    others its plate's G-code is taken out of it.
+  - PrusaSlicer: `--export-gcode --dont-arrange --load config.ini --output
+    plate.gcode`; binary G-code (`.bgcode`) when the profile asks for it.
+  - A printer's **More slicer arguments** go last on the command line, so they
+    can override any of these.
+  - The slicer's time and filament replace the planner's guess, and each model
+    learns from them what one print takes.
+- **Printing** (electron/printers.ts), started per plate, per printer (Start
+  next plate) or on every free printer:
+  - Bambu Lab: the `.gcode.3mf` goes up by FTPS (implicit TLS, port 990, user
+    `bblp`, the access code), then a `project_file` command over MQTT (TLS,
+    port 8883) starts it, from the AMS slot set for the printer or the external
+    spool. The printer's certificate is Bambu's own and isn't checked: the app
+    only ever talks to the address you typed.
+  - PrusaLink: `PUT /api/v1/files/usb/<name>` with `Print-After-Upload`, HTTP
+    digest sign-in (or an API key when no user is set).
+  - Moonraker: `POST /server/files/upload` with `print=true`, and the API key.
+- **Following the plates**: every 5 s each printer's state is read (Bambu's
+  MQTT reports, `/api/v1/status` and `/api/v1/job`, `/printer/objects/query`).
+  A plate is done when its printer says finished for its file, failed when it
+  fails or is cancelled. A printer that went idle mid-plate, or moved on to
+  another file, asks "Did it finish?": **It printed** or **It failed**. A free
+  printer (idle, or done with its last plate) takes the next plate only when
+  someone presses Start, since its bed has to be cleared first.
+- **Stock**: a done plate's copies come off the counts and, with "Add printed
+  copies to Zollify stock" on, are added onto Zollify's count as it is at that
+  moment (an `inventory.set` op, as a stock count in the web app makes). A
+  plate that could not be counted (offline) is counted later.
+- Settings, the library and the plates live in `print-farm.json` in the app's
+  user-data folder; sliced plates in `plates/` beside it.
+
+## In Zollify
+
+With the Print Farm module switched on for the account (`modules/print-farm`),
+the app syncs with Zollify while signed in (electron/farm.ts, main.ts):
+
+- The main target, item targets, hidden items, order, spacing and "add to
+  stock" are shared with every farm desk of the account, merged per setting.
+- Every 5 s the desk reports its printers (state, progress, time left, the
+  plate on it), its plates, the copies wanted and the items it has models for.
+- It takes requests made in Zollify: set counts, fill to target and plan
+  plates always; start plates only with **Start plates when asked from
+  Zollify** switched on (Plates or Setup, off by default).
+- A printer finishing a plate raises *Plate done* (kind `print-farm`), so the
+  phones that asked hear that a bed needs clearing; a failed print does too.
+
+## Not checked against real printers yet
+
+The slicer command lines and the printers' protocols follow the slicers' and
+printers' own documentation (OrcaSlicer and Bambu Studio wikis, OpenBambuAPI,
+the PrusaLink OpenAPI spec, Moonraker's API) and are tested against fakes, not
+real printers. If a slicer refuses an argument, a printer's **More slicer
+arguments** can put it right without a new build.

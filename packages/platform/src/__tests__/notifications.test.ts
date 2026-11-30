@@ -15,5 +15,6 @@ describe('system notifications', () => {
     expect(wantsSystemNotification({ kind: 'sale' }, true)).toBe(false);
     expect(wantsSystemNotification({ kind: null }, true)).toBe(false);
     expect(wantsSystemNotification({ kind: 'print-desk' }, true)).toBe(true);
+    expect(wantsSystemNotification({ kind: 'print-farm' }, true)).toBe(true);
   });
 });

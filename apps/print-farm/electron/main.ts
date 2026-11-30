@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { filamentKey, plateGrams, pricePerGram, wastedGrams, type FilamentLink, type MaterialAccess } from './cost.js';
 import { followPlate, sharedOf, statusReport, withShared, type FarmRequest, type SharedConfig } from './farm.js';
 import { loadMesh, modelInfo, MODEL_EXTENSIONS, type Mesh } from './mesh.js';
 import { PLATE_OVERHEAD_MIN, planPlates, plateLabel } from './plan.js';
@@ -198,6 +199,7 @@ void app.whenReady().then(() => {
       spacing: store.data.spacing,
       groupBy: store.data.groupBy,
       fill: store.data.fillPlates,
+      mixWithin: store.data.mixWithin,
       order: store.data.order[acc] ?? [],
       load,
       firstN: keep.reduce((n, p) => Math.max(n, p.n), 0) + 1,
@@ -326,6 +328,8 @@ void app.whenReady().then(() => {
     plate.state = ok ? 'done' : 'failed';
     plate.endedAt = Date.now();
     plate.message = why;
+    // Its filament comes off its material: all of it, or as far as a failed plate got.
+    plate.usage = links()[filamentKey(plate.filament)] && (ok || (plate.progress ?? 0) > 0) ? 'pending' : 'none';
     if (ok) {
       const c = counts();
       for (const [k, n] of Object.entries(plate.items)) c[k] = Math.max(0, (c[k] ?? 0) - n);
@@ -348,7 +352,7 @@ void app.whenReady().then(() => {
   ipcMain.handle('plates:again', (_e, id: string) => {
     const p = plateById(id);
     if (!['failed', 'done'].includes(p.state)) throw new Error('Only a failed or done plate can go again.');
-    Object.assign(p, { state: p.file ? 'sliced' : 'queued', message: undefined, jobName: undefined, startedAt: undefined, endedAt: undefined, counted: undefined });
+    Object.assign(p, { state: p.file ? 'sliced' : 'queued', message: undefined, jobName: undefined, startedAt: undefined, endedAt: undefined, counted: undefined, progress: undefined, usage: undefined, usedGrams: undefined, cost: undefined });
     return saved();
   });
   ipcMain.handle('plates:open', (_e, id: string) => {
@@ -428,6 +432,72 @@ void app.whenReady().then(() => {
   ipcMain.handle('zollify:logout', () => zollify.logout());
   ipcMain.handle('zollify:catalog', () => zollify.catalog().catch(fail));
 
+  // ── Filament and what it costs: Sourcing's materials, through the sign-in ──
+  const links = (): Record<string, FilamentLink> => (zollify.session ? (store.data.filamentMaterials[zollify.session.accountId] ?? {}) : {});
+  let access: MaterialAccess = { materials: [], currency: 'CHF', note: 'Not read yet.' };
+  let materialsAt = 0;
+  /** How often the materials (their stock and price) are read again. */
+  const MATERIALS_MS = 5 * 60_000;
+  async function loadMaterials(): Promise<MaterialAccess> {
+    materialsAt = Date.now();
+    if (!zollify.session) return (access = { materials: [], currency: access.currency, note: 'Sign in to Zollify first.' });
+    try {
+      const [materials, currency] = await Promise.all([zollify.printingMaterials(), zollify.currency().catch(() => access.currency)]);
+      access = { materials, currency, note: '' };
+    } catch (err) {
+      const status = err instanceof ZollifyError ? err.status : 0;
+      const note =
+        status === 402 || status === 404
+          ? 'Sourcing is switched off for this account in Zollify (or the server is too old for it).'
+          : status === 403
+            ? 'Only owners and admins can use Sourcing materials.'
+            : message(err);
+      access = { materials: [], currency: access.currency, note };
+    }
+    update();
+    return access;
+  }
+  ipcMain.handle('materials:list', () => loadMaterials());
+  /**
+   * Takes the filament of ended plates off their materials: a done plate all its grams, a failed
+   * one as far as it got, as waste. The plate's id makes a use sent twice count once.
+   */
+  let logging = false;
+  async function logUsage(): Promise<void> {
+    if (logging || !zollify.session) return;
+    logging = true;
+    try {
+      for (const p of plates().filter((x) => x.usage === 'pending')) {
+        const link = links()[filamentKey(p.filament)];
+        const grams = plateGrams(p, models());
+        const used = p.state === 'done' ? grams : wastedGrams(grams, p.progress);
+        if (!link || !(used > 0)) {
+          p.usage = 'none';
+          continue;
+        }
+        const perGram = pricePerGram(p.filament, links(), access.materials);
+        try {
+          await zollify.printingUse({
+            material: link.material,
+            qty: Math.round((used / link.gramsPerUnit) * 1000) / 1000,
+            note: `${plateLabel(p)}${p.state === 'failed' ? ' (failed)' : ''} · Print Farm`.slice(0, 200),
+            id: `pf-${p.id}`,
+            ...(p.state === 'failed' ? { waste: true } : {}),
+          });
+          Object.assign(p, { usage: 'logged', usedGrams: Math.round(used * 10) / 10, ...(perGram !== null ? { cost: Math.round(used * perGram * 100) / 100 } : {}) });
+        } catch (err) {
+          // Sourcing off, or not this user's to change: nothing to log from here.
+          if (err instanceof ZollifyError && [402, 403, 404].includes(err.status)) p.usage = 'none';
+          else p.message = `Filament not logged yet: ${message(err)}`;
+        }
+      }
+    } finally {
+      logging = false;
+      saved();
+    }
+    void loadMaterials();
+  }
+
   // ── Zollify's Print Farm module: shared settings, this desk's status, requests to it (as Print Desk) ──
   let unsent: Record<string, unknown> = {};
   let sharing: Promise<void> = Promise.resolve();
@@ -472,7 +542,16 @@ void app.whenReady().then(() => {
     const acc = zollify.session?.accountId;
     if (!acc) return;
     const linked = [...new Set((store.data.models[acc] ?? []).map(demandKey).filter(isStockKey))];
-    const status = statusReport(store.data.printers, states, plates(), counts(), linked, { busy, error: lastError });
+    const status = statusReport(store.data.printers, states, plates(), counts(), linked, {
+      busy,
+      error: lastError,
+      currency: access.currency,
+      price: (p) => {
+        const grams = p.usedGrams ?? plateGrams(p, models());
+        const perGram = pricePerGram(p.filament, links(), access.materials);
+        return { grams, ...(p.cost !== undefined ? { cost: p.cost } : perGram !== null ? { cost: grams * perGram } : {}) };
+      },
+    });
     await zollify.farm('PUT', `status/${desk}`, { ...status, name: hostname().slice(0, 80) || 'Print Farm', version: app.getVersion(), email: zollify.session?.email, allowRemote: store.data.allowRemote });
   }
   async function takeRequests(): Promise<void> {
@@ -523,6 +602,7 @@ void app.whenReady().then(() => {
         for (const p of plates()) {
           const s = states[p.printerId];
           if (!s) continue;
+          if (p.state === 'printing' && s.progress !== undefined) p.progress = s.progress;
           const next = followPlate(p, s, Date.now());
           if (!next) continue;
           changed = true;
@@ -532,6 +612,8 @@ void app.whenReady().then(() => {
         }
         if (changed) store.save();
         if (store.data.addToStock && plates().some((p) => p.state === 'done' && !p.counted)) await countStock();
+        if (plates().some((p) => p.usage === 'pending')) await logUsage();
+        if (Date.now() - materialsAt > MATERIALS_MS) await loadMaterials();
         if (!farmOff) {
           try {
             await report();

@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue';
 import { plateLabel } from '../electron/plan';
 import { demandKey, duration, isStockKey, type Plate, type PlateState } from '../electron/shared';
-import { account, api, busy, counts, guard, itemName, models, plates, rowByKey, save, saveForAccount, say, settings, states } from './state';
+import { money, plateGrams } from '../electron/cost';
+import { account, api, busy, counts, currency, guard, itemName, models, perGram, plates, rowByKey, save, saveForAccount, say, settings, states } from './state';
 import PlatePreview from './PlatePreview.vue';
 
 /**
@@ -82,6 +83,26 @@ const itemsOf = (p: Plate): string =>
   Object.entries(p.items)
     .map(([k, n]) => `${n}× ${itemName(k)}${p.extra?.[k] ? ` (${p.extra[k]} extra to fill the plate)` : ''}`)
     .join(', ');
+/** "120 g · CHF 3.10": what it takes, or what it took once logged ("used", or "wasted" for a failed plate). */
+function costLine(p: Plate): string {
+  if (p.usage === 'logged' && p.usedGrams !== undefined) {
+    return `${p.usedGrams} g ${p.state === 'failed' ? 'wasted' : 'used'}${p.cost !== undefined ? ` · ${money(p.cost, currency.value)}` : ''}`;
+  }
+  const g = plateGrams(p, models.value);
+  const price = perGram(p.filament);
+  return `${p.grams ? '' : '~'}${g} g${price !== null ? ` · ${money(g * price, currency.value)}` : ''}`;
+}
+/** Filament cost of the plates still to print. */
+const costLeft = computed(() => {
+  let sum = 0;
+  for (const p of plates.value) {
+    if (p.state === 'done' || p.state === 'failed') continue;
+    const price = perGram(p.filament);
+    if (price === null) return null;
+    sum += plateGrams(p, models.value) * price;
+  }
+  return sum;
+});
 const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get(k)?.onHand ?? 0) : '');
 </script>
 
@@ -138,7 +159,7 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
 
   <section class="panel">
     <div class="toolbar">
-      <h2>Plates <span v-if="left" class="muted">· {{ duration(left) }} of printing left</span></h2>
+      <h2>Plates <span v-if="left" class="muted">· {{ duration(left) }} of printing left<template v-if="costLeft"> · {{ money(costLeft, currency) }} of filament</template></span></h2>
       <span class="spacer"></span>
       <label v-if="showDone" class="inline"><input v-model="doneShown" type="checkbox" /> Show done</label>
       <label class="inline" title="Lets Zollify start plates on this desk"><input type="checkbox" :checked="settings?.allowRemote" @change="toggleRemote(($event.target as HTMLInputElement).checked)" /> Start plates when asked from Zollify</label>
@@ -153,7 +174,7 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
             <strong>{{ plateLabel(p) }}</strong>
             <span class="badge" :class="p.state">{{ STATE[p.state] }}</span>
           </header>
-          <p class="small">{{ printerName(p.printerId) }} · {{ duration(p.minutes) }}<template v-if="p.grams"> · {{ p.grams }} g</template></p>
+          <p class="small">{{ printerName(p.printerId) }} · {{ duration(p.minutes) }} · {{ costLine(p) }}</p>
           <p class="small muted">{{ itemsOf(p) }}</p>
           <p v-if="p.message" class="small" :class="p.state === 'failed' ? 'error' : 'warn'">{{ p.message }}</p>
           <div class="row-actions">

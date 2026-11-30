@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import QrCode from '@zollify/ui/QrCode.vue';
 import type { Theme } from '../electron/shared';
-import { api, busy, error, farmBusy, guard, notice, rows, save, session, settings, states } from './state';
+import { api, busy, error, farmBusy, guard, loadMaterials, notice, rows, save, session, settings, states } from './state';
 import LibraryView from './LibraryView.vue';
 import PlatesView from './PlatesView.vue';
 import PrintersView from './PrintersView.vue';
@@ -51,6 +51,7 @@ async function refresh(): Promise<void> {
   });
   // The module may be off for the account: Print Farm works on without it.
   settings.value = await api.farm.sync().catch(() => settings.value);
+  await loadMaterials();
 }
 
 async function signIn(): Promise<void> {

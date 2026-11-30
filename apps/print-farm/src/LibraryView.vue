@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { duration, guessMinutes, type Model } from '../electron/shared';
-import { api, busy, error, guard, models, rows, saveForAccount, say, settings } from './state';
+import { copyCost, gramsOf, money } from '../electron/cost';
+import { api, busy, currency, error, guard, models, perGram, rows, saveForAccount, say, settings } from './state';
 
 /**
  * The library: model files on this computer (STL, OBJ, 3MF), each linked to the Zollify product or
@@ -59,7 +60,7 @@ const size = (m: Model): string => `${Math.round(m.size.x)} × ${Math.round(m.si
     <p v-if="!models.length" class="muted">No models yet. A model is a file on this computer; link it to the Zollify item its prints add to.</p>
     <table v-else>
       <thead>
-        <tr><th>Model</th><th>Zollify item</th><th>Filament</th><th class="num" title="Copies one print of the file makes">Copies per print</th><th>Size</th><th class="num">One print</th><th></th></tr>
+        <tr><th>Model</th><th>Zollify item</th><th>Filament</th><th class="num" title="Copies one print of the file makes">Copies per print</th><th>Size</th><th class="num">One print</th><th class="num" title="Filament per copy, at its Sourcing material's price now (Setup → Filament and cost)">Filament a copy</th><th></th></tr>
       </thead>
       <tbody>
         <tr v-for="m in shown" :key="m.id">
@@ -80,7 +81,8 @@ const size = (m: Model): string => `${Math.round(m.size.x)} × ${Math.round(m.si
             {{ size(m) }}
             <label class="inline small"><input type="checkbox" :checked="m.rotate" @change="change(m, { rotate: ($event.target as HTMLInputElement).checked })" /> may turn</label>
           </td>
-          <td class="num" :title="m.minutes ? 'From the slicer' : 'A guess from its volume, until a plate with it is sliced'">{{ m.minutes ? '' : '~' }}{{ duration(guessMinutes(m)) }}<template v-if="m.grams"><br /><span class="muted small">{{ m.grams }} g</span></template></td>
+          <td class="num" :title="m.minutes ? 'From the slicer' : 'A guess from its volume, until a plate with it is sliced'">{{ m.minutes ? '' : '~' }}{{ duration(guessMinutes(m)) }}<br /><span class="muted small">{{ m.grams ? '' : '~' }}{{ gramsOf(m) }} g</span></td>
+          <td class="num"><template v-if="perGram(m.filament) !== null">{{ m.grams ? '' : '~' }}{{ money(copyCost(m, perGram(m.filament)!), currency) }}</template><span v-else class="muted small" :title="m.filament ? 'Link this filament to a Sourcing material under Setup' : 'Name its filament first'">-</span></td>
           <td class="row-actions">
             <button type="button" class="quiet" title="Read the file again" @click="add([m.file])">Reload</button>
             <button type="button" class="quiet" @click="remove(m)">Remove</button>

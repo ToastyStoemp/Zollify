@@ -1,4 +1,5 @@
 /** Types and pure helpers used by both the Electron main process and the renderer. */
+import type { FilamentLink } from './cost.js';
 
 export type PrinterKind = 'bambu' | 'prusalink' | 'moonraker';
 export type SlicerKind = 'orca' | 'bambu-studio' | 'prusaslicer';
@@ -80,6 +81,12 @@ export interface PlatePart {
   h: number;
 }
 
+/**
+ * auto: a plate of its own for each model that fills one, leftovers of models that print about
+ * as long together; model: one model per plate; filament: any models of one filament together.
+ */
+export type PlateGrouping = 'auto' | 'model' | 'filament';
+
 export type PlateState = 'queued' | 'slicing' | 'sliced' | 'sending' | 'printing' | 'check' | 'done' | 'failed';
 
 export interface Plate {
@@ -106,6 +113,17 @@ export interface Plate {
   endedAt?: number;
   /** Its copies went into Zollify's stock. */
   counted?: boolean;
+  /** How far the printer got, as last seen (for what a failed plate used). */
+  progress?: number;
+  /**
+   * Its filament off Sourcing: "pending" once it ended with a material linked, "logged" once
+   * Zollify took it, "none" when there was nothing to take (no material, or it never started).
+   */
+  usage?: 'pending' | 'logged' | 'none';
+  /** Grams it took off the material (all of them, or as far as a failed plate got). */
+  usedGrams?: number;
+  /** What those grams cost, at the material's price when it was logged. */
+  cost?: number;
 }
 
 /** One sellable item of the catalogue, keyed like the inventory ("pid:vid", '' for no variant). */
@@ -161,12 +179,16 @@ export interface Settings {
   addToStock: boolean;
   /** mm between parts on a plate. */
   spacing: number;
-  /** One model per plate (a failed plate loses one item), or any models of one filament together. */
-  groupBy: 'filament' | 'model';
+  /** How models share plates: see PlateGrouping. */
+  groupBy: PlateGrouping;
+  /** Auto: models share a plate when their prints take within this many times as long. */
+  mixWithin: number;
   /** A one-model plate with room left is filled with more of that model. */
   fillPlates: boolean;
   /** Starting plates and setting counts when asked from Zollify. */
   allowRemote: boolean;
+  /** Per account: per filament (filamentKey), the Sourcing material it comes off. */
+  filamentMaterials: Record<string, Record<string, FilamentLink>>;
 }
 
 /** The demand key of a model: its stock key, or its own for a model not linked to an item. */

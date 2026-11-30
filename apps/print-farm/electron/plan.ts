@@ -1,13 +1,17 @@
-import { demandKey, guessMinutes, printsFor, sameFilament, type Model, type Plate, type PlatePart, type PrinterConfig } from './shared.js';
+import { demandKey, guessMinutes, printsFor, sameFilament, type Model, type Plate, type PlateGrouping, type PlatePart, type PrinterConfig } from './shared.js';
 
 /**
  * Build plates: the copies wanted, as prints of each model, packed onto the beds of the printers
  * that can take them. Pure, so it can be tested and run again whenever the counts change.
  *
- * - One model per plate (or any models of one filament, with "groupBy: filament").
- * - With `fill`, a plate that holds one model and has room left is filled up with more of it:
- *   8 dragons wanted and a plate fits 12 prints 12, rather than leaving the bed part empty
- *   (or sharing it with a part that prints for hours longer). The extra copies go to stock.
+ * - How models share plates (`groupBy`):
+ *   - auto (the default): a model that fills plates gets plates of its own; what is left of it
+ *     (less than a plate) shares a plate with the leftovers of other models in the same filament
+ *     whose prints take about as long (`mixWithin`), so no plate waits hours on one tall part;
+ *   - model: one model per plate, always;
+ *   - filament: any models of one filament together, for the fewest plates.
+ * - With `fill`, a last plate with room left is filled up with more of the model it holds most
+ *   of: 8 dragons wanted and a plate fits 12 prints 12. The extra copies go to stock.
  * - A plate goes to a printer with that filament loaded; when none has it, to any printer, and
  *   the plate says what to load.
  * - Of the printers that can take a plate, the one with the least work planned gets it, so the
@@ -24,9 +28,11 @@ export interface PlanInput {
   counts: Record<string, number>;
   printers: PrinterConfig[];
   spacing: number;
-  groupBy: 'filament' | 'model';
-  /** Fill a one-model plate's free space with more of that model. */
+  groupBy: PlateGrouping;
+  /** Fill a plate's free space with more of the model it holds most of. */
   fill?: boolean;
+  /** Auto: models share a plate when their prints take within this many times as long (2: up to twice). */
+  mixWithin?: number;
   /** Demand keys, first the ones that matter most. Keys not named come after, by name. */
   order: string[];
   /** Work already planned per printer, minutes (plates not yet printed), so new plates balance with it. */
@@ -113,6 +119,7 @@ export function fits(m: Model, p: PrinterConfig, spacing: number): boolean {
 export function planPlates(input: PlanInput): PlanResult {
   const printers = input.printers.filter((p) => p.enabled);
   const spacing = Math.max(0, input.spacing);
+  const ratio = Math.max(1, input.mixWithin ?? 2);
   const rank = new Map(input.order.map((k, i) => [k, i]));
   const byKey = (m: Model): number => rank.get(demandKey(m)) ?? Infinity;
   const models = [...input.models].sort((a, b) => byKey(a) - byKey(b) || a.name.localeCompare(b.name));
@@ -121,62 +128,123 @@ export function planPlates(input: PlanInput): PlanResult {
   const unplaced: PlanResult['unplaced'] = [];
   let n = input.firstN ?? 1;
 
-  // The prints wanted, one entry per print, grouped by what may share a plate.
-  const groups = new Map<string, { filament: string; queue: Model[] }>();
+  /** The printer for a plate starting with `first`: one with the filament loaded when any can take it, the least busy. */
+  const pickPrinter = (first: Model, filament: string): PrinterConfig => {
+    const able = printers.filter((p) => fits(first, p, spacing));
+    const loaded = filament ? able.filter((p) => sameFilament(p.filament, filament)) : able;
+    const pool = loaded.length ? loaded : able;
+    return [...pool].sort((a, b) => (load[a.id] ?? 0) - (load[b.id] ?? 0) || printers.indexOf(a) - printers.indexOf(b))[0]!;
+  };
+  const place = (bin: Bin, m: Model, printer: PrinterConfig): PlatePart | null => {
+    if (!fits(m, printer, spacing)) return null;
+    const spot = bin.insert(m.size.x + spacing, m.size.y + spacing, m.rotate);
+    return spot && { modelId: m.id, x: spot.x + printer.margin, y: spot.y + printer.margin, rot: spot.rot, w: spot.w - spacing, h: spot.h - spacing };
+  };
+  /** Packs what of `queue` fits one bed, in order; the parts, the prints left over, and the bin (for filling). */
+  const pack = (queue: Model[], printer: PrinterConfig): { parts: PlatePart[]; left: Model[]; bin: Bin } => {
+    const { w, h } = usable(printer, spacing);
+    const bin = new Bin(w, h);
+    const parts: PlatePart[] = [];
+    const left: Model[] = [];
+    for (const m of queue) {
+      const part = place(bin, m, printer);
+      if (part) parts.push(part);
+      else left.push(m);
+    }
+    return { parts, left, bin };
+  };
+  /** Fills a plate's free space with more of the model it holds most of; the copies added. */
+  const fillUp = (parts: PlatePart[], bin: Bin, printer: PrinterConfig): Record<string, number> => {
+    const tally = new Map<string, number>();
+    for (const p of parts) tally.set(p.modelId, (tally.get(p.modelId) ?? 0) + 1);
+    const most = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const m = models.find((x) => x.id === most);
+    const extra: Record<string, number> = {};
+    if (!m) return extra;
+    for (let part = place(bin, m, printer); part; part = place(bin, m, printer)) {
+      parts.push(part);
+      extra[demandKey(m)] = (extra[demandKey(m)] ?? 0) + Math.max(1, m.yield);
+    }
+    return extra;
+  };
+  const addPlate = (printer: PrinterConfig, filament: string, parts: PlatePart[], extra: Record<string, number>): void => {
+    const items: Record<string, number> = {};
+    let minutes = PLATE_OVERHEAD_MIN;
+    for (const part of parts) {
+      const m = models.find((x) => x.id === part.modelId)!;
+      const k = demandKey(m);
+      items[k] = (items[k] ?? 0) + Math.max(1, m.yield);
+      minutes += guessMinutes(m);
+    }
+    load[printer.id] = (load[printer.id] ?? 0) + minutes;
+    plates.push({ n: n++, printerId: printer.id, filament: filament || printer.filament, parts, items, ...(Object.keys(extra).length ? { extra } : {}), state: 'queued', minutes });
+  };
+  /** Plates for a queue until it is empty; the last one filled up when asked. */
+  const platesFor = (queue: Model[], filament: string): void => {
+    while (queue.length) {
+      const printer = pickPrinter(queue[0]!, filament);
+      const { parts, left, bin } = pack(queue, printer);
+      queue.splice(0, queue.length, ...left);
+      addPlate(printer, filament, parts, input.fill && !queue.length ? fillUp(parts, bin, printer) : {});
+    }
+  };
+
+  // The prints wanted, one entry per print, per model.
+  const wanted: { m: Model; prints: Model[] }[] = [];
   for (const m of models) {
     const prints = printsFor(input.counts[demandKey(m)] ?? 0, m.yield);
     if (!prints) continue;
-    const able = printers.filter((p) => fits(m, p, spacing));
-    if (!able.length) {
+    if (!printers.some((p) => fits(m, p, spacing))) {
       const reason = !printers.length ? 'No printer is switched on.' : printers.every((p) => m.size.z > p.height) ? 'Taller than every printer can print.' : 'Bigger than every bed.';
       unplaced.push({ modelId: m.id, prints, reason });
       continue;
     }
-    const g = input.groupBy === 'model' ? `m:${m.id}` : `f:${m.filament.trim().toLowerCase()}`;
-    if (!groups.has(g)) groups.set(g, { filament: m.filament.trim(), queue: [] });
-    for (let i = 0; i < prints; i++) groups.get(g)!.queue.push(m);
+    wanted.push({ m, prints: Array.from({ length: prints }, () => m) });
   }
+  const filamentOf = (m: Model): string => m.filament.trim();
+  const byFilament = (list: Model[]): Map<string, { filament: string; queue: Model[] }> => {
+    const out = new Map<string, { filament: string; queue: Model[] }>();
+    for (const m of list) {
+      const k = filamentOf(m).toLowerCase();
+      if (!out.has(k)) out.set(k, { filament: filamentOf(m), queue: [] });
+      out.get(k)!.queue.push(m);
+    }
+    return out;
+  };
 
-  for (const { filament, queue } of groups.values()) {
-    while (queue.length) {
-      const first = queue[0]!;
-      // Printers with the filament loaded, when any can take the first part; else every printer that can.
-      const able = printers.filter((p) => fits(first, p, spacing));
-      const loaded = filament ? able.filter((p) => sameFilament(p.filament, filament)) : able;
-      const pool = loaded.length ? loaded : able;
-      const printer = [...pool].sort((a, b) => (load[a.id] ?? 0) - (load[b.id] ?? 0) || printers.indexOf(a) - printers.indexOf(b))[0]!;
-      const { w, h } = usable(printer, spacing);
-      const bin = new Bin(w, h);
-      const parts: PlatePart[] = [];
-      const left: Model[] = [];
-      for (const m of queue) {
-        const spot = fits(m, printer, spacing) ? bin.insert(m.size.x + spacing, m.size.y + spacing, m.rotate) : null;
-        if (!spot) {
-          left.push(m);
-          continue;
+  if (input.groupBy === 'model') {
+    for (const w of wanted) platesFor(w.prints, filamentOf(w.m));
+  } else if (input.groupBy === 'filament') {
+    for (const g of byFilament(wanted.flatMap((w) => w.prints)).values()) platesFor(g.queue, g.filament);
+  } else {
+    // Auto: each model gets plates of its own while it fills them; what is left of each (less
+    // than a plate) shares plates with the leftovers of models in the same filament whose prints
+    // take about as long, within `mixWithin` times.
+    const leftovers: Model[] = [];
+    for (const { m, prints } of wanted) {
+      while (prints.length) {
+        const printer = pickPrinter(m, filamentOf(m));
+        const { parts, left, bin } = pack(prints, printer);
+        // Full when the prints ran out with no room for one more; less than that is a leftover.
+        if (!left.length && place(bin, m, printer)) {
+          leftovers.push(...prints);
+          break;
         }
-        parts.push({ modelId: m.id, x: spot.x + printer.margin, y: spot.y + printer.margin, rot: spot.rot, w: spot.w - spacing, h: spot.h - spacing });
+        prints.splice(0, prints.length, ...left);
+        addPlate(printer, filamentOf(m), parts, {});
       }
-      queue.splice(0, queue.length, ...left);
-      // The group's last plate, of one model, with room for more: more of the same.
-      const only = parts.length && parts.every((p) => p.modelId === parts[0]!.modelId) ? models.find((m) => m.id === parts[0]!.modelId) : undefined;
-      const extra: Record<string, number> = {};
-      if (input.fill && only && !queue.length) {
-        for (let spot = bin.insert(only.size.x + spacing, only.size.y + spacing, only.rotate); spot; spot = bin.insert(only.size.x + spacing, only.size.y + spacing, only.rotate)) {
-          parts.push({ modelId: only.id, x: spot.x + printer.margin, y: spot.y + printer.margin, rot: spot.rot, w: spot.w - spacing, h: spot.h - spacing });
-          extra[demandKey(only)] = (extra[demandKey(only)] ?? 0) + Math.max(1, only.yield);
-        }
+    }
+    for (const { filament, queue } of byFilament(leftovers).values()) {
+      while (queue.length) {
+        const anchor = queue[0]!;
+        const t = guessMinutes(anchor);
+        const close = (m: Model): boolean => Math.max(t, guessMinutes(m)) / Math.max(1, Math.min(t, guessMinutes(m))) <= ratio;
+        const printer = pickPrinter(anchor, filament);
+        const { parts, bin } = pack(queue.filter(close), printer);
+        // Take out of the queue exactly the prints that went on (a model may be in it more than once).
+        for (const part of parts) queue.splice(queue.findIndex((m) => m.id === part.modelId), 1);
+        addPlate(printer, filament, parts, input.fill ? fillUp(parts, bin, printer) : {});
       }
-      const items: Record<string, number> = {};
-      let minutes = PLATE_OVERHEAD_MIN;
-      for (const part of parts) {
-        const m = models.find((x) => x.id === part.modelId)!;
-        const k = demandKey(m);
-        items[k] = (items[k] ?? 0) + Math.max(1, m.yield);
-        minutes += guessMinutes(m);
-      }
-      load[printer.id] = (load[printer.id] ?? 0) + minutes;
-      plates.push({ n: n++, printerId: printer.id, filament: filament || printer.filament, parts, items, ...(Object.keys(extra).length ? { extra } : {}), state: 'queued', minutes });
     }
   }
   return { plates, unplaced };

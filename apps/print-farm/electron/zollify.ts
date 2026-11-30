@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { catalogRows, type PulledOp } from './reduce.js';
 import type { CatalogRow, Session } from './shared.js';
 import { stockKey } from './shared.js';
+import type { Material } from './cost.js';
 
 /** Zollify's answer to a login or refresh: a native client gets the refresh token in the body. */
 interface TokenResponse {
@@ -203,6 +204,22 @@ export class Zollify {
     const next = items.map((i) => ({ ...i, key: stockKey(i.productId, i.variantId), onHand: Math.max(0, now.get(stockKey(i.productId, i.variantId)) ?? 0) + i.add }));
     await this.setOnHand(next);
     return next.map(({ key, onHand }) => ({ key, onHand }));
+  }
+
+  /** The account's materials with what is on hand and the next unit's price, through the sign-in (Sourcing's printing calls). */
+  async printingMaterials(): Promise<Material[]> {
+    return (await this.request<{ materials: Material[] }>('/api/m/sourcing/printing/materials')).materials;
+  }
+
+  /** Logs filament used (or wasted); a resent id counts once. */
+  async printingUse(use: { material: string; qty: number; note?: string; id: string; waste?: boolean }): Promise<{ material: Material; duplicate: boolean }> {
+    return this.request('/api/m/sourcing/printing/usage', { method: 'POST', body: JSON.stringify(use) });
+  }
+
+  /** The account's currency, as its profile sets it. */
+  async currency(): Promise<string> {
+    const p = await this.request<{ defaultCurrency?: string }>('/api/account/profile');
+    return p.defaultCurrency && /^[A-Z]{3}$/.test(p.defaultCurrency) ? p.defaultCurrency : 'CHF';
   }
 
   /** Counts stock: each item's new on-hand figure, as the web app's stock count does. */

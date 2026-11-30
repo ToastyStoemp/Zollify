@@ -139,14 +139,40 @@ describe('packing', () => {
     const two = planPlates({ models: [model('dragon', 50, 50)], counts: { 'dragon:': 11 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [], fill: true }).plates;
     expect(two.map((p) => [p.items['dragon:'], p.extra?.['dragon:']])).toEqual([[9, undefined], [9, 7]]);
   });
-  it('fills by prints, counting copies by yield; and never fills a mixed plate', () => {
+  it('fills by prints, counting copies by yield; a mixed plate with the model it holds most of', () => {
     const set = planPlates({ models: [model('set', 50, 50, { yield: 4 })], counts: { 'set:': 5 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [], fill: true }).plates[0]!;
     expect(set.parts).toHaveLength(9);
     expect(set.items).toEqual({ 'set:': 36 });
     expect(set.extra).toEqual({ 'set:': 28 });
-    const mixed = planPlates({ models: [model('a', 20, 20), model('b', 20, 20)], counts: { 'a:': 1, 'b:': 1 }, printers: [printer('p1')], spacing: 2, groupBy: 'filament', order: [], fill: true }).plates;
+    const mixed = planPlates({ models: [model('a', 50, 50), model('b', 50, 50)], counts: { 'a:': 1, 'b:': 2 }, printers: [printer('p1')], spacing: 6, groupBy: 'filament', order: [], fill: true }).plates;
     expect(mixed).toHaveLength(1);
-    expect(mixed[0]!.extra).toBeUndefined();
+    expect(mixed[0]!.items).toEqual({ 'a:': 1, 'b:': 8 });
+    expect(mixed[0]!.extra).toEqual({ 'b:': 6 });
+  });
+  describe('auto', () => {
+    // 50 mm squares: 9 to a 200 mm bed. Time goes by volume: 1000 mm³ ≈ 7 min, 10000 ≈ 43 min.
+    const quick = (id: string, extra: Partial<Model> = {}): Model => model(id, 50, 50, { volume: 1000, ...extra });
+    const slow = (id: string): Model => model(id, 50, 50, { volume: 10_000 });
+    const auto = (models: Model[], counts: Record<string, number>, extra: Partial<Parameters<typeof planPlates>[0]> = {}) =>
+      planPlates({ models, counts, printers: [printer('p1')], spacing: 6, groupBy: 'auto', order: [], ...extra }).plates.map((p) => p.items);
+    it('gives a model that fills plates plates of its own, and puts the leftovers of similar models together', () => {
+      expect(auto([quick('dragon'), quick('frog')], { 'dragon:': 12, 'frog:': 4 })).toEqual([{ 'dragon:': 9 }, { 'dragon:': 3, 'frog:': 4 }]);
+    });
+    it('keeps prints that take much longer apart', () => {
+      expect(auto([quick('dragon'), slow('vase')], { 'dragon:': 3, 'vase:': 2 })).toEqual([{ 'dragon:': 3 }, { 'vase:': 2 }]);
+      // Within 10×, they may share.
+      expect(auto([quick('dragon'), slow('vase')], { 'dragon:': 3, 'vase:': 2 }, { mixWithin: 10 })).toEqual([{ 'dragon:': 3, 'vase:': 2 }]);
+    });
+    it('never mixes filaments', () => {
+      expect(auto([quick('red', { filament: 'PLA Red' }), quick('black', { filament: 'PLA Black' })], { 'red:': 2, 'black:': 2 })).toEqual([{ 'black:': 2 }, { 'red:': 2 }]);
+    });
+    it('fills a shared plate with the model it holds most of', () => {
+      const plates = planPlates({ models: [quick('dragon'), quick('frog')], counts: { 'dragon:': 3, 'frog:': 1 }, printers: [printer('p1')], spacing: 6, groupBy: 'auto', order: [], fill: true }).plates;
+      expect(plates.map((p) => [p.items, p.extra])).toEqual([[{ 'dragon:': 8, 'frog:': 1 }, { 'dragon:': 5 }]]);
+    });
+    it('counts an exactly full plate as full, not a leftover', () => {
+      expect(auto([quick('dragon'), quick('frog')], { 'dragon:': 9, 'frog:': 1 })).toEqual([{ 'dragon:': 9 }, { 'frog:': 1 }]);
+    });
   });
   it('without fill, prints only what is wanted', () => {
     const { plates } = planPlates({ models: [model('dragon', 50, 50)], counts: { 'dragon:': 8 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [] });

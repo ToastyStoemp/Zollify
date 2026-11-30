@@ -54,15 +54,16 @@ export interface SharedConfig {
   order?: string[];
   addToStock?: boolean;
   spacing?: number;
+  filamentMaterials?: Record<string, { material: string; gramsPerUnit: number }>;
 }
-const PER_ACCOUNT = ['itemTargets', 'hidden', 'order'] as const;
+const PER_ACCOUNT = ['itemTargets', 'hidden', 'order', 'filamentMaterials'] as const;
 const PLAIN = ['target', 'addToStock', 'spacing'] as const;
 
 /** The shared settings in `patch`, as the server takes them; {} when it changes none. */
 export function sharedOf(patch: Partial<Settings>, account: string): SharedConfig {
   const out: Record<string, unknown> = {};
   for (const k of PLAIN) if (patch[k] !== undefined) out[k] = patch[k];
-  for (const k of PER_ACCOUNT) if (patch[k] !== undefined) out[k] = patch[k][account] ?? (k === 'itemTargets' ? {} : []);
+  for (const k of PER_ACCOUNT) if (patch[k] !== undefined) out[k] = patch[k][account] ?? (k === 'hidden' || k === 'order' ? [] : {});
   return out as SharedConfig;
 }
 
@@ -76,8 +77,9 @@ export function withShared(settings: Settings, account: string, config: SharedCo
 
 export interface FarmStatus {
   allowRemote?: boolean;
+  currency?: string;
   printers: { id: string; name: string; kind: PrinterConfig['kind']; state: PrinterState['state']; progress?: number; remainingMin?: number; job?: string; jobId?: string; message?: string; filament?: string; nozzle?: number; bed?: number }[];
-  plates: { id: string; label: string; printerId: string | null; filament: string; items: Record<string, number>; minutes?: number; state: 'queued' | 'slicing' | 'sliced' | 'sending' | 'printing' | 'done' | 'failed'; message?: string }[];
+  plates: { id: string; label: string; printerId: string | null; filament: string; items: Record<string, number>; minutes?: number; grams?: number; cost?: number; state: 'queued' | 'slicing' | 'sliced' | 'sending' | 'printing' | 'done' | 'failed'; message?: string }[];
   counts: Record<string, number>;
   linked: string[];
   busy?: string;
@@ -92,7 +94,19 @@ const currentPlate = (plates: Plate[], printerId: string): Plate | undefined =>
   [...plates].filter((p) => p.printerId === printerId && p.endedAt).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))[0];
 
 /** A status report within what the server takes. "check" goes up as printing, with its question as the message. */
-export function statusReport(printers: PrinterConfig[], states: Record<string, PrinterState>, plates: Plate[], counts: Record<string, number>, linked: string[], extra: { busy?: string; error?: string } = {}): FarmStatus {
+export function statusReport(
+  printers: PrinterConfig[],
+  states: Record<string, PrinterState>,
+  plates: Plate[],
+  counts: Record<string, number>,
+  linked: string[],
+  extra: { busy?: string; error?: string; currency?: string; price?: (p: Plate) => { grams?: number; cost?: number } } = {},
+): FarmStatus {
+  const priced = (p: Plate): { grams?: number; cost?: number } => {
+    const r = extra.price?.(p) ?? {};
+    const ok = (n: number | undefined): n is number => n !== undefined && Number.isFinite(n) && n >= 0;
+    return { ...(ok(r.grams) ? { grams: Math.min(1_000_000, Math.round(r.grams * 10) / 10) } : {}), ...(ok(r.cost) ? { cost: Math.min(1_000_000, Math.round(r.cost * 100) / 100) } : {}) };
+  };
   const recent = plates.filter((p) => p.state !== 'done' || (p.endedAt ?? 0) > Date.now() - 24 * 3600_000).slice(-300);
   return {
     printers: printers.slice(0, 50).map((cfg) => {
@@ -119,11 +133,13 @@ export function statusReport(printers: PrinterConfig[], states: Record<string, P
       filament: p.filament.slice(0, 80),
       items: Object.fromEntries(Object.entries(p.items).slice(0, 200).map(([k, n]) => [k.slice(0, 120), clampCount(n)])),
       ...(p.minutes ? { minutes: Math.min(100_000, Math.round(p.minutes)) } : {}),
+      ...priced(p),
       state: p.state === 'check' ? 'printing' : p.state,
       ...(p.message ? { message: cut(p.message, 300) } : {}),
     })),
     counts: Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => [k.slice(0, 120), clampCount(n)])),
     linked: linked.slice(0, 5000),
+    ...(extra.currency && /^[A-Z]{3}$/.test(extra.currency) ? { currency: extra.currency } : {}),
     ...(extra.busy ? { busy: cut(extra.busy, 200) } : {}),
     ...(extra.error ? { error: cut(extra.error, 500) } : {}),
   };

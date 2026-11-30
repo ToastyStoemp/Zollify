@@ -1,5 +1,6 @@
 import type { CatalogRow, PrinterState, Session, Settings, SlicerKind } from '../electron/shared';
 import type { LinkPoll, LinkStart } from '../electron/zollify';
+import type { MaterialAccess } from '../electron/cost';
 
 declare module '*.vue' {
   import type { DefineComponent } from 'vue';
@@ -54,6 +55,10 @@ export interface PrintFarmApi {
     again(id: string): Promise<Settings>;
     /** Shows the sliced file in the file manager. */
     open(id: string): Promise<void>;
+  };
+  materials: {
+    /** Sourcing's materials with their stock and price, and the account's currency; `note` says why there are none. */
+    list(): Promise<MaterialAccess>;
   };
   counts: {
     /** Sets each linked item's count to reach its target from Zollify's stock; the copies in all. */

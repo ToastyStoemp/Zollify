@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('printFarm', {
     open: invoke('plates:open'),
   },
   counts: { fillTarget: invoke('counts:fillTarget') },
+  materials: { list: invoke('materials:list') },
   farm: {
     state: invoke('farm:state'),
     sync: invoke('farm:sync'),

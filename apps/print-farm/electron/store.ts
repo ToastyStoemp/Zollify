@@ -27,9 +27,11 @@ export const DEFAULTS: Stored = {
   order: {},
   addToStock: true,
   spacing: 6,
-  groupBy: 'model',
+  groupBy: 'auto',
+  mixWithin: 2,
   fillPlates: true,
   allowRemote: false,
+  filamentMaterials: {},
 };
 
 export class Store {

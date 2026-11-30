@@ -73,6 +73,8 @@ export const ConfigPatch = z
     addToStock: z.boolean(),
     /** Millimetres between parts on a plate. */
     spacing: z.number().min(0).max(50),
+    /** Per filament (its name in lower case): the Sourcing material it comes off, and grams per unit of that material. */
+    filamentMaterials: z.record(z.string().max(80), z.object({ material: z.string().min(1).max(120), gramsPerUnit: z.number().positive().max(100_000) }).strict()),
   })
   .partial()
   .strict();
@@ -104,6 +106,9 @@ const Plate = z.object({
   filament: z.string().max(80),
   items: z.record(Key, Count),
   minutes: z.number().int().min(0).max(100_000).optional(),
+  /** Filament it takes (the slicer's figure), and what that costs at its material's price. */
+  grams: z.number().min(0).max(1_000_000).optional(),
+  cost: z.number().min(0).max(1_000_000).optional(),
   state: z.enum(['queued', 'slicing', 'sliced', 'sending', 'printing', 'done', 'failed']),
   message: z.string().max(300).optional(),
 });
@@ -115,6 +120,8 @@ const Status = z
     version: z.string().max(40).optional(),
     email: z.string().max(200).optional(),
     allowRemote: z.boolean(),
+    /** The account's currency the costs are in. */
+    currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     printers: z.array(Printer).max(50),
     /** The queue of generated plates. */
     plates: z.array(Plate).max(300),

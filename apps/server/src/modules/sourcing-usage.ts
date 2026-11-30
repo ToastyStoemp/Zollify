@@ -356,6 +356,8 @@ function printing(ctx: Pick<ModuleServices, 'db' | 'notify' | 'writeOps'>) {
     onHand: onHandOf(ctx.db, accountId, m),
     onOrder: onOrder(m),
     ...(typeof m.lowAt === 'number' ? { lowAt: m.lowAt } : {}),
+    // What the next unit costs (the batch now being used), so a printing app can price what it prints.
+    unitCost: currentUnitCost(costed(m), usedOf(ctx.db, accountId, m.id)),
   });
   const list = (accountId: string) => ({ materials: materialsOf(ctx.db, accountId).map((m) => view(accountId, m)) });
   const use = (accountId: string, input: unknown, keyId?: string): { code: number; body: unknown } => {

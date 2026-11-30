@@ -1,4 +1,5 @@
 import { computed, reactive, ref } from 'vue';
+import { pricePerGram, type FilamentLink, type MaterialAccess } from '../electron/cost';
 import type { CatalogRow, Model, Plate, PrinterState, Session, Settings } from '../electron/shared';
 
 /** The window's state, shared by its views: what the main process last sent, the catalogue, messages. */
@@ -24,6 +25,15 @@ export const account = computed(() => session.value?.accountId ?? '');
 export const models = computed<Model[]>(() => settings.value?.models[account.value] ?? []);
 export const plates = computed<Plate[]>(() => settings.value?.plates[account.value] ?? []);
 export const counts = computed<Record<string, number>>(() => settings.value?.counts[account.value] ?? {});
+/** Sourcing's materials and the account's currency, as last read. */
+export const access = ref<MaterialAccess | null>(null);
+export const links = computed<Record<string, FilamentLink>>(() => settings.value?.filamentMaterials[account.value] ?? {});
+/** What a gram of a filament costs now; null when that isn't known. */
+export const perGram = (filament: string): number | null => pricePerGram(filament, links.value, access.value?.materials ?? []);
+export const currency = computed(() => access.value?.currency ?? 'CHF');
+export async function loadMaterials(): Promise<void> {
+  access.value = await api.materials.list().catch((err: unknown) => ({ materials: [], currency: currency.value, note: err instanceof Error ? err.message : String(err) }));
+}
 export const rowByKey = computed(() => new Map(rows.value.map((r) => [r.key, r])));
 
 /** "Poster · A3" for a stock key, the model's name for a model's own key. */
@@ -51,7 +61,7 @@ export async function save(patch: Partial<Settings>): Promise<void> {
 }
 
 /** Changes one account-keyed map (models, counts...) for the signed-in account. */
-export async function saveForAccount<K extends 'models' | 'counts' | 'itemTargets' | 'hidden' | 'order'>(key: K, value: Settings[K][string]): Promise<void> {
+export async function saveForAccount<K extends 'models' | 'counts' | 'itemTargets' | 'hidden' | 'order' | 'filamentMaterials'>(key: K, value: Settings[K][string]): Promise<void> {
   if (!settings.value) return;
   await save({ [key]: { ...settings.value[key], [account.value]: value } } as Partial<Settings>);
 }

@@ -42,6 +42,9 @@ export interface Plate {
   filament: string;
   items: Record<string, number>;
   minutes?: number;
+  /** Filament it takes (or took), and what that costs at its Sourcing material's price. */
+  grams?: number;
+  cost?: number;
   state: 'queued' | 'slicing' | 'sliced' | 'sending' | 'printing' | 'done' | 'failed';
   message?: string;
 }
@@ -54,6 +57,8 @@ export interface Desk {
   version?: string;
   email?: string;
   allowRemote: boolean;
+  /** The currency the plates' costs are in. */
+  currency?: string;
   printers: Printer[];
   plates: Plate[];
   /** Copies wanted per item. */

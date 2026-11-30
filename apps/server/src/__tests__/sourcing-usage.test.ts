@@ -100,7 +100,7 @@ describe('the printing app', () => {
   it('lists the materials with what is on hand', async () => {
     const res = await printer('GET', '/materials');
     expect(res.statusCode).toBe(200);
-    expect(res.json().materials.filter((m: { id: string }) => m.id === 'a3')).toEqual([{ id: 'a3', name: 'Hahnemühle A3', type: 'paper', unit: 'sheet', onHand: 45, onOrder: 0, lowAt: 20 }]);
+    expect(res.json().materials.filter((m: { id: string }) => m.id === 'a3')).toEqual([{ id: 'a3', name: 'Hahnemühle A3', type: 'paper', unit: 'sheet', onHand: 45, onOrder: 0, lowAt: 20, unitCost: 0.8 }]);
   });
 
   it('takes off what it prints, by name, and counts a resent job once', async () => {
@@ -159,6 +159,8 @@ describe('the printing app, signed in', () => {
     const list = await call('GET', '/printing/materials');
     expect(list.statusCode).toBe(200);
     const before = list.json().materials.find((m: { id: string }) => m.id === 'a4').onHand;
+    // 30 sheets for 15: what the next one costs, for the app to price what it prints.
+    expect(list.json().materials.find((m: { id: string }) => m.id === 'a4').unitCost).toBe(0.5);
     const used = await call('POST', '/printing/usage', { material: 'a4', qty: 2, id: 'signed-in-0001', note: 'Kyoto A4 · Print Desk' });
     expect(used.statusCode).toBe(201);
     expect(used.json().material.onHand).toBe(before - 2);

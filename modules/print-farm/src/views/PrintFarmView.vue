@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { roleAtLeast } from '@zollify/sdk';
 import { Icon } from '@zollify/ui';
+import { fmtPrice } from '@zollify/shared';
 import { getConfig, getDesks, getRequests, minutes, patchConfig, sendRequest, targetOf, type Desk, type FarmRequest, type Plate, type PrinterState, type PrintFarmConfig } from '../api';
 import { sdk } from '../runtime';
 
@@ -149,6 +150,9 @@ const plateItems = (p: Plate): string =>
 const queue = computed(() => desk.value?.plates.filter((p) => p.state !== 'done') ?? []);
 const platesDone = computed(() => (desk.value?.plates.length ?? 0) - queue.value.length);
 const queueMinutes = computed(() => queue.value.reduce((n, p) => n + (p.minutes ?? 0), 0));
+/** Filament cost of the plates still to print, when every one of them has a price. */
+const queueCost = computed(() => (queue.value.length && queue.value.every((p) => p.cost !== undefined) ? queue.value.reduce((n, p) => n + (p.cost ?? 0), 0) : null));
+const money = (n: number): string => fmtPrice(Math.round(n * 100) / 100, desk.value?.currency ?? 'CHF');
 /** Printers that take a next plate, as the desk decides it: idle, or done with the last plate (its bed cleared by whoever presses Start). */
 const isFree = (state: string): boolean => state === 'idle' || state === 'finished' || state === 'failed';
 const idlePrinters = computed(() => desk.value?.printers.filter((p) => isFree(p.state)) ?? []);
@@ -317,7 +321,7 @@ const STATUS: Record<FarmRequest['status'], string> = { pending: 'waiting for th
       <article class="card">
         <div class="desk-head">
           <h2>Plates</h2>
-          <span class="hint">{{ queue.length }} to print<template v-if="queueMinutes"> · about {{ minutes(queueMinutes) }}</template><template v-if="platesDone"> · {{ platesDone }} done</template></span>
+          <span class="hint">{{ queue.length }} to print<template v-if="queueMinutes"> · about {{ minutes(queueMinutes) }}</template><template v-if="queueCost !== null"> · {{ money(queueCost) }} of filament</template><template v-if="platesDone"> · {{ platesDone }} done</template></span>
         </div>
         <div v-if="canControl" class="actions">
           <button type="button" class="secondary" :disabled="busy || !desk.online || !!askedId || !totalCopies" @click="ask('plan')">Plan plates</button>
@@ -336,7 +340,7 @@ const STATUS: Record<FarmRequest['status'], string> = { pending: 'waiting for th
               {{ p.label }}
               <span class="hint plate-items">{{ plateItems(p) }}</span>
             </span>
-            <span class="hint">{{ printerName(p.printerId) }}<template v-if="p.minutes"> · {{ minutes(p.minutes) }}</template></span>
+            <span class="hint">{{ printerName(p.printerId) }}<template v-if="p.minutes"> · {{ minutes(p.minutes) }}</template><template v-if="p.grams"> · {{ p.grams }} g</template><template v-if="p.cost !== undefined"> · {{ money(p.cost) }}</template></span>
             <span :class="['status', p.state]">{{ PLATE[p.state] }}</span>
             <span v-if="p.message" :class="p.state === 'failed' ? 'error' : 'hint'">{{ p.message }}</span>
           </li>

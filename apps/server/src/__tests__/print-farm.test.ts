@@ -67,6 +67,11 @@ describe('shared settings', () => {
     expect(after.updatedAt).toBeGreaterThan(0);
     expect((await call('GET', '/config')).json().config.target).toBe(5);
   });
+  it('shares which Sourcing material each filament comes off', async () => {
+    const after = (await call('PUT', '/config', { filamentMaterials: { 'pla black': { material: 'mat-pla-black', gramsPerUnit: 1 } } })).json();
+    expect(after.config.filamentMaterials).toEqual({ 'pla black': { material: 'mat-pla-black', gramsPerUnit: 1 } });
+    expect((await call('PUT', '/config', { filamentMaterials: { 'pla black': { material: 'x', gramsPerUnit: 0 } } })).statusCode).toBe(400);
+  });
   it('takes only the settings it knows, in their shape', async () => {
     expect((await call('PUT', '/config', { target: -1 })).statusCode).toBe(400);
     expect((await call('PUT', '/config', { spacing: 80 })).statusCode).toBe(400);
@@ -86,6 +91,13 @@ describe('desks reporting', () => {
     expect(desks[0]).toMatchObject({ deviceId: 'farm-1', online: true, name: 'Print Farm', allowRemote: true, counts: { 'frog:green': 24 }, linked: ['frog:green'], printers: [{ id: 'x1c', state: 'printing' }], plates: [{ id: 'plate-3' }] });
     app.zollify.db.prepare('UPDATE print_farm_status SET updatedAt = ? WHERE deviceId = ?').run(Date.now() - 60_000, 'farm-1');
     expect((await call('GET', '/status')).json().desks[0].online).toBe(false);
+  });
+  it('keeps what plates cost, in the account currency', async () => {
+    expect((await call('PUT', '/status/farm-1', status({ currency: 'EUR', plates: [{ ...plate, grams: 120.5, cost: 2.41 }] }))).statusCode).toBe(200);
+    const { desks } = (await call('GET', '/status')).json();
+    expect(desks[0]).toMatchObject({ currency: 'EUR', plates: [{ grams: 120.5, cost: 2.41 }] });
+    expect((await call('PUT', '/status/farm-1', status({ currency: 'euro' }))).statusCode).toBe(400);
+    await call('PUT', '/status/farm-1', status());
   });
   it('notifies once when a plate is done, again for the next one, and when a print fails', async () => {
     const notes = () => app.inject({ method: 'GET', url: '/api/notifications', headers: as(owner) }).then((r) => r.json().notifications.filter((n: { kind: string }) => n.kind === 'print-farm'));

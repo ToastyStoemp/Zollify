@@ -1,10 +1,21 @@
 name: Deploy server
 
 # Once the image and the APKs for a push to main are published, SSH into the
-# server and run the deploy script. Add the secrets to opt in: DEPLOY_HOST,
-# DEPLOY_USER, DEPLOY_SSH_KEY (private key whose public half is in the
-# server user's authorized_keys), DEPLOY_PATH (the checkout, e.g.
-# /home/ubuntu/zollify) and optionally DEPLOY_PORT.
+# server and run the deploy script.
+#
+# One deploy per commit, after BOTH builds of that commit: the image (server
+# and web content) always runs; the Android build only when something native
+# changed. Deploying when the first of them finished put a mismatched pair on
+# the server for a while - a new APK next to the old content, which phones
+# that installed the APK took as content to switch to. The gate below lets
+# the first to finish skip; the last one deploys. A failed Android build does
+# not hold the server back (new content with the old APK is a safe pair); a
+# failed image does, since the server would only re-publish the old one.
+#
+# Add the secrets to opt in: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY
+# (private key whose public half is in the server user's authorized_keys),
+# DEPLOY_PATH (the checkout, e.g. /home/ubuntu/zollify) and optionally
+# DEPLOY_PORT.
 on:
   workflow_run:
     workflows: ["Docker image", "Android"]
@@ -18,10 +29,36 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.name == 'Android' }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
-      - uses: appleboy/ssh-action@v1.2.0
+      - name: Wait for both builds of this commit
+        id: gate
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=push&per_page=50" \
+            --jq '[.workflow_runs[] | select(.name == "Docker image" or .name == "Android") | {name, status, conclusion}]')"
+          echo "Builds of $SHA: $runs"
+          pending="$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")"
+          image_ok="$(jq '[.[] | select(.name == "Docker image" and .status == "completed" and .conclusion == "success")] | length' <<<"$runs")"
+          if [ "$pending" -gt 0 ]; then
+            echo "Another build of this commit is still running - it deploys when it finishes."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "$image_ok" -eq 0 ]; then
+            echo "The image of this commit did not build - nothing new to deploy."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ github.event_name == 'workflow_dispatch' || steps.gate.outputs.go == 'true' }}
+        uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}

@@ -236,3 +236,34 @@ export async function reconcileAfterAppUpdate(): Promise<boolean> {
   logDiagnostic(`updates: the app was updated (${before} -> ${app.versionCode}, ${app.versionName})`);
   return true;
 }
+
+/** How long after start the content may still be put in place without asking. */
+export const FINISH_APP_UPDATE_WITHIN_MS = 60_000;
+
+/**
+ * Right after an APK update: when the server has content newer than what
+ * the new APK carries, put it in place at once instead of offering
+ * "Reload now". The person has just installed an update and watched the app
+ * restart for it; asking for a second restart moments later reads as the
+ * update not having worked. APKs are only rebuilt when native code changes
+ * (.github/workflows/android.yml), while content is published on every
+ * deploy, so the APK's own content is usually some builds behind.
+ *
+ * Only while the till is quiet - no cart, no sale just now, no tap in the
+ * last moments - and only within a minute of the start: past that the
+ * person is working and the banner asks as usual. True when it reloaded.
+ */
+export async function finishAppUpdate(startedAt: number, now: () => number = Date.now): Promise<boolean> {
+  const version = appUpdate.contentReady;
+  if (!version || updateOffer.value?.kind !== 'reload') return false;
+  if (now() - startedAt > FINISH_APP_UPDATE_WITHIN_MS || tillBusy(now()) !== false) return false;
+  logDiagnostic(`updates: content ${version} put in place right after the app update`);
+  try {
+    await reloadShellNow();
+    return true;
+  } catch (err) {
+    logDiagnostic(`updates: content ${version} after the app update did not apply: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+

@@ -100,7 +100,7 @@ export { isNative, getServerUrl, setServerUrl, saveFile, openFileSink, openDocum
 export { nativeHeaders } from './session';
 export { selfUpdates, currentAppVersion, checkForUpdate, downloadUpdate, installDownloadedUpdate, updateDownload, updateRefusal, deviceRefusal, type UpdateCheck, type Flavor } from './updates';
 export { notifyShellUpdateReady, checkAndQueueShellUpdate, announceShellUpdate, currentShellVersion, shellUpdaterStatus, checkShellUpdate, queueShellUpdate, shellUpdateQueued, reloadShellNow, shellUpdateRefusal, type ShellUpdateCheck } from './shell-updates';
-export { appUpdate, updateOffer, updateBanner, runUpdateCheck, installAppUpdate, reloadAppContent, snoozeUpdateNotice, watchUpdateNotice, refreshUpdateNotice, reconcileAfterAppUpdate } from './app-updates';
+export { appUpdate, updateOffer, updateBanner, runUpdateCheck, installAppUpdate, reloadAppContent, snoozeUpdateNotice, watchUpdateNotice, refreshUpdateNotice, reconcileAfterAppUpdate, finishAppUpdate } from './app-updates';
 export { planUpdates, compareBuildVersions, parseBuildVersion, contentCarriedBy, updateNoticeStep, type UpdatePlan, type ApkOffer } from './update-plan';
 export {
   tillSettings,

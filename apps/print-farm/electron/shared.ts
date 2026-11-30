@@ -137,6 +137,15 @@ export interface CatalogRow {
   onHand: number;
 }
 
+/** What the 3D preview draws: the bed, each model's mesh once, and each part's 3MF transform. */
+export interface Scene {
+  title: string;
+  bed: { x: number; y: number };
+  margin: number;
+  meshes: { id: string; name: string; positions: Float32Array; indices: Uint32Array }[];
+  parts: { modelId: string; matrix: number[] }[];
+}
+
 export interface Session {
   accountId: string;
   email: string;

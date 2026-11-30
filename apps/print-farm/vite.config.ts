@@ -5,5 +5,6 @@ import vue from '@vitejs/plugin-vue';
 export default defineConfig({
   base: './',
   plugins: [vue()],
-  build: { outDir: 'dist' },
+  // three.js (the 3D preview) is a chunk of its own, loaded from disk when a preview first opens.
+  build: { outDir: 'dist', chunkSizeWarningLimit: 900 },
 });

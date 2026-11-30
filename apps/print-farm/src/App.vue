@@ -2,7 +2,8 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import QrCode from '@zollify/ui/QrCode.vue';
 import type { Theme } from '../electron/shared';
-import { api, busy, error, farmBusy, guard, loadMaterials, notice, rows, save, session, settings, states } from './state';
+import { api, busy, error, farmBusy, guard, loadMaterials, notice, preview, rows, save, session, settings, states } from './state';
+import PreviewDialog from './PreviewDialog.vue';
 import LibraryView from './LibraryView.vue';
 import PlatesView from './PlatesView.vue';
 import PrintersView from './PrintersView.vue';
@@ -216,6 +217,7 @@ const setTheme = (theme: Theme): Promise<void> => save({ theme });
     <LibraryView v-else-if="view === 'library'" />
     <PrintersView v-else-if="view === 'printers'" />
     <SetupView v-else />
+    <PreviewDialog v-if="preview" :key="`${preview.kind}:${preview.id}`" :kind="preview.kind" :id="preview.id" @close="preview = null" />
   </main>
 </template>
 

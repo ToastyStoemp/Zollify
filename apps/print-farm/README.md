@@ -59,11 +59,16 @@ npm run start -w @zollify/print-farm
   the first items go on the first plates. **Hide** leaves an item out of the
   fills and plans (printed elsewhere).
 - **Plan plates** packs the prints onto the beds (electron/plan.ts):
-  - one model per plate (the default: every part on it takes as long, and a
-    failed plate loses one item), or any models of one filament together
-    (Setup → A plate holds);
-  - **Fill a plate's free space with more of the same model** (on by
-    default): a one-model plate with room left is filled up, so 8 dragons
+  - how models share a plate (Setup → A plate holds):
+    - **Auto** (the default): a model that fills plates gets plates of its
+      own; what is left of it, less than a plate, shares a plate with the
+      leftovers of other models in the same filament whose prints take about
+      as long (within 2× by default, Setup → Models share a plate when…), so
+      no plate of keychains waits hours on one vase;
+    - **Always one model**: a failed plate loses one item only;
+    - **Any models in one filament**: the fewest plates, sizes mixed;
+  - **Fill a last plate's free space** (on by default): a last plate with room
+    left is filled up with more of the model it holds most of, so 8 dragons
     wanted on a plate that fits 12 prints 12. The plate says how many are
     extra; they go into stock with the rest;
   - a plate goes to a printer with its filament loaded, else to any printer
@@ -89,6 +94,23 @@ npm run start -w @zollify/print-farm
     can override any of these.
   - The slicer's time and filament replace the planner's guess, and each model
     learns from them what one print takes.
+- **3D preview**: click a plate's picture (or **3D** on a model in the
+  Library) to see it in 3D (three.js): the bed with a 10 mm grid and its
+  margin, every part placed and turned exactly as the slicer gets it, one
+  colour per model. Drag to turn, right-drag to move, wheel to zoom; the
+  pointer over a part names it.
+- **Filament and cost** (Setup): link each filament to its material in
+  Zollify's Sourcing (a material counted in g, or in kg or spools of 1 kg:
+  the grams per unit say which). Then:
+  - each plate, the queue and each model's copy show what their filament
+    costs, at the price of the batch now in use (Sourcing's printing calls
+    give it);
+  - a finished plate takes its grams (the slicer's figure) off the material,
+    a failed one as far as it got, as waste; the plate's id makes a resend
+    count once, and Sourcing warns when a material runs low as usual;
+  - what a plate cost stays with it once logged.
+  It goes through the sign-in (an owner or admin, Sourcing on). The links are
+  shared with every farm desk of the account.
 - **Printing** (electron/printers.ts), started per plate, per printer (Start
   next plate) or on every free printer:
   - Bambu Lab: the `.gcode.3mf` goes up by FTPS (implicit TLS, port 990, user
@@ -118,10 +140,10 @@ npm run start -w @zollify/print-farm
 With the Print Farm module switched on for the account (`modules/print-farm`),
 the app syncs with Zollify while signed in (electron/farm.ts, main.ts):
 
-- The main target, item targets, hidden items, order, spacing and "add to
-  stock" are shared with every farm desk of the account, merged per setting.
+- The main target, item targets, hidden items, order, spacing, filament
+  materials and "add to stock" are shared with every farm desk of the account, merged per setting.
 - Every 5 s the desk reports its printers (state, progress, time left, the
-  plate on it), its plates, the copies wanted and the items it has models for.
+  plate on it), its plates with their filament and cost, the copies wanted and the items it has models for.
 - It takes requests made in Zollify: set counts, fill to target and plan
   plates always; start plates only with **Start plates when asked from
   Zollify** switched on (Plates or Setup, off by default).

@@ -20,6 +20,8 @@ export const busy = ref('');
 export const farmBusy = ref('');
 export const error = ref('');
 export const notice = ref('');
+/** The plate or model shown in 3D, if any. */
+export const preview = ref<{ kind: 'plate' | 'model'; id: string } | null>(null);
 
 export const account = computed(() => session.value?.accountId ?? '');
 export const models = computed<Model[]>(() => settings.value?.models[account.value] ?? []);

@@ -1,4 +1,4 @@
-import type { CatalogRow, PrinterState, Session, Settings, SlicerKind } from '../electron/shared';
+import type { CatalogRow, PrinterState, Scene, Session, Settings, SlicerKind } from '../electron/shared';
 import type { LinkPoll, LinkStart } from '../electron/zollify';
 import type { MaterialAccess } from '../electron/cost';
 
@@ -55,6 +55,11 @@ export interface PrintFarmApi {
     again(id: string): Promise<Settings>;
     /** Shows the sliced file in the file manager. */
     open(id: string): Promise<void>;
+  };
+  /** What the 3D preview draws. */
+  scene: {
+    plate(id: string): Promise<Scene>;
+    model(id: string): Promise<Scene>;
   };
   materials: {
     /** Sourcing's materials with their stock and price, and the account's currency; `note` says why there are none. */

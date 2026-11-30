@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import { duration, guessMinutes, type Model } from '../electron/shared';
 import { copyCost, gramsOf, money } from '../electron/cost';
-import { api, busy, currency, error, guard, models, perGram, rows, saveForAccount, say, settings } from './state';
+import { api, busy, currency, error, guard, models, perGram, preview, rows, saveForAccount, say, settings } from './state';
 
 /**
  * The library: model files on this computer (STL, OBJ, 3MF), each linked to the Zollify product or
@@ -84,6 +84,7 @@ const size = (m: Model): string => `${Math.round(m.size.x)} × ${Math.round(m.si
           <td class="num" :title="m.minutes ? 'From the slicer' : 'A guess from its volume, until a plate with it is sliced'">{{ m.minutes ? '' : '~' }}{{ duration(guessMinutes(m)) }}<br /><span class="muted small">{{ m.grams ? '' : '~' }}{{ gramsOf(m) }} g</span></td>
           <td class="num"><template v-if="perGram(m.filament) !== null">{{ m.grams ? '' : '~' }}{{ money(copyCost(m, perGram(m.filament)!), currency) }}</template><span v-else class="muted small" :title="m.filament ? 'Link this filament to a Sourcing material under Setup' : 'Name its filament first'">-</span></td>
           <td class="row-actions">
+            <button type="button" class="quiet" :title="`See ${m.name} in 3D`" @click="preview = { kind: 'model', id: m.id }">3D</button>
             <button type="button" class="quiet" title="Read the file again" @click="add([m.file])">Reload</button>
             <button type="button" class="quiet" @click="remove(m)">Remove</button>
           </td>

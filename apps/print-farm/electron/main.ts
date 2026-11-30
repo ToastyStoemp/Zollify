@@ -10,9 +10,9 @@ import { loadMesh, modelInfo, MODEL_EXTENSIONS, type Mesh } from './mesh.js';
 import { PLATE_OVERHEAD_MIN, planPlates, plateLabel } from './plan.js';
 import { driverFor, jobFileName, type PrinterDriver } from './printers.js';
 import { DEFAULT_PATHS, findSlicer, slice } from './slicer.js';
-import { demandKey, guessMinutes, isStockKey, toTarget, type Model, type Plate, type PrinterConfig, type PrinterState, type Settings, type SlicerKind } from './shared.js';
+import { demandKey, guessMinutes, isStockKey, toTarget, type Model, type Scene, type Plate, type PrinterConfig, type PrinterState, type Settings, type SlicerKind } from './shared.js';
 import { Store } from './store.js';
-import { plate3mf } from './threemf.js';
+import { partTransform, plate3mf } from './threemf.js';
 import { Zollify, ZollifyError, type LoginInput } from './zollify.js';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -354,6 +354,31 @@ void app.whenReady().then(() => {
     if (!['failed', 'done'].includes(p.state)) throw new Error('Only a failed or done plate can go again.');
     Object.assign(p, { state: p.file ? 'sliced' : 'queued', message: undefined, jobName: undefined, startedAt: undefined, endedAt: undefined, counted: undefined, progress: undefined, usage: undefined, usedGrams: undefined, cost: undefined });
     return saved();
+  });
+  // ── 3D preview: the meshes, and where each part goes, as the slicer will get them ──
+  async function sceneOf(bed: { x: number; y: number }, margin: number, title: string, parts: { modelId: string; x: number; y: number; rot: boolean }[]): Promise<Scene> {
+    const meshes: Scene['meshes'] = [];
+    for (const id of new Set(parts.map((p) => p.modelId))) {
+      const m = models().find((x) => x.id === id);
+      if (!m) throw new Error('A model on this plate left the library: plan again.');
+      const mesh = await meshOf(m.file);
+      meshes.push({ id, name: m.name, positions: mesh.positions, indices: mesh.indices });
+    }
+    const byId = new Map(meshes.map((m) => [m.id, m]));
+    return { title, bed, margin, meshes, parts: parts.map((p) => ({ modelId: p.modelId, matrix: partTransform(byId.get(p.modelId)!, p) })) };
+  }
+  ipcMain.handle('scene:plate', async (_e, id: string) => {
+    const p = plateById(id);
+    const printer = store.data.printers.find((x) => x.id === p.printerId);
+    return sceneOf(printer?.bed ?? { x: 256, y: 256 }, printer?.margin ?? 0, `${plateLabel(p)}${printer ? ` · ${printer.name}` : ''}`, p.parts).catch(fail);
+  });
+  /** One model in the middle of the first printer's bed (or a bed just big enough). */
+  ipcMain.handle('scene:model', async (_e, id: string) => {
+    const m = models().find((x) => x.id === id);
+    if (!m) return fail(new Error('That model is gone.'));
+    const printer = store.data.printers.find((p) => p.enabled) ?? store.data.printers[0];
+    const bed = printer && printer.bed.x >= m.size.x && printer.bed.y >= m.size.y ? printer.bed : { x: Math.ceil(m.size.x + 20), y: Math.ceil(m.size.y + 20) };
+    return sceneOf(bed, printer?.margin ?? 0, m.name, [{ modelId: m.id, x: (bed.x - m.size.x) / 2, y: (bed.y - m.size.y) / 2, rot: false }]).catch(fail);
   });
   ipcMain.handle('plates:open', (_e, id: string) => {
     const p = plateById(id);

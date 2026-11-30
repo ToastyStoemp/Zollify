@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { plateLabel } from '../electron/plan';
 import { demandKey, duration, isStockKey, type Plate, type PlateState } from '../electron/shared';
 import { money, plateGrams } from '../electron/cost';
-import { account, api, busy, counts, currency, guard, itemName, models, perGram, plates, rowByKey, save, saveForAccount, say, settings, states } from './state';
+import { account, api, busy, counts, currency, guard, itemName, models, perGram, plates, preview, rowByKey, save, saveForAccount, say, settings, states } from './state';
 import PlatePreview from './PlatePreview.vue';
 
 /**
@@ -168,7 +168,10 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
     <p v-if="!shownPlates.length" class="muted">No plates. Set the copies to print, then Plan plates.</p>
     <div class="plates">
       <article v-for="p in shownPlates" :key="p.id" class="plate">
-        <PlatePreview :plate="p" :printer="printers.find((x) => x.id === p.printerId)" />
+        <button type="button" class="thumb" :title="`See ${plateLabel(p)} in 3D`" @click="preview = { kind: 'plate', id: p.id }">
+          <PlatePreview :plate="p" :printer="printers.find((x) => x.id === p.printerId)" />
+          <span class="thumb-label">3D</span>
+        </button>
         <div class="plate-body">
           <header>
             <strong>{{ plateLabel(p) }}</strong>
@@ -209,5 +212,8 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
 tr.hidden td { opacity: .55; }
 .plates { display: grid; grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr)); gap: .6rem; }
 .plate { display: flex; gap: .8rem; padding: .7rem; border: 1px solid var(--zfy-line); border-radius: 10px; }
+.thumb { position: relative; padding: 0; border: 0; background: none; border-radius: 6px; flex: none; align-self: flex-start; }
+.thumb:hover, .thumb:focus-visible { outline: 2px solid var(--zfy-primary); outline-offset: 2px; }
+.thumb-label { position: absolute; right: .3rem; bottom: .3rem; padding: 0 .35rem; border-radius: 4px; font-size: .72rem; background: var(--zfy-surface); border: 1px solid var(--zfy-line); }
 .plate-body { display: flex; flex-direction: column; gap: .3rem; flex: 1; min-width: 0; }
 </style>

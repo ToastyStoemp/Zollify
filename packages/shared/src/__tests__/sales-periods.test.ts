@@ -68,6 +68,28 @@ describe('periodSales', () => {
     expect(s.titles.get('q:v1')?.title).toBe('q');
   });
 
+  it('books everything in one base currency, at each sale\'s day rate, split over its lines', () => {
+    const sek = tx('x', 'con26', '2026-10-01T10:00:00', [item('p', '', 1, 30, { baseLineTotal: 3 }), item('q', 'v1', 1, 70, { baseLineTotal: 7 })], {
+      currency: 'SEK',
+      baseCurrency: 'CHF',
+      baseTotal: 10,
+      total: 100,
+      marketRate: { rate: 12.5, at: 0 },
+    });
+    const eur = tx('y', 'con25', '2025-05-01T10:00:00', [item('p', '', 1, 20)], { currency: 'EUR' });
+    const s2 = periodSales([sek, eur], events, now, null, { base: 'CHF', rateFor: (t) => (t.id === 'y' ? 0.95 : null) });
+    // 100 SEK at the till's 12.5 = CHF 8, shared 30:70 by the lines; EUR 20 at the looked-up 0.95 = CHF 19.
+    expect(s2.byKey.all.get('p:')?.revenue).toEqual({ CHF: 2.4 + 19 });
+    expect(s2.byKey.all.get('q:v1')?.revenue.CHF).toBeCloseTo(5.6);
+    expect(s2.unconverted).toBe(0);
+    expect(fmtRevenue(s2.byKey.all.get('p:')!)).toBe('CHF 21.40');
+  });
+
+  it('counts the sales it had no rate for', () => {
+    const eur = tx('y', 'con25', '2025-05-01T10:00:00', [item('p', '', 1, 20)], { currency: 'EUR' });
+    expect(periodSales([eur], events, now, null, { base: 'CHF' }).unconverted).toBe(1);
+  });
+
   it('has no last con when only a store sold', () => {
     expect(periodSales([tx('c', 'store', '2026-11-20T10:00:00', [item('p', '', 1, 10)])], events, now).lastEvent).toBeNull();
   });

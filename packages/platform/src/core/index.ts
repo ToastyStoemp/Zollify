@@ -172,7 +172,7 @@ export {
   type NextEditionInput,
   type PlannerRow,
 } from './editions';
-export { productSales } from './product-sales';
+export { productSales, salesBase, salesInBase, refreshSalesRates } from './product-sales';
 export * from './exchange-rate';
 export { mergeProducts, materializeMerge } from './merge';
 export { notifications, unreadNotifications, urgentNotifications, anyUnreadNotifications, loadNotifications, markNotificationsRead, notifyKinds, setNotifyKinds, systemNotificationState, testNotification, startPush } from './notifications';

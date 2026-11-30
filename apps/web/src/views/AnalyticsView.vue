@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import type { SalesPeriod, SalesTally } from '@zollify/shared';
-import { addTally, csvCell, editionLabelOf, emptyTally, fmtDayRange, fmtRevenue, localIsoDay, periodSales } from '@zollify/shared';
+import { addTally, csvCell, editionLabelOf, emptyTally, fmtDayRange, fmtRevenue, localIsoDay } from '@zollify/shared';
 import { Icon, ZSegmented, typeColor, type ChoiceOption } from '@zollify/ui';
-import { allProducts, recentTransactions, saveFile, visibleEvents } from '@zollify/platform';
+import { allProducts, recentTransactions, refreshSalesRates, salesBase, salesInBase, saveFile } from '@zollify/platform';
 import ProductThumb from '../components/ProductThumb.vue';
 
 /**
  * Analytics: what sold, per type and per product, at a convention, this
  * year or all time. Real sales only - reverted and test sales never count -
- * and takings are kept per currency rather than summed into a made-up total.
+ * and every amount is in the account's base currency: each sale at its day's
+ * market rate, as History's base view and the books count it.
  * Products removed from the catalogue since still count, under their own
  * name, so a total here matches the sales in History.
  */
@@ -37,7 +38,10 @@ watch(period, (v) => {
 /** The convention "Con" shows; null = the one sold at most recently. */
 const conId = ref<string | null>(null);
 
-const stats = computed(() => periodSales(recentTransactions.value, visibleEvents.value, Date.now(), conId.value));
+const stats = computed(() => salesInBase(conId.value));
+// Sales in another currency with no rate of their own need the day's rate looked up.
+onMounted(() => void refreshSalesRates());
+watch([() => recentTransactions.value.length, salesBase], () => void refreshSalesRates());
 const conName = (e: { name: string; edition?: string; dateStart?: string; dateEnd?: string }): string => [e.name, editionLabelOf(e)].filter(Boolean).join(' ');
 const con = computed(() => stats.value.lastEvent);
 const PERIODS = computed<ChoiceOption<SalesPeriod>[]>(() => [
@@ -86,13 +90,7 @@ const productRows = computed<ProductRow[]>(() => {
   return [...rows.values()];
 });
 
-/** The currency most of the takings are in - what "Takings" sorts by and the bars measure. */
-const mainCurrency = computed(() => {
-  const total = emptyTally();
-  for (const r of productRows.value) addTally(total, r.tally);
-  return Object.entries(total.revenue).sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
-});
-const measure = (t: SalesTally): number => (sortBy.value === 'units' ? t.units : (t.revenue[mainCurrency.value] ?? 0));
+const measure = (t: SalesTally): number => (sortBy.value === 'units' ? t.units : (t.revenue[salesBase.value] ?? 0));
 
 const total = computed(() => {
   const t = emptyTally();
@@ -133,9 +131,9 @@ const pct = (n: number, max: number): string => `${Math.max(2, Math.round((n / m
 const emptyText = computed(() => (shown.value === 'year' ? `No sales in ${stats.value.year} yet.` : shown.value === 'all' ? 'No sales yet.' : 'No sales at this convention.'));
 
 function exportCsv(): void {
-  const currencies = [...new Set(productRows.value.flatMap((r) => Object.keys(r.tally.revenue)))].sort();
-  const rows = [['Type', 'Product', 'Variant', 'Units', ...currencies.map((c) => `Takings ${c}`)]];
-  const money = (t: SalesTally) => currencies.map((c) => (t.revenue[c] ?? 0).toFixed(2));
+  const base = salesBase.value;
+  const rows = [['Type', 'Product', 'Variant', 'Units', `Takings ${base}`]];
+  const money = (t: SalesTally) => [(t.revenue[base] ?? 0).toFixed(2)];
   for (const r of listed.value) {
     if (r.variants.length) for (const v of r.variants) rows.push([r.type, r.title, v.label, String(v.tally.units), ...money(v.tally)]);
     else rows.push([r.type, r.title, '', String(r.tally.units), ...money(r.tally)]);
@@ -162,6 +160,7 @@ function exportCsv(): void {
       <template v-if="!conId && stats.conventions.length"> - the convention you last sold at</template>
     </p>
 
+    <p v-if="stats.unconverted" class="warn" role="status">{{ stats.unconverted }} sale{{ stats.unconverted === 1 ? '' : 's' }} in another currency could not be converted yet (no exchange rate - offline?), so {{ stats.unconverted === 1 ? 'it counts' : 'they count' }} at the catalogue price.</p>
     <p v-if="!productRows.length" class="empty">{{ emptyText }}</p>
 
     <template v-else>
@@ -216,7 +215,7 @@ function exportCsv(): void {
           </li>
         </ol>
       </section>
-      <p class="hint">Reverted and test sales are left out. Sales charged in a converted currency count in the event's own currency.</p>
+      <p class="hint">Takings in {{ salesBase }}, each sale at its day's exchange rate. Reverted and test sales are left out.</p>
     </template>
   </section>
 </template>
@@ -226,6 +225,7 @@ function exportCsv(): void {
 .tools { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .tools select { max-width: 16rem; }
 .hint { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .82rem; }
+.warn { color: var(--zfy-warning-ink, #8a5a1e); margin: 0; font-size: .82rem; }
 .empty { color: var(--zfy-muted, #5a6472); margin: 0; padding: 1.5rem; text-align: center; border: 1px dashed var(--zfy-line, #d6dde4); border-radius: 12px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; }
 .tile { display: flex; flex-direction: column; gap: .15rem; padding: .7rem .9rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 12px; background: var(--zfy-surface, #fff); min-width: 0; }

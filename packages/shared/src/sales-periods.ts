@@ -1,5 +1,6 @@
 import type { SalesEvent, Transaction } from './types';
 import { fmtPrice } from './money';
+import { baseValueOf, needsRateLookup } from './booked-base';
 
 /**
  * Sales per catalogue item over three windows people ask about: the last
@@ -26,6 +27,15 @@ export interface PeriodSales {
   conventions: Pick<SalesEvent, 'id' | 'name' | 'edition' | 'dateStart' | 'dateEnd'>[];
   /** The title and variant each key last sold under - names a product removed from the catalogue since. */
   titles: Map<string, { title: string; variantLabel?: string }>;
+  /** With `inBase`: sales in another currency that had no rate to convert at (offline, say), so they count at their catalogue figure. */
+  unconverted: number;
+}
+
+/** Everything in one currency: each sale at its day's market rate, as History's base view and the books read it. */
+export interface InBase {
+  base: string;
+  /** The rate looked up for this sale's date, 1 charged unit = rate base units - for sales that carry no rate of their own. */
+  rateFor?: (tx: Transaction) => number | null | undefined;
 }
 
 export const emptyTally = (): SalesTally => ({ units: 0, revenue: {} });
@@ -66,6 +76,8 @@ export function periodSales(
   now: Date | number = Date.now(),
   /** A convention to tally under "last" instead of the most recent one. */
   pickedEventId?: string | null,
+  /** Book every amount in one currency. Without it, takings stay per currency. */
+  inBase?: InBase,
 ): PeriodSales {
   const year = (typeof now === 'number' ? new Date(now) : now).getFullYear();
   const conventions = new Map([...events].filter((e) => e.kind !== 'store').map((e) => [e.id, e]));
@@ -84,15 +96,34 @@ export function periodSales(
     t.units += qty;
     t.revenue[cur] = (t.revenue[cur] ?? 0) + amount;
   };
+  let unconverted = 0;
+  const base = inBase?.base.toUpperCase();
   for (const tx of live) {
     const inYear = new Date(tx.timestamp).getFullYear() === year;
     const inLast = tx.eventId === lastEventId;
+    // In base: the sale's total at its day's rate, shared out over its lines by
+    // their (discounted) line totals, so the lines add up to exactly the sale.
+    let saleInBase = 0;
+    let weightSum = 0;
+    if (base) {
+      const rate = inBase!.rateFor?.(tx);
+      saleInBase = baseValueOf(tx, base, rate);
+      weightSum = tx.items.reduce((s, i) => s + (i.baseLineTotal ?? i.lineTotal), 0);
+      const book = (tx.baseCurrency ?? tx.currency).toUpperCase();
+      if (needsRateLookup(tx, base) && !(rate && rate > 0) && !(book === base && tx.baseTotal != null)) unconverted += 1;
+    }
     for (const item of tx.items) {
       const key = salesKey(item.pid, item.vid);
       if (!titles.has(key)) titles.set(key, { title: item.title, variantLabel: item.variantLabel });
       const based = item.baseLineTotal != null && !!tx.baseCurrency;
-      const cur = (based ? tx.baseCurrency! : tx.currency).toUpperCase();
-      const amount = based ? item.baseLineTotal! : item.lineTotal;
+      const cur = base ?? (based ? tx.baseCurrency! : tx.currency).toUpperCase();
+      const amount = base
+        ? weightSum
+          ? (saleInBase * (item.baseLineTotal ?? item.lineTotal)) / weightSum
+          : 0
+        : based
+          ? item.baseLineTotal!
+          : item.lineTotal;
       add(byKey.all, key, item.qty, cur, amount);
       if (inYear) add(byKey.year, key, item.qty, cur, amount);
       if (inLast) add(byKey.last, key, item.qty, cur, amount);
@@ -102,5 +133,5 @@ export function periodSales(
     const e = conventions.get(id)!;
     return { id: e.id, name: e.name, edition: e.edition, dateStart: e.dateStart, dateEnd: e.dateEnd };
   };
-  return { lastEvent: lastEventId ? brief(lastEventId) : null, year, byKey, conventions: soldAt.map(brief), titles };
+  return { lastEvent: lastEventId ? brief(lastEventId) : null, year, byKey, conventions: soldAt.map(brief), titles, unconverted };
 }

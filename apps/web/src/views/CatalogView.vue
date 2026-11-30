@@ -16,6 +16,7 @@ import {
   freeFor,
   mergeProducts,
   productSales,
+  refreshSalesRates,
   countedAt,
   inStockFor,
   saveProductImage,
@@ -353,6 +354,8 @@ function openNew(): void {
 }
 function openEdit(p: Product): void {
   editId.value = p.id;
+  // Its sales table counts in the base currency; sales elsewhere may need the day's rate.
+  void refreshSalesRates();
   resetForm(p);
   error.value = null;
   editing.value = true;

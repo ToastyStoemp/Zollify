@@ -63,6 +63,22 @@ lines.
 23. A server without the hash (5.x server): the app says the server must be updated first; no download happens. A 5.x app on a 6.0 server still updates (it ignores the extra field).
 24. Carbon: no self-update UI (unchanged); the APK has no install-packages permission.
 
+### App first, and the update banner (6.1)
+
+`packages/platform/src/app-updates.ts` and `update-plan.ts`. A is a full/compat device on 6.0.x with a few unsynced sales; C is a Carbon. Publish the next APK (its `version.json` now has `webVersion` and `minSdk`) and the content of the same commit (`npm run publish:shell`) to the test server.
+
+U1. Both on offer: start A. Within a minute: only the APK is downloaded (`adb logcat | grep -i capgo` shows no bundle download; Settings -> This device says "App 6.1.x downloaded - includes the latest content"). A slim banner at the top, under the status bar: "App update 6.1.x is ready - the app restarts to install it, about a minute. Sales and unsent changes are kept." with "Install update" and "Later".
+U2. Not during a sale: open the till and add an item - the banner goes away within two seconds and the till's header, products and cart are where they always are (phone 412 wide, and a tablet in landscape). Empty the cart: it comes back. After a completed sale it stays away for two minutes. The customer display never shows it.
+U3. "Later": the banner goes; Home shows one line "App update ... is ready to install" and the Settings tab has its dot. After the next sale is over (or half an hour) the banner is back; also after restarting the app.
+U4. Install with unsynced sales and the network on: the button reads "Sending sales first..." for a moment, then Android's installer opens. With airplane mode: the installer opens at once and the banner says the changes are kept on the device. After the update, the sales are there and sync once online (`SELECT COUNT(*), COUNT(DISTINCT opId)` as in the upgrade test above).
+U5. After the install the app runs the new APK's own content: Settings -> This device shows Content build = the APK's version (not an older bundle), and `adb logcat | grep -i "native build version"` shows the plugin's reset on the first start.
+U6. Content queued first: on a 6.0.x device with content 6.0.y queued (Reload now offered), publish the new APK and restart. The banner offers "Install update", not "Reload now". Tap Install; while the installer is open the screen does not reload (the bundle is held). Cancel the installer: the app is unchanged; it applies the held bundle only after the next full restart. Install for real: the new APK starts on its own content, not 6.0.y.
+U7. Content newer than the APK: publish a content bundle from a later commit than the APK. Both are downloaded; the banner offers the install. After installing, the next check downloads the newer content again and offers "Reload now".
+U8. APK unusable: a server without the APK hash, or a flavour whose `minSdk` is above the device (edit `version.json` on a test server, e.g. compat `minSdk` 99), or the APK route returning 503: the content bundle is downloaded instead (after one retry for the 503) and the banner offers "Reload now". Settings says why the app update could not be used.
+U9. Carbon (C): no app download; content updates as before with the banner's "Reload now"; Settings says app updates come through myPOS.
+U10. Phone-only: with "Check for app updates" on, the same as U1 against zollify.app; switched off, no request at all (proxy), and "Check for updates" is disabled.
+U11. Accessibility: TalkBack reads the banner when it appears; both buttons are reachable and read their labels.
+
 ## Files and hardware
 
 25. Share a receipt (PDF) and open a ticket: works; the file is in `cache/shared/`. Export a backup (large ZIP): saves.

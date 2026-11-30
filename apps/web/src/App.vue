@@ -23,6 +23,7 @@ import {
   syncProgress,
   syncState,
   toasts,
+  updateOffer,
   type Toast,
 } from '@zollify/platform';
 import { booted, contributions, events, signOutAndReload } from './boot';
@@ -33,6 +34,7 @@ const LocalLockScreen = defineAsyncComponent(() => import('./views/LocalLockScre
 import ConfirmDialog from './views/ConfirmDialog.vue';
 import LockScreen from './views/LockScreen.vue';
 import FeedbackDialog from './components/FeedbackDialog.vue';
+import UpdateBanner from './components/UpdateBanner.vue';
 import { Icon, ModalShell, ZSheet } from '@zollify/ui';
 import { isStore, sellsAt, type AppNotification } from '@zollify/shared';
 
@@ -348,6 +350,8 @@ const fmtAgo = (ms: number): string => {
     </aside>
 
     <main class="content">
+      <!-- App or content update: at the top, in the page's flow (never over the till's buttons), and never on a customer display. -->
+      <UpdateBanner v-if="account && !settingUp && route.name !== 'display'" :over-till="route.name === 'pos:index'" />
       <router-link v-if="account?.profile.sandbox" :to="{ name: 'settings', query: { panel: 'core.security' } }" class="sandbox-banner" title="This account is marked as a test account under Settings → Account & security">Test account - nothing here is real money</router-link>
       <router-view />
     </main>
@@ -377,8 +381,8 @@ const fmtAgo = (ms: number): string => {
       <div class="tabs">
         <router-link :to="{ name: 'home' }" class="tab"><Icon name="home" :size="20" /><span>Home</span></router-link>
         <router-link v-for="sec in tabSections" :key="sec.id" :to="{ name: sec.head.routeName }" class="tab" :class="{ 'router-link-active': inSection(sec) }"><Icon :name="sec.icon" :size="20" /><span>{{ sec.title }}</span></router-link>
-        <button v-if="tabOverflow" type="button" class="tab" :class="{ 'router-link-active': overflowActive }" @click="menuOpen = !menuOpen"><Icon name="menu" :size="20" /><span>More</span><i v-if="pendingCount || unreadNotifications" class="badge"></i></button>
-        <router-link v-else :to="{ name: 'settings' }" class="tab"><Icon name="settings" :size="20" /><span>Settings</span><i v-if="pendingCount || unreadNotifications || openProblemErrors" class="badge"></i></router-link>
+        <button v-if="tabOverflow" type="button" class="tab" :class="{ 'router-link-active': overflowActive }" @click="menuOpen = !menuOpen"><Icon name="menu" :size="20" /><span>More</span><i v-if="pendingCount || unreadNotifications || updateOffer" class="badge"></i></button>
+        <router-link v-else :to="{ name: 'settings' }" class="tab"><Icon name="settings" :size="20" /><span>Settings</span><i v-if="pendingCount || unreadNotifications || openProblemErrors || updateOffer" class="badge"></i></router-link>
       </div>
     </nav>
 
@@ -529,6 +533,10 @@ nav { flex: 1; }
 @keyframes sync-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 @media (prefers-reduced-motion: reduce) { .sync-progress .track i.indeterminate { animation: none; width: 100%; opacity: .5; } }
 .content { padding: 1.5rem; min-width: 0; width: 100%; max-width: min(96%, 120rem); margin: 0 auto; }
+/* Wide layout: nothing else keeps the page below an edge-to-edge status bar, so the update banner keeps itself there. */
+@media (min-width: 901px) {
+  .content > .update-banner { margin-top: max(0px, calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - 1.5rem)); }
+}
 .sandbox-banner { display: block; margin: 0 0 .75rem; padding: .35rem .75rem; border-radius: 8px; background: var(--zfy-danger, #c6512f); color: #fff; font-size: .8rem; font-weight: 700; text-align: center; text-decoration: none; letter-spacing: .02em; }
 /* POS is the one page built to actually use extra width well: the cart
    column stays a fixed 20rem and the product grid is auto-fill/minmax, so

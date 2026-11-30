@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { getServerUrl, isNative } from './native';
 import { updateServer } from './local-mode';
+import { apiLevelFromUserAgent } from './update-plan';
 
 /**
  * Self-update of the Android app, through the Updater plugin.
@@ -16,7 +17,8 @@ export type Flavor = 'carbon' | 'compat' | 'full';
 
 interface UpdaterPlugin {
   /** `push`: built with a Firebase project, so it can register for push (APKs from 5.0 on). */
-  getCurrentVersion(): Promise<{ versionCode: number; versionName: string; flavor: string; push?: boolean }>;
+  /** `sdkInt`: the device's Android API level (APKs from 6.1 on; older ones leave it out). */
+  getCurrentVersion(): Promise<{ versionCode: number; versionName: string; flavor: string; push?: boolean; sdkInt?: number }>;
   /** From 6.0 the plugin checks `sha256` itself; an older one ignores it (and checks nothing). */
   download(opts: { url: string; sha256: string }): Promise<void>;
   install(opts?: { sha256: string }): Promise<void>;
@@ -40,6 +42,12 @@ export interface UpdateCheck {
   downloadUrl: string;
   /** SHA-256 of this flavour's APK as the server publishes it; '' when the server publishes none. */
   sha256: string;
+  /** The content build the APK carries, as version.json names it (servers from 6.1); '' when not named. */
+  webVersion: string;
+  /** The lowest Android API level this flavour's APK installs on; null when the server does not say. */
+  minSdk: number | null;
+  /** This device's Android API level; null when it cannot be told. */
+  sdkInt: number | null;
 }
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -57,6 +65,16 @@ export function updateRefusal(check: Pick<UpdateCheck, 'downloadUrl' | 'sha256'>
   if (!check.downloadUrl.startsWith(`${server}/api/updates/download/`)) return 'App updates come only from this device\'s own server.';
   if (!SHA256_HEX.test(check.sha256)) return 'The server does not publish a checksum for this update - update the server first.';
   return null;
+}
+
+/**
+ * Why this device cannot install the update at all, beyond updateRefusal():
+ * an APK built for a newer Android than this device runs (the installer would
+ * only say "App not installed"). Null when it can, or when either side is unknown.
+ */
+export function deviceRefusal(check: Pick<UpdateCheck, 'minSdk' | 'sdkInt' | 'versionName'>): string | null {
+  if (check.minSdk == null || check.sdkInt == null) return null;
+  return check.sdkInt < check.minSdk ? `App ${check.versionName} needs a newer Android than this device has.` : null;
 }
 
 /** True when this install can update itself at all: the app, not the web, and not a Carbon terminal. */
@@ -91,7 +109,10 @@ export async function checkForUpdate(): Promise<UpdateCheck | null> {
   if (flavor === 'carbon') return null;
   const res = await fetch(`${server}/api/updates/latest`);
   if (!res.ok) return null;
-  const latest = (await res.json()) as { versionCode: number; versionName: string; sha256?: Partial<Record<Flavor, string>> };
+  const latest = (await res.json()) as { versionCode: number; versionName: string; webVersion?: string; minSdk?: Partial<Record<Flavor, number>>; sha256?: Partial<Record<Flavor, string>> };
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  const sdkInt = typeof current.sdkInt === 'number' ? current.sdkInt : apiLevelFromUserAgent(ua);
+  const minSdk = latest.minSdk?.[flavor];
   return {
     versionCode: latest.versionCode,
     versionName: latest.versionName,
@@ -101,6 +122,9 @@ export async function checkForUpdate(): Promise<UpdateCheck | null> {
     available: latest.versionCode > Number(current.versionCode),
     downloadUrl: `${server}/api/updates/download/${flavor}`,
     sha256: String(latest.sha256?.[flavor] ?? '').toLowerCase(),
+    webVersion: typeof latest.webVersion === 'string' ? latest.webVersion : '',
+    minSdk: typeof minSdk === 'number' ? minSdk : null,
+    sdkInt,
   };
 }
 
@@ -133,7 +157,7 @@ export async function downloadUpdate(check: UpdateCheck): Promise<void> {
       updateDownload.totalBytes = e.totalBytes;
     });
   }
-  const refused = updateRefusal(check, updateServer(getServerUrl));
+  const refused = updateRefusal(check, updateServer(getServerUrl)) ?? deviceRefusal(check);
   if (refused) {
     Object.assign(updateDownload, { active: false, ready: false, error: refused, versionName: check.versionName });
     return;
@@ -150,6 +174,11 @@ export async function downloadUpdate(check: UpdateCheck): Promise<void> {
   }
 }
 
+/**
+ * Opens Android's installer for the downloaded APK. Straight to the plugin:
+ * the notice and Settings go through installAppUpdate() (app-updates.ts),
+ * which first lets a running sync finish and holds back a queued content bundle.
+ */
 export async function installDownloadedUpdate(): Promise<void> {
   await updater()?.install(readySha256 ? { sha256: readySha256 } : undefined);
 }

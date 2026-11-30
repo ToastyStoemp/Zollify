@@ -27,6 +27,7 @@ export const router: Router = createRouter({
     { path: '/stock', name: 'stock', component: () => import('./views/StockView.vue') },
     { path: '/discounts', name: 'discounts', component: () => import('./views/DiscountsView.vue'), meta: { minRole: 'admin' } },
     { path: '/history', name: 'history', component: () => import('./views/HistoryView.vue') },
+    { path: '/analytics', name: 'analytics', component: () => import('./views/AnalyticsView.vue') },
     { path: '/prices/:eventId', name: 'prices', component: () => import('./views/PricesView.vue'), meta: { minRole: 'admin' } },
     { path: '/display', name: 'display', component: () => import('./views/DisplayView.vue'), meta: { bare: true } },
     { path: '/cashup', name: 'cashup', component: () => import('./views/CashUpView.vue') },

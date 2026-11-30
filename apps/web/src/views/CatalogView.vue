@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import type { MergeSource, Product, ProductMerge, Variant } from '@zollify/shared';
-import { HS_CODES, checkPickedFile, crossesCustomsBorder, csvCell, fmtPrice, localIsoDay } from '@zollify/shared';
+import type { MergeSource, Product, ProductMerge, SalesPeriod, SalesTally, Variant } from '@zollify/shared';
+import { HS_CODES, checkPickedFile, crossesCustomsBorder, csvCell, editionLabelOf, fmtPrice, fmtRevenue, localIsoDay, sumTallies } from '@zollify/shared';
 import { CountryPicker, Icon, ModalShell, TypeaheadPicker, ZButton, errorText, typeColor, useAsyncAction } from '@zollify/ui';
 import { contributions } from '../boot';
 import {
@@ -15,6 +15,7 @@ import {
   deleteProduct,
   freeFor,
   mergeProducts,
+  productSales,
   countedAt,
   inStockFor,
   saveProductImage,
@@ -252,7 +253,13 @@ const freeOf = (p: Product): number => {
   const keys = p.variants.length ? p.variants.map((v) => v.id) : [''];
   return keys.filter((vid) => countedAt(p.id, vid) > 0).reduce((s, vid) => s + freeFor(p.id, vid), 0);
 };
-const soldOf = (p: Product): number => (p.variants.length ? p.variants.reduce((s, v) => s + soldTotal(p.id, v.id), 0) : soldTotal(p.id, ''));
+
+// ── Sales: the row's lifetime count and the editor's table (more under Analytics) ──
+const lastCon = computed(() => productSales.value.lastEvent);
+const lastConName = computed(() => (lastCon.value ? [lastCon.value.name, editionLabelOf(lastCon.value)].filter(Boolean).join(' ') : ''));
+/** Every key a product's sales are filed under: itself (sales before it had variants) and each variant. */
+const salesKeysOf = (p: Product): string[] => [`${p.id}:`, ...p.variants.map((v) => `${p.id}:${v.id}`)];
+const soldOf = (p: Product): number => sumTallies(productSales.value.byKey.all, salesKeysOf(p)).units;
 
 // Customs wants title + year for art prints.
 
@@ -290,6 +297,16 @@ const form = reactive({
   consignorId: '',
 });
 const existing = computed(() => (editId.value ? allProducts.value.find((p) => p.id === editId.value) : undefined));
+const PERIODS: SalesPeriod[] = ['last', 'year', 'all'];
+/** The editor's sales table: one row per variant, then the product as a whole. */
+const salesRows = computed(() => {
+  const p = existing.value;
+  if (!p) return [];
+  const byKey = productSales.value.byKey;
+  const row = (key: string, label: string, keys: string[], total = false) => ({ key, label, total, tallies: Object.fromEntries(PERIODS.map((per) => [per, sumTallies(byKey[per], keys)])) as Record<SalesPeriod, SalesTally> });
+  const variants = p.variants.map((v) => row(v.id, v.name || '(unnamed)', [`${p.id}:${v.id}`]));
+  return p.variants.length ? [...variants, row('total', 'Total', salesKeysOf(p), true)] : [row('total', 'Total', salesKeysOf(p), true)];
+});
 /**
  * An item a linked artist shares from their own catalogue is the server's to
  * write: the artist owns it, so the store cannot hand it to someone else here.
@@ -702,6 +719,29 @@ async function remove(product: Product): Promise<void> {
           <router-link v-if="artistItemsLink(form.consignorId)" :to="artistItemsLink(form.consignorId)!">Their items</router-link>
         </p>
 
+        <section v-if="existing" class="sales" aria-label="Sales">
+          <table>
+            <thead>
+              <tr>
+                <th>Sold</th>
+                <th class="num">{{ lastConName ? `Last con · ${lastConName}` : 'Last con' }}</th>
+                <th class="num">{{ productSales.year }}</th>
+                <th class="num">All time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in salesRows" :key="row.key" :class="{ total: row.total }">
+                <td>{{ row.label }}</td>
+                <td v-for="per in PERIODS" :key="per" class="num">
+                  <template v-if="!(per === 'last' && !lastCon)"><strong>{{ row.tallies[per].units }}</strong><small v-if="fmtRevenue(row.tallies[per])">{{ fmtRevenue(row.tallies[per]) }}</small></template>
+                  <template v-else>-</template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <router-link :to="{ name: 'analytics', query: { q: existing.title } }" class="more">More in Analytics</router-link>
+        </section>
+
         <details v-if="customsOn" class="customs" :open="Boolean(form.tariffNo || form.originCountry || form.year || form.material)">
           <summary>Customs details</summary>
           <p class="hint">Only needed for paperwork when crossing a border with stock.</p>
@@ -802,6 +842,14 @@ async function remove(product: Product): Promise<void> {
 .sub { font-size: .76rem; color: var(--zfy-muted, #5a6472); }
 .side { display: flex; flex-direction: column; align-items: flex-end; gap: .1rem; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .bad { color: var(--zfy-danger, #c6512f); }
+.sales { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .4rem .6rem; overflow-x: auto; }
+.sales table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.sales th, .sales td { padding: .3rem .4rem; text-align: left; vertical-align: top; }
+.sales th { font-size: .7rem; font-weight: 600; color: var(--zfy-muted, #5a6472); text-transform: uppercase; letter-spacing: .04em; }
+.sales .num { text-align: right; font-variant-numeric: tabular-nums; }
+.sales td.num small { display: block; color: var(--zfy-muted, #5a6472); font-size: .72rem; }
+.sales .more { display: inline-block; margin: .3rem .4rem .1rem; font-size: .78rem; color: var(--zfy-accent-ink, #0a5a4a); }
+.sales tr.total td { border-top: 1px solid var(--zfy-line, #d6dde4); font-weight: 600; }
 
 .form { display: flex; flex-direction: column; gap: .75rem; }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }

@@ -24,6 +24,14 @@ describe('eventDays', () => {
 
 describe('fmtPrice', () => {
   it('prints the currency code in capitals however it was stored', () => {
-    expect(fmtPrice(3430, 'Eur')).toBe('EUR 3430.00');
+    expect(fmtPrice(3430, 'Eur')).toBe('EUR 3,430.00');
+  });
+
+  it('groups the thousands, so a big figure reads at a glance', () => {
+    expect(fmtPrice(44489.5, 'EUR')).toBe('EUR 44,489.50');
+    expect(fmtPrice(1234567.891, 'CHF')).toBe('CHF 1,234,567.89');
+    expect(fmtPrice(-1234.5, 'CHF')).toBe('CHF -1,234.50');
+    expect(fmtPrice(999.99, 'CHF')).toBe('CHF 999.99');
+    expect(fmtPrice(null, 'CHF')).toBe('-');
   });
 });

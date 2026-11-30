@@ -250,6 +250,13 @@ describe('costs worked out from the event', () => {
     const reset = await app.inject({ method: 'POST', url: `${M}/ledger/rates/reset`, headers: auth(), payload: { homeCountry: 'BE' } });
     expect(reset.json().rates).toMatchObject({ homeCountry: 'BE', domestic: { full: 20.8 } });
   });
+
+  it('keeps the share of the profit to put aside for taxes, starting at the default', async () => {
+    expect((await app.inject({ method: 'GET', url: `${M}/ledger/set-aside`, headers: auth() })).json().settings).toEqual({ incomeRate: 30 });
+    expect((await app.inject({ method: 'PUT', url: `${M}/ledger/set-aside`, headers: auth(), payload: { incomeRate: 42 } })).json().settings).toEqual({ incomeRate: 42 });
+    expect((await app.inject({ method: 'GET', url: `${M}/ledger/set-aside`, headers: auth() })).json().settings).toEqual({ incomeRate: 42 });
+    expect((await app.inject({ method: 'PUT', url: `${M}/ledger/set-aside`, headers: auth(), payload: { incomeRate: 120 } })).statusCode).toBe(400);
+  });
 });
 
 describe('automatic per diems', () => {

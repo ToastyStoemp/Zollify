@@ -1,4 +1,4 @@
-import type { ExpenseDetail, SalesEvent, SplitMethod, TravelRates } from '@zollify/shared';
+import type { ExpenseDetail, SalesEvent, SetAsideSettings, SplitMethod, TravelRates } from '@zollify/shared';
 import { sdk } from './runtime';
 import type { BookingPayload } from './engine/clusters';
 import type { QueuedExpense } from './expense-queue';
@@ -182,6 +182,8 @@ export const api = {
   /** A period's books as one zip - sales, lines, expenses and their invoices - for the accountant. */
   export: (from: string, to: string) => sdk().http.get<{ filename: string; base64: string; counts: { sales: number; lines: number; expenses: number; invoices: number } }>(`export${q({ from, to })}`),
   year: (year: number) => sdk().http.get<YearMaterials>(`year/${year}`),
+  setAside: () => sdk().http.get<{ settings: SetAsideSettings }>('ledger/set-aside'),
+  saveSetAside: (settings: SetAsideSettings) => sdk().http.put<{ settings: SetAsideSettings }>('ledger/set-aside', settings),
   status: () => sdk().http.get<TaxStatus>('status'),
   config: () => sdk().http.get<{ groups: ConfigGroup[]; values: Record<string, string | boolean>; enabled: Record<string, boolean> }>('config'),
   saveConfig: (patch: { set?: Record<string, string>; clear?: string[]; enabled?: Record<string, boolean> }) =>

@@ -1,6 +1,7 @@
 import { getServerUrl, isNative } from './native';
 import { updateServer } from './local-mode';
 import { logDiagnostic } from './core/diagnostics';
+import { compareBuildVersions } from './update-plan';
 
 /**
  * Content-only self-update of the Android shell, through @capgo/capacitor-updater
@@ -196,6 +197,20 @@ export async function dropQueuedShellUpdateAfterAppUpdate(isNewer: (version: str
   }
 }
 
+/**
+ * Whether the server's content is an update for what runs here: only when it
+ * is newer, never a step back. A server can briefly offer older content than
+ * a freshly installed APK carries (its APKs published before its own image
+ * caught up), and "different" used to count as an update - a downgrade, put
+ * in place right after the install. Versions that cannot be read (builds
+ * from before the MAJOR.MINOR.PATCH stamp) fall back to "different".
+ */
+export function contentIsNewer(latest: string, running: string): boolean {
+  if (latest === running) return false;
+  const cmp = compareBuildVersions(latest, running);
+  return cmp === null ? true : cmp > 0;
+}
+
 export async function checkShellUpdate(): Promise<ShellUpdateCheck | null> {
   const plugin = updater();
   const server = updateServer(getServerUrl);
@@ -207,7 +222,7 @@ export async function checkShellUpdate(): Promise<ShellUpdateCheck | null> {
   if (!latest.version) return null;
   // Running what was queued: the restart happened, nothing is pending any more.
   if (queuedVersion() === current.bundle.version) rememberQueued(null);
-  return { currentVersion: current.bundle.version, latestVersion: latest.version, available: latest.version !== current.bundle.version, url: latest.url, integrity: latest.integrity };
+  return { currentVersion: current.bundle.version, latestVersion: latest.version, available: contentIsNewer(latest.version, current.bundle.version), url: latest.url, integrity: latest.integrity };
 }
 
 /**

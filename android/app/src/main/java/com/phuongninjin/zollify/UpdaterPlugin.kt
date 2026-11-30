@@ -2,6 +2,7 @@ package com.phuongninjin.zollify
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.security.NetworkSecurityPolicy
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
@@ -64,6 +65,9 @@ class UpdaterPlugin : Plugin() {
         // Whether plain http is allowed at all (network_security_config.xml): false in a
         // release build from 6.0, true in debug. The sign-in screen says so up front.
         result.put("cleartext", NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted())
+        // The device's API level: an APK whose minSdk is higher would only fail in the installer,
+        // so the web layer takes the content update instead (update-plan.ts).
+        result.put("sdkInt", Build.VERSION.SDK_INT)
         call.resolve(result)
     }
 

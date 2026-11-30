@@ -34,7 +34,14 @@ const config: CapacitorConfig = {
     // plugin reporting this device's id and version to Capgo Cloud as well:
     // it did so regardless, and on a weak signal every failed report landed
     // in the device log ("Failed to send stats batch").
-    CapacitorUpdater: { autoUpdate: false, statsUrl: '' },
+    //
+    // resetWhenUpdate: when a new APK starts for the first time, the plugin
+    // goes back to the content built into it and deletes every downloaded
+    // bundle, including one queued with next(). That is the default in the
+    // installed version (8.51), set here so a change of default cannot make a
+    // new APK start on older downloaded content. The check is on versionCode.
+    // Read by the native side: it takes effect from the APK built with it.
+    CapacitorUpdater: { autoUpdate: false, statsUrl: '', resetWhenUpdate: true },
   },
 };
 

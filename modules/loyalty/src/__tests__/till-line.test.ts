@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Sdk, TillLine } from '@zollify/sdk';
 import module from '../index';
 import { describeMemberLines, forgetMember, memberTillLine } from '../line-people';
@@ -101,16 +101,16 @@ describe('the loyalty line on a sale', () => {
 describe('a member erased on another device', () => {
   it('is forgotten on this till when the redaction of their sales arrives: the read card and the name', async () => {
     await lookup!(MEMBER.code);
-    // rememberCard runs in the background after a live read.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(config.get(KNOWN_CARDS_KEY)).toHaveLength(1);
+    // rememberCard runs in the background after a live read, and hashes the
+    // card with WebCrypto - off the main thread in Node, so no fixed number of
+    // ticks is enough on a busy CI runner. Wait for it to land instead.
+    await vi.waitFor(() => expect(config.get(KNOWN_CARDS_KEY)).toHaveLength(1));
     handlers['sale:lines-redacted']!({ refs: [{ moduleId: 'commissions', kind: 'member', id: MEMBER.id }] } as never);
     await new Promise((resolve) => setTimeout(resolve, 0));
     // Another module's record of the same id is not this member.
     expect(config.get(KNOWN_CARDS_KEY)).toHaveLength(1);
     handlers['sale:lines-redacted']!({ refs: [{ moduleId: 'loyalty', kind: 'member', id: MEMBER.id }] } as never);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(config.has(KNOWN_CARDS_KEY)).toBe(false);
+    await vi.waitFor(() => expect(config.has(KNOWN_CARDS_KEY)).toBe(false));
     online = false;
     expect(await describeMemberLines([{ kind: 'member', id: MEMBER.id }])).toEqual({});
   });

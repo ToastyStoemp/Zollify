@@ -12,7 +12,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  # Typecheck, tests and builds do not depend on one another, so they run as
+  # three jobs side by side: a run takes as long as the slowest of them (the
+  # tests, about three minutes) rather than all of them one after another
+  # (about six). Each pays its own `npm ci`, which the npm cache keeps to
+  # seconds.
+  typecheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +34,32 @@ jobs:
       - name: Typecheck
         run: npm run typecheck --workspaces --if-present
 
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
       - name: Test
         run: npm run test --workspaces --if-present
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
 
       # Proves the module pipeline still produces loadable bundles. A module
       # that compiles but fails to bundle would otherwise only be discovered
@@ -60,9 +89,9 @@ jobs:
 
       - run: npm ci
 
-      # Separated from `verify` for the same reason `audit` is: a lint finding
-      # reports as its own failure, and the typecheck, test and build results
-      # are still there to read next to it.
+      # Its own job for the same reason `audit` is: a lint finding reports as
+      # its own failure, and the typecheck, test and build results are still
+      # there to read next to it.
       #
       # Fails on errors only. Rules that still have existing hits are warnings
       # (eslint.config.js); `npm run lint:strict` is the target once they are
@@ -82,8 +111,8 @@ jobs:
 
       - run: npm ci
 
-      # Separated from `verify` so a newly-disclosed advisory reports as its own
-      # failure rather than masking a real regression in the build.
+      # Its own job so a newly-disclosed advisory reports as its own failure
+      # rather than masking a real regression in the build.
       #
       # This matters more than usual here: a compromised dependency inside a
       # module bundle executes in the user's session, in the same origin as

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import type { MergeSource, Product, ProductMerge, Variant } from '@zollify/shared';
-import { HS_CODES, checkPickedFile, crossesCustomsBorder, csvCell, fmtPrice, localIsoDay } from '@zollify/shared';
+import type { MergeSource, Product, ProductMerge, SalesPeriod, SalesTally, Variant } from '@zollify/shared';
+import { HS_CODES, checkPickedFile, crossesCustomsBorder, csvCell, editionLabelOf, fmtDayRange, fmtPrice, fmtRevenue, localIsoDay, sumTallies } from '@zollify/shared';
 import { CountryPicker, Icon, ModalShell, TypeaheadPicker, ZButton, errorText, typeColor, useAsyncAction } from '@zollify/ui';
 import { contributions } from '../boot';
 import {
@@ -15,6 +15,7 @@ import {
   deleteProduct,
   freeFor,
   mergeProducts,
+  productSales,
   countedAt,
   inStockFor,
   saveProductImage,
@@ -239,6 +240,7 @@ const groups = computed(() => {
     const key = byArtist ? (p.consignorId ? artistName(p) : OWN_STOCK) : p.type?.trim() || 'Other';
     (map.get(key) ?? map.set(key, []).get(key)!).push(p);
   }
+  if (sortBySales.value) for (const list of map.values()) list.sort((a, b) => tallyOf(b).units - tallyOf(a).units);
   // Own stock first when grouped by artist: it is the one group that is not an artist.
   return [...map.entries()]
     .sort((a, b) => (byArtist && (a[0] === OWN_STOCK || b[0] === OWN_STOCK) ? (a[0] === OWN_STOCK ? -1 : 1) : a[0].localeCompare(b[0])))
@@ -252,7 +254,38 @@ const freeOf = (p: Product): number => {
   const keys = p.variants.length ? p.variants.map((v) => v.id) : [''];
   return keys.filter((vid) => countedAt(p.id, vid) > 0).reduce((s, vid) => s + freeFor(p.id, vid), 0);
 };
-const soldOf = (p: Product): number => (p.variants.length ? p.variants.reduce((s, v) => s + soldTotal(p.id, v.id), 0) : soldTotal(p.id, ''));
+
+// ── Sales: what each product sold at the last con, this year, all time ─────
+const PERIOD_KEY = 'zfy.catalog.salesPeriod';
+const readPeriod = (): SalesPeriod => {
+  try {
+    const v = localStorage.getItem(PERIOD_KEY);
+    return v === 'last' || v === 'year' ? v : 'all';
+  } catch {
+    return 'all';
+  }
+};
+const periodPick = ref<SalesPeriod>(readPeriod());
+/** The picked window - all time when there is no convention to call "last". */
+const period = computed<SalesPeriod>({
+  get: () => (periodPick.value === 'last' && !productSales.value.lastEvent ? 'all' : periodPick.value),
+  set: (v) => {
+    periodPick.value = v;
+    try {
+      localStorage.setItem(PERIOD_KEY, v);
+    } catch {
+      /* private window: the pick lasts this visit */
+    }
+  },
+});
+const lastCon = computed(() => productSales.value.lastEvent);
+const lastConName = computed(() => (lastCon.value ? [lastCon.value.name, editionLabelOf(lastCon.value)].filter(Boolean).join(' ') : ''));
+const periodLabel = (p: SalesPeriod): string => (p === 'last' ? (lastConName.value ? `Last con (${lastConName.value})` : 'Last con') : p === 'year' ? `This year (${productSales.value.year})` : 'All time');
+/** Every key a product's sales are filed under: itself (sales before it had variants) and each variant. */
+const salesKeysOf = (p: Product): string[] => [`${p.id}:`, ...p.variants.map((v) => `${p.id}:${v.id}`)];
+const tallyOf = (p: Product, per: SalesPeriod = period.value): SalesTally => sumTallies(productSales.value.byKey[per], salesKeysOf(p));
+const groupTally = (products: Product[]): SalesTally => sumTallies(productSales.value.byKey[period.value], products.flatMap(salesKeysOf));
+const sortBySales = ref(false);
 
 // Customs wants title + year for art prints.
 
@@ -290,6 +323,16 @@ const form = reactive({
   consignorId: '',
 });
 const existing = computed(() => (editId.value ? allProducts.value.find((p) => p.id === editId.value) : undefined));
+const PERIODS: SalesPeriod[] = ['last', 'year', 'all'];
+/** The editor's sales table: one row per variant, then the product as a whole. */
+const salesRows = computed(() => {
+  const p = existing.value;
+  if (!p) return [];
+  const byKey = productSales.value.byKey;
+  const row = (key: string, label: string, keys: string[], total = false) => ({ key, label, total, tallies: Object.fromEntries(PERIODS.map((per) => [per, sumTallies(byKey[per], keys)])) as Record<SalesPeriod, SalesTally> });
+  const variants = p.variants.map((v) => row(v.id, v.name || '(unnamed)', [`${p.id}:${v.id}`]));
+  return p.variants.length ? [...variants, row('total', 'Total', salesKeysOf(p), true)] : [row('total', 'Total', salesKeysOf(p), true)];
+});
 /**
  * An item a linked artist shares from their own catalogue is the server's to
  * write: the artist owns it, so the store cannot hand it to someone else here.
@@ -564,6 +607,15 @@ async function remove(product: Product): Promise<void> {
             <option value="artist">By artist</option>
           </select>
         </div>
+        <div class="filterwrap" :class="{ active: period !== 'all' }">
+          <Icon name="bar-chart" :size="16" />
+          <select v-model="period" aria-label="Sales shown">
+            <option value="last" :disabled="!lastCon">Sold: last con{{ lastConName ? ` (${lastConName})` : '' }}</option>
+            <option value="year">Sold: {{ productSales.year }}</option>
+            <option value="all">Sold: all time</option>
+          </select>
+        </div>
+        <button type="button" class="quiet" :class="{ on: sortBySales }" :aria-pressed="sortBySales" aria-label="Most sold first" title="Most sold first" @click="sortBySales = !sortBySales"><Icon name="trending-up" :size="14" /> <span class="label">Most sold</span></button>
         <button v-if="canEdit && mergeCandidates.length > 1" type="button" class="quiet" aria-label="Merge products" @click="openMerge"><Icon name="layers" :size="14" /> <span class="label">Merge</span></button>
         <button v-if="canEdit && allProducts.length > 1" type="button" class="quiet" aria-label="Reorder products" @click="reordering = true"><Icon name="list-ordered" :size="14" /> <span class="label">Reorder</span></button>
       </div>
@@ -579,13 +631,14 @@ async function remove(product: Product): Promise<void> {
       <label class="inline thr">≤ <input v-model="lowThreshold" type="number" min="0" inputmode="numeric" aria-label="Threshold" /> left</label>
       <button type="button" class="quiet" :disabled="!filtered.length" @click="exportRestockCsv"><Icon name="download" :size="14" /> Restock CSV</button>
     </div>
+    <p v-if="period === 'last' && lastCon" class="hint">Sales at {{ lastConName }}<template v-if="fmtDayRange(lastCon.dateStart, lastCon.dateEnd)"> ({{ fmtDayRange(lastCon.dateStart, lastCon.dateEnd) }})</template> - the convention you last sold at.</p>
     <p v-if="!activeEventId" class="hint">No active event - open one under Events to see what is running low there.</p>
     <p v-if="filter === 'customs'" class="hint">These would be left off or mis-weighed on customs documents. Set the tariff no., weight and origin under each product's Customs details.</p>
 
     <p v-if="!filtered.length" class="empty">{{ search || filter !== 'all' ? 'Nothing matches.' : 'No products yet.' }}</p>
 
     <section v-for="group in groups" :key="group.type" class="group">
-      <h2><span class="swatch" :style="{ background: typeColor(group.type) }"></span><span :style="{ color: typeColor(group.type) }">{{ group.type }}</span><small>{{ group.products.length }}</small></h2>
+      <h2><span class="swatch" :style="{ background: typeColor(group.type) }"></span><span :style="{ color: typeColor(group.type) }">{{ group.type }}</span><small>{{ group.products.length }}</small><small class="gsold" :title="`${periodLabel(period)}`">{{ groupTally(group.products).units }} sold<template v-if="fmtRevenue(groupTally(group.products))"> · {{ fmtRevenue(groupTally(group.products)) }}</template></small></h2>
       <ul>
         <li v-for="p in group.products" :key="p.id">
           <button type="button" class="row" @click="canEdit ? openEdit(p) : undefined">
@@ -596,7 +649,8 @@ async function remove(product: Product): Promise<void> {
             </span>
             <span class="side">
               <strong>{{ fmtPrice(p.price, currency) }}</strong>
-              <span class="sub" :class="{ bad: freeOf(p) < 0 }" :title="freeOf(p) < 0 ? 'Oversold: more claimed or sold than counted in' : undefined">{{ onHandOf(p) }} on hand · {{ soldOf(p) }} sold</span>
+              <span class="sub" :class="{ bad: freeOf(p) < 0 }" :title="freeOf(p) < 0 ? 'Oversold: more claimed or sold than counted in' : undefined">{{ onHandOf(p) }} on hand · {{ tallyOf(p).units }} sold</span>
+              <span v-if="fmtRevenue(tallyOf(p))" class="sub takings">{{ fmtRevenue(tallyOf(p)) }}</span>
             </span>
           </button>
         </li>
@@ -702,6 +756,28 @@ async function remove(product: Product): Promise<void> {
           <router-link v-if="artistItemsLink(form.consignorId)" :to="artistItemsLink(form.consignorId)!">Their items</router-link>
         </p>
 
+        <section v-if="existing" class="sales" aria-label="Sales">
+          <table>
+            <thead>
+              <tr>
+                <th>Sold</th>
+                <th class="num">{{ lastConName ? `Last con · ${lastConName}` : 'Last con' }}</th>
+                <th class="num">{{ productSales.year }}</th>
+                <th class="num">All time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in salesRows" :key="row.key" :class="{ total: row.total }">
+                <td>{{ row.label }}</td>
+                <td v-for="per in PERIODS" :key="per" class="num">
+                  <template v-if="!(per === 'last' && !lastCon)"><strong>{{ row.tallies[per].units }}</strong><small v-if="fmtRevenue(row.tallies[per])">{{ fmtRevenue(row.tallies[per]) }}</small></template>
+                  <template v-else>-</template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
         <details v-if="customsOn" class="customs" :open="Boolean(form.tariffNo || form.originCountry || form.year || form.material)">
           <summary>Customs details</summary>
           <p class="hint">Only needed for paperwork when crossing a border with stock.</p>
@@ -802,6 +878,16 @@ async function remove(product: Product): Promise<void> {
 .sub { font-size: .76rem; color: var(--zfy-muted, #5a6472); }
 .side { display: flex; flex-direction: column; align-items: flex-end; gap: .1rem; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .bad { color: var(--zfy-danger, #c6512f); }
+.takings { font-size: .72rem; }
+.group h2 .gsold { margin-left: auto; font-variant-numeric: tabular-nums; text-align: right; }
+.tools button.on { color: var(--zfy-accent-ink, #0a5a4a); background: var(--zfy-accent-soft, #deeee9); }
+.sales { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .4rem .6rem; overflow-x: auto; }
+.sales table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.sales th, .sales td { padding: .3rem .4rem; text-align: left; vertical-align: top; }
+.sales th { font-size: .7rem; font-weight: 600; color: var(--zfy-muted, #5a6472); text-transform: uppercase; letter-spacing: .04em; }
+.sales .num { text-align: right; font-variant-numeric: tabular-nums; }
+.sales td.num small { display: block; color: var(--zfy-muted, #5a6472); font-size: .72rem; }
+.sales tr.total td { border-top: 1px solid var(--zfy-line, #d6dde4); font-weight: 600; }
 
 .form { display: flex; flex-direction: column; gap: .75rem; }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ExpenseDetailSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, nameForKind, sniffFileKind, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
+import { ExpenseDetailSchema, SetAsideSettingsSchema, TRAVEL_RATE_DEFAULTS, TravelRatesSchema, base64BodyLimit, defaultTravelRates, describeDetail, eventDays, maxBytesFor, nameForKind, sniffFileKind, splitShared, toBaseFactor, type SalesEvent, type Transaction, type TravelRates } from '@zollify/shared';
 import { RATES_KEY, addDuePerDiems, eventsFor as eventsOf, kvFor, opsFor as opsForAccount, readRates as readRatesOf } from './auto-perdiem';
 import { checkQuota, decodeUpload, makeSecretBox, reduceMerges, reduceTransactions, reasonOf, reportProblem, resolveProblem, sendRefusal, erased, type ModuleContext, type ServerModule, exportFileName, type BooksRecords, dayToMs, withUser } from '@zollify/server-core';
 import { CONFIG_GROUPS, applyConfigPatch, endpointProblem, effectiveValues, emptyConfig, enabledMap, exportedSettings, redactConfig, type TaxConfig } from './config';
@@ -942,6 +942,22 @@ export function taxServerModule(jwtSecret: string): ServerModule {
           invoiceBytes: (id) => (db.prepare('SELECT invoiceBytes FROM tax_expenses WHERE accountId = ? AND id = ?').get(accountId, id) as { invoiceBytes: Buffer | null } | undefined)?.invoiceBytes ?? null,
         });
         return { filename: out.filename, base64: Buffer.from(out.bytes).toString('base64'), counts: out.counts };
+      });
+
+      // ── What to put aside for taxes ─────────────────────────────────────
+      // The share of the profit kept back for income tax: one number the
+      // Year in review works from. Kept under ledger.* so it goes into the export.
+      const SET_ASIDE_KEY = 'ledger.setAside';
+      const readSetAside = (accountId: string) => {
+        const parsed = SetAsideSettingsSchema.safeParse(cacheFor(accountId).get<unknown>(SET_ASIDE_KEY) ?? {});
+        return parsed.success ? parsed.data : SetAsideSettingsSchema.parse({});
+      };
+      app.get('/ledger/set-aside', async (req) => ({ settings: readSetAside(who(req).accountId) }));
+      app.put('/ledger/set-aside', async (req, reply) => {
+        const parsed = SetAsideSettingsSchema.safeParse(req.body);
+        if (!parsed.success) return reply.code(400).send({ error: 'invalid', message: 'The rate is a percentage from 0 to 90.' });
+        cacheFor(who(req).accountId).set(SET_ASIDE_KEY, parsed.data);
+        return { settings: parsed.data };
       });
 
       // ── Year in review ──────────────────────────────────────────────────

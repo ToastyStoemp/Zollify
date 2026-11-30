@@ -296,6 +296,59 @@ describe('after an APK update', () => {
     expect(dev.CapacitorUpdater.next).not.toHaveBeenCalled();
   });
 
+  it('puts newer server content in place at once, without a second ask', async () => {
+    storage.set('zollify.appVersionCode', '100');
+    // The APK carries 6.1.1; the server has moved on to 6.3.2 since (APKs are only rebuilt for native changes).
+    const dev = device({ versionCode: 200, versionName: '6.1.1-bbbbbbb' });
+    server({ apk: '6.1.1-bbbbbbb', content: '6.3.2-ccccccc' });
+    let version = '6.1.1-bbbbbbb';
+    dev.CapacitorUpdater.current.mockImplementation(async () => ({ bundle: { id: 'x', version }, native: true }));
+    dev.CapacitorUpdater.reload.mockImplementation(async () => {
+      version = '6.3.2-ccccccc';
+    });
+    const m = await load();
+    const started = Date.now();
+    expect(await m.reconcileAfterAppUpdate()).toBe(true);
+    await m.runUpdateCheck({ force: true, retryDelayMs: 0 });
+    expect(m.updateOffer.value).toEqual({ kind: 'reload', version: '6.3.2-ccccccc' });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const done = m.finishAppUpdate(started);
+    await vi.advanceTimersByTimeAsync(5000);
+    vi.useRealTimers();
+    expect(await done).toBe(true);
+    expect(dev.CapacitorUpdater.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves it to the banner when the till is busy or the start is long past', async () => {
+    storage.set('zollify.appVersionCode', '100');
+    const dev = device({ versionCode: 200, versionName: '6.1.1-bbbbbbb' });
+    server({ apk: '6.1.1-bbbbbbb', content: '6.3.2-ccccccc' });
+    const m = await load();
+    const activity = await import('../auto-backup/activity');
+    await m.reconcileAfterAppUpdate();
+    await m.runUpdateCheck({ force: true, retryDelayMs: 0 });
+    expect(m.updateOffer.value?.kind).toBe('reload');
+    const started = Date.now();
+    expect(await m.finishAppUpdate(started, () => started + m.FINISH_APP_UPDATE_WITHIN_MS + 1)).toBe(false);
+    activity.noteTillCart(2, false);
+    expect(activity.tillBusy()).toBe('cart');
+    expect(await m.finishAppUpdate(started)).toBe(false);
+    activity.resetTillActivity();
+    expect(dev.CapacitorUpdater.reload).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when the APK already carries the newest content', async () => {
+    storage.set('zollify.appVersionCode', '100');
+    const dev = device({ versionCode: 200, versionName: '6.3.2-ccccccc' });
+    server({ apk: '6.3.2-ccccccc', content: '6.3.2-ccccccc' });
+    const m = await load();
+    const started = Date.now();
+    await m.reconcileAfterAppUpdate();
+    await m.runUpdateCheck({ force: true, retryDelayMs: 0 });
+    expect(await m.finishAppUpdate(started)).toBe(false);
+    expect(dev.CapacitorUpdater.reload).not.toHaveBeenCalled();
+  });
+
   it('does nothing on an ordinary start', async () => {
     storage.set('zollify.appVersionCode', '100');
     storage.set('zollify.shellQueued', '6.0.9-ddddddd');

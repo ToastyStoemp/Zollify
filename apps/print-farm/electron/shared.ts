@@ -91,6 +91,8 @@ export interface Plate {
   parts: PlatePart[];
   /** Copies per demand key it makes. */
   items: Record<string, number>;
+  /** Of those, the copies over what was wanted, added to fill the plate. */
+  extra?: Record<string, number>;
   state: PlateState;
   /** Minutes, the planner's guess until sliced, the slicer's after. */
   minutes: number;
@@ -161,6 +163,8 @@ export interface Settings {
   spacing: number;
   /** One model per plate (a failed plate loses one item), or any models of one filament together. */
   groupBy: 'filament' | 'model';
+  /** A one-model plate with room left is filled with more of that model. */
+  fillPlates: boolean;
   /** Starting plates and setting counts when asked from Zollify. */
   allowRemote: boolean;
 }

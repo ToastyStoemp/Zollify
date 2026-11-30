@@ -59,7 +59,13 @@ npm run start -w @zollify/print-farm
   the first items go on the first plates. **Hide** leaves an item out of the
   fills and plans (printed elsewhere).
 - **Plan plates** packs the prints onto the beds (electron/plan.ts):
-  - one filament per plate, or one model per plate (Setup → A plate holds);
+  - one model per plate (the default: every part on it takes as long, and a
+    failed plate loses one item), or any models of one filament together
+    (Setup → A plate holds);
+  - **Fill a plate's free space with more of the same model** (on by
+    default): a one-model plate with room left is filled up, so 8 dragons
+    wanted on a plate that fits 12 prints 12. The plate says how many are
+    extra; they go into stock with the rest;
   - a plate goes to a printer with its filament loaded, else to any printer
     that fits it, and says what to load;
   - of the printers that can take it, the one with the least work planned gets

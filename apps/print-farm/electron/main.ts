@@ -197,6 +197,7 @@ void app.whenReady().then(() => {
       printers: store.data.printers,
       spacing: store.data.spacing,
       groupBy: store.data.groupBy,
+      fill: store.data.fillPlates,
       order: store.data.order[acc] ?? [],
       load,
       firstN: keep.reduce((n, p) => Math.max(n, p.n), 0) + 1,

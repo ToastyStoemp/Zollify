@@ -36,10 +36,11 @@ const num = (v: string, min = 0, max = 9999): number => Math.min(max, Math.max(m
       <label><span>Space between parts (mm)</span><input type="number" min="0" max="50" :value="settings.spacing" @change="save({ spacing: num(($event.target as HTMLInputElement).value, 0, 50) })" /></label>
       <label><span>A plate holds</span>
         <select :value="settings.groupBy" @change="save({ groupBy: ($event.target as HTMLSelectElement).value as 'filament' | 'model' })">
-          <option value="filament">Any models in one filament</option>
-          <option value="model">One model (a failed plate loses only that one)</option>
+          <option value="model">One model (same print time, a failed plate loses only that one)</option>
+          <option value="filament">Any models in one filament (fewer plates, mixed sizes)</option>
         </select>
       </label>
+      <label class="inline" title="8 wanted and a plate fits 12: prints 12, the extra 4 go to stock"><input type="checkbox" :checked="settings.fillPlates" @change="save({ fillPlates: ($event.target as HTMLInputElement).checked })" /> Fill a plate's free space with more of the same model</label>
       <label><span>Main target</span><input type="number" min="0" :value="settings.target" @change="save({ target: num(($event.target as HTMLInputElement).value, 0, 999) })" /><small class="muted">Stock to print up to, for items without a target of their own.</small></label>
       <label class="inline"><input type="checkbox" :checked="settings.addToStock" @change="save({ addToStock: ($event.target as HTMLInputElement).checked })" /> Add printed copies to Zollify stock</label>
       <label class="inline"><input type="checkbox" :checked="settings.allowRemote" @change="save({ allowRemote: ($event.target as HTMLInputElement).checked })" /> Start plates when asked from Zollify</label>

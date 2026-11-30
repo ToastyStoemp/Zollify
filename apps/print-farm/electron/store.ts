@@ -27,7 +27,8 @@ export const DEFAULTS: Stored = {
   order: {},
   addToStock: true,
   spacing: 6,
-  groupBy: 'filament',
+  groupBy: 'model',
+  fillPlates: true,
   allowRemote: false,
 };
 

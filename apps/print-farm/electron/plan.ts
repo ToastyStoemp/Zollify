@@ -4,7 +4,10 @@ import { demandKey, guessMinutes, printsFor, sameFilament, type Model, type Plat
  * Build plates: the copies wanted, as prints of each model, packed onto the beds of the printers
  * that can take them. Pure, so it can be tested and run again whenever the counts change.
  *
- * - One filament per plate (or one model, with "groupBy: model").
+ * - One model per plate (or any models of one filament, with "groupBy: filament").
+ * - With `fill`, a plate that holds one model and has room left is filled up with more of it:
+ *   8 dragons wanted and a plate fits 12 prints 12, rather than leaving the bed part empty
+ *   (or sharing it with a part that prints for hours longer). The extra copies go to stock.
  * - A plate goes to a printer with that filament loaded; when none has it, to any printer, and
  *   the plate says what to load.
  * - Of the printers that can take a plate, the one with the least work planned gets it, so the
@@ -22,6 +25,8 @@ export interface PlanInput {
   printers: PrinterConfig[];
   spacing: number;
   groupBy: 'filament' | 'model';
+  /** Fill a one-model plate's free space with more of that model. */
+  fill?: boolean;
   /** Demand keys, first the ones that matter most. Keys not named come after, by name. */
   order: string[];
   /** Work already planned per printer, minutes (plates not yet printed), so new plates balance with it. */
@@ -153,6 +158,15 @@ export function planPlates(input: PlanInput): PlanResult {
         parts.push({ modelId: m.id, x: spot.x + printer.margin, y: spot.y + printer.margin, rot: spot.rot, w: spot.w - spacing, h: spot.h - spacing });
       }
       queue.splice(0, queue.length, ...left);
+      // The group's last plate, of one model, with room for more: more of the same.
+      const only = parts.length && parts.every((p) => p.modelId === parts[0]!.modelId) ? models.find((m) => m.id === parts[0]!.modelId) : undefined;
+      const extra: Record<string, number> = {};
+      if (input.fill && only && !queue.length) {
+        for (let spot = bin.insert(only.size.x + spacing, only.size.y + spacing, only.rotate); spot; spot = bin.insert(only.size.x + spacing, only.size.y + spacing, only.rotate)) {
+          parts.push({ modelId: only.id, x: spot.x + printer.margin, y: spot.y + printer.margin, rot: spot.rot, w: spot.w - spacing, h: spot.h - spacing });
+          extra[demandKey(only)] = (extra[demandKey(only)] ?? 0) + Math.max(1, only.yield);
+        }
+      }
       const items: Record<string, number> = {};
       let minutes = PLATE_OVERHEAD_MIN;
       for (const part of parts) {
@@ -162,7 +176,7 @@ export function planPlates(input: PlanInput): PlanResult {
         minutes += guessMinutes(m);
       }
       load[printer.id] = (load[printer.id] ?? 0) + minutes;
-      plates.push({ n: n++, printerId: printer.id, filament: filament || printer.filament, parts, items, state: 'queued', minutes });
+      plates.push({ n: n++, printerId: printer.id, filament: filament || printer.filament, parts, items, ...(Object.keys(extra).length ? { extra } : {}), state: 'queued', minutes });
     }
   }
   return { plates, unplaced };

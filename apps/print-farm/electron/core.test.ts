@@ -129,6 +129,29 @@ describe('packing', () => {
     expect(Object.keys(plates[0]!.items)).toEqual(['b:']);
     expect(plates.map((p) => p.n)).toEqual([1, 2, 3, 4]);
   });
+  it('fills the last plate of a model with more of it: 8 wanted, a plate fits 9, 9 printed', () => {
+    // 50 mm squares with 6 mm spacing on a 200 mm bed (5 mm margins): 3 × 3 fit.
+    const { plates } = planPlates({ models: [model('dragon', 50, 50)], counts: { 'dragon:': 8 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [], fill: true });
+    expect(plates).toHaveLength(1);
+    expect(plates[0]!.items).toEqual({ 'dragon:': 9 });
+    expect(plates[0]!.extra).toEqual({ 'dragon:': 1 });
+    // 11 wanted: one full plate, the second filled up too.
+    const two = planPlates({ models: [model('dragon', 50, 50)], counts: { 'dragon:': 11 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [], fill: true }).plates;
+    expect(two.map((p) => [p.items['dragon:'], p.extra?.['dragon:']])).toEqual([[9, undefined], [9, 7]]);
+  });
+  it('fills by prints, counting copies by yield; and never fills a mixed plate', () => {
+    const set = planPlates({ models: [model('set', 50, 50, { yield: 4 })], counts: { 'set:': 5 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [], fill: true }).plates[0]!;
+    expect(set.parts).toHaveLength(9);
+    expect(set.items).toEqual({ 'set:': 36 });
+    expect(set.extra).toEqual({ 'set:': 28 });
+    const mixed = planPlates({ models: [model('a', 20, 20), model('b', 20, 20)], counts: { 'a:': 1, 'b:': 1 }, printers: [printer('p1')], spacing: 2, groupBy: 'filament', order: [], fill: true }).plates;
+    expect(mixed).toHaveLength(1);
+    expect(mixed[0]!.extra).toBeUndefined();
+  });
+  it('without fill, prints only what is wanted', () => {
+    const { plates } = planPlates({ models: [model('dragon', 50, 50)], counts: { 'dragon:': 8 }, printers: [printer('p1')], spacing: 6, groupBy: 'model', order: [] });
+    expect(plates[0]!.items).toEqual({ 'dragon:': 8 });
+  });
   it('one model per plate when asked', () => {
     const { plates } = planPlates({ models: [model('a', 20, 20), model('b', 20, 20)], counts: { 'a:': 2, 'b:': 2 }, printers: [printer('p1')], spacing: 2, groupBy: 'model', order: [] });
     expect(plates.map((p) => Object.keys(p.items))).toEqual([['a:'], ['b:']]);

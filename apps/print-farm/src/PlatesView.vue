@@ -78,7 +78,10 @@ const canStart = (p: Plate): boolean => p.state === 'queued' || p.state === 'sli
 const free = (printerId: string): boolean =>
   ['idle', 'finished', 'failed'].includes(states[printerId]?.state ?? 'offline') && !plates.value.some((x) => x.printerId === printerId && ['sending', 'printing', 'check'].includes(x.state));
 const toggleRemote = (on: boolean): Promise<void> => save({ allowRemote: on });
-const itemsOf = (p: Plate): string => Object.entries(p.items).map(([k, n]) => `${n}× ${itemName(k)}`).join(', ');
+const itemsOf = (p: Plate): string =>
+  Object.entries(p.items)
+    .map(([k, n]) => `${n}× ${itemName(k)}${p.extra?.[k] ? ` (${p.extra[k]} extra to fill the plate)` : ''}`)
+    .join(', ');
 const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get(k)?.onHand ?? 0) : '');
 </script>
 

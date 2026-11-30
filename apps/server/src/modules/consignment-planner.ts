@@ -16,6 +16,7 @@ import {
   type SalesEvent,
   type SetupMoment,
   type NotificationLevel,
+  fmtPrice,
 } from '@zollify/shared';
 import { isEnabled, type ModuleContext } from '@zollify/server-core';
 import { MODULE_ID, accountName, consignorRow, parseDoc, replay, type ConsignorRow } from './consignment';
@@ -260,7 +261,7 @@ export function registerPlanner(app: FastifyInstance, ctx: ModuleContext, side: 
     const row = consignorRow(db, accountId, rental.consignorId)!;
     const space = get<ConsignmentSpace>(db, accountId, 'spaces', rental.spaceId);
     const store = storeOf(db, accountId, rental.storeId);
-    const line = `${space?.name ?? 'Space'} at ${store?.name ?? 'the store'}, ${rental.startDate} to ${rentalEnd(rental)} (${rental.months} month${rental.months === 1 ? '' : 's'}, ${rental.currency} ${rental.monthlyFee.toFixed(2)}/month)`;
+    const line = `${space?.name ?? 'Space'} at ${store?.name ?? 'the store'}, ${rental.startDate} to ${rentalEnd(rental)} (${rental.months} month${rental.months === 1 ? '' : 's'}, ${fmtPrice(rental.monthlyFee, rental.currency)}/month)`;
     // Rentals are agreed in person; the in-app note is a record of it, not news worth an email.
     const linked = row.linkedAccountId && accountName(db, row.linkedAccountId) !== null ? row.linkedAccountId : null;
     if (linked) ctx.notify(linked, { kind: 'planner', title: `${what}: ${space?.name ?? 'space'} at ${accountName(db, accountId)}`, body: line, link: '/m/consignment-artist', minRole: 'admin' });

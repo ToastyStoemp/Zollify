@@ -17,6 +17,7 @@ import {
   type LoyaltySettings,
   type LoyaltyStanding,
   type Transaction,
+  fmtPrice,
 } from '@zollify/shared';
 import { isPlainEmail, isSandbox, issueChallenge, makeSecretBox, reasonOf, redactSaleLines, reduceTransactions, reportProblem, resolveProblem, verifyChallenge, erased, type ModuleContext, type ModuleServices, type PublicModuleContext, type ServerModule, withoutCredentials, withUser, audit } from '@zollify/server-core';
 import { code128Svg } from './barcode';
@@ -155,7 +156,7 @@ const money = (currency: string) => (n: number): string => {
   try {
     return new Intl.NumberFormat('en', { style: 'currency', currency }).format(n);
   } catch {
-    return `${currency} ${n.toFixed(2)}`;
+    return fmtPrice(n, currency);
   }
 };
 

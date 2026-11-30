@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import type { SalesPeriod, SalesTally } from '@zollify/shared';
-import { addTally, csvCell, editionLabelOf, emptyTally, fmtDayRange, fmtRevenue, localIsoDay } from '@zollify/shared';
+import { addTally, csvCell, editionLabelOf, emptyTally, fmtDayRange, fmtRevenue, groupThousands, localIsoDay } from '@zollify/shared';
 import { Icon, ZSegmented, typeColor, type ChoiceOption } from '@zollify/ui';
 import { allProducts, recentTransactions, refreshSalesRates, salesBase, salesInBase, saveFile } from '@zollify/platform';
 import ProductThumb from '../components/ProductThumb.vue';
@@ -126,6 +126,8 @@ function toggle(pid: string): void {
   else s.add(pid);
   open.value = s;
 }
+/** A count as people read it: 12,480 rather than 12480. */
+const count = (n: number): string => groupThousands(n, 0);
 const pct = (n: number, max: number): string => `${Math.max(2, Math.round((n / max) * 100))}%`;
 
 const emptyText = computed(() => (shown.value === 'year' ? `No sales in ${stats.value.year} yet.` : shown.value === 'all' ? 'No sales yet.' : 'No sales at this convention.'));
@@ -165,10 +167,10 @@ function exportCsv(): void {
 
     <template v-else>
       <div class="tiles">
-        <div class="tile"><span>Units sold</span><strong>{{ total.units }}</strong></div>
+        <div class="tile"><span>Units sold</span><strong>{{ count(total.units) }}</strong></div>
         <div class="tile"><span>Takings</span><strong class="money">{{ fmtRevenue(total) || '-' }}</strong></div>
         <div class="tile"><span>Products sold</span><strong>{{ productRows.length }}</strong></div>
-        <div v-if="best" class="tile"><span>Best seller</span><strong class="name">{{ best.title }}</strong><small>{{ best.tally.units }} sold</small></div>
+        <div v-if="best" class="tile"><span>Best seller</span><strong class="name">{{ best.title }}</strong><small>{{ count(best.tally.units) }} sold</small></div>
       </div>
 
       <section class="block">
@@ -181,7 +183,7 @@ function exportCsv(): void {
             <button type="button" class="trow" :class="{ on: typeFilter === t.type }" :aria-pressed="typeFilter === t.type" @click="typeFilter = typeFilter === t.type ? null : t.type">
               <span class="tname"><span class="swatch" :style="{ background: typeColor(t.type) }"></span>{{ t.type }}<small>{{ t.products }}</small></span>
               <span class="bar"><i :style="{ width: pct(measure(t.tally), typeMax), background: typeColor(t.type) }"></i></span>
-              <span class="fig"><strong>{{ t.tally.units }}</strong><small>{{ fmtRevenue(t.tally) }}</small></span>
+              <span class="fig"><strong>{{ count(t.tally.units) }}</strong><small>{{ fmtRevenue(t.tally) }}</small></span>
             </button>
           </li>
         </ul>
@@ -207,10 +209,10 @@ function exportCsv(): void {
                 <span class="sub"><span :style="{ color: typeColor(r.type) }">{{ r.type }}</span><template v-if="r.variants.length"> · {{ r.variants.length }} variant{{ r.variants.length === 1 ? '' : 's' }} <Icon :name="open.has(r.pid) ? 'chevron-up' : 'chevron-down'" :size="12" /></template></span>
                 <span class="bar"><i :style="{ width: pct(measure(r.tally), productMax), background: typeColor(r.type) }"></i></span>
               </span>
-              <span class="fig"><strong>{{ r.tally.units }}</strong><small>{{ fmtRevenue(r.tally) }}</small></span>
+              <span class="fig"><strong>{{ count(r.tally.units) }}</strong><small>{{ fmtRevenue(r.tally) }}</small></span>
             </button>
             <ul v-if="open.has(r.pid)" class="variants">
-              <li v-for="v in r.variants" :key="v.key"><span>{{ v.label }}</span><span class="fig"><strong>{{ v.tally.units }}</strong><small>{{ fmtRevenue(v.tally) }}</small></span></li>
+              <li v-for="v in r.variants" :key="v.key"><span>{{ v.label }}</span><span class="fig"><strong>{{ count(v.tally.units) }}</strong><small>{{ fmtRevenue(v.tally) }}</small></span></li>
             </ul>
           </li>
         </ol>

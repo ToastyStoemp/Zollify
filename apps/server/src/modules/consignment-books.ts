@@ -26,6 +26,7 @@ import {
   type SetupMoment,
   type StoreReport,
   isStore,
+  fmtPrice,
 } from '@zollify/shared';
 import { isEnabled, isSandbox, reasonOf, reportProblem, resolveProblem, type ModuleContext, type ModuleServices } from '@zollify/server-core';
 import { MODULE_ID, accountName, consignorRow, consignorRows, parseDoc, payoutsFor, replay, toConsignor } from './consignment';
@@ -122,7 +123,8 @@ export function reportFor(db: Database.Database, accountId: string, period: Repo
   });
 }
 
-const money = (n: number, currency: string): string => `${currency} ${n.toFixed(2)}`;
+/** Thousands grouped, like every amount in the app (fmtPrice). */
+const money = (n: number, currency: string): string => fmtPrice(n, currency);
 const periodLabel = (p: ReportPeriod): string => {
   const d = (s: string) => new Date(`${s}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   return `${d(p.from)} - ${d(p.to)}`;

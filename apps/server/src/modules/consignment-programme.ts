@@ -27,6 +27,7 @@ import {
   type Signup,
   type StoreFeature,
   type Workshop,
+  fmtPrice,
 } from '@zollify/shared';
 import { isEnabled, issueChallenge, redactSaleLines, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext, type RedactionTarget } from '@zollify/server-core';
 import { accountName, consignorRow, consignorRows, parseDoc, replay } from './consignment';
@@ -230,7 +231,7 @@ async function tellParticipant(
   const where = address(store);
   const when = fmtWhen(w);
   const seats = `${s.seats} place${s.seats === 1 ? '' : 's'}`;
-  const price = w.price > 0 ? `${w.currency} ${w.price.toFixed(2)} per place, paid at the store.` : 'Free.';
+  const price = w.price > 0 ? `${fmtPrice(w.price, w.currency)} per place, paid at the store.` : 'Free.';
   const head: Record<Notice, string> = {
     booked: `You're booked: ${w.title}`,
     waitlist: `You're on the waitlist: ${w.title}`,

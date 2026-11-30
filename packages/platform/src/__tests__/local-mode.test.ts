@@ -19,6 +19,16 @@ const store = new Map<string, string>();
   },
 };
 
+/** The Android app, without its plugins: a phone-only shop runs there and nowhere else. */
+let inApp = true;
+// Only this file decides where the app runs. A fresh one each time: what @capacitor/core (loaded with a module) writes into it does not stay.
+Object.defineProperty(globalThis, 'Capacitor', {
+  configurable: true,
+  get: () => (inApp ? { isNativePlatform: () => true, isPluginAvailable: () => false, Plugins: {} } : undefined),
+  set: () => undefined,
+});
+const runIn = (where: 'app' | 'browser'): void => void (inApp = where === 'app');
+
 /** Any attempt to reach the network fails the test that made it. */
 const network = vi.fn((..._args: unknown[]) => {
   throw new Error('network used');
@@ -78,6 +88,30 @@ describe('starting a phone-only shop', () => {
     const { session, mode } = await restart();
     expect(mode.isLocalMode()).toBe(false);
     expect(session.resumeLocalAccount()).toBe(false);
+  });
+
+  it('is the Android app only: a browser is not offered it, and does not run one it finds', async () => {
+    runIn('browser');
+    try {
+      const browser = await restart();
+      expect(() => browser.session.startLocalAccount('In a browser')).toThrow(/Android app/);
+      expect(store.has('zollify.local-account')).toBe(false);
+      // A phone-only shop stored in this browser anyway (from a dev build): not run, not erased - the login screen says so.
+      runIn('app');
+      (await restart()).session.startLocalAccount('Made in the app');
+      const kept = store.get('zollify.local-account');
+      runIn('browser');
+      const { session, mode } = await restart();
+      expect(mode.isLocalMode()).toBe(false);
+      expect(mode.localShopOutsideApp()).toBe(true);
+      expect(session.resumeLocalAccount()).toBe(false);
+      expect(session.getAccount()).toBeNull();
+      // Requests are a signed-out web app's again, not refused as local ones.
+      await expect(session.authFetch('/modules/manifest')).rejects.not.toMatchObject({ localMode: true });
+      expect(store.get('zollify.local-account')).toBe(kept);
+    } finally {
+      runIn('app');
+    }
   });
 });
 

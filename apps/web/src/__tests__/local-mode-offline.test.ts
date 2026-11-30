@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 
 /**
  * A shop on this phone only makes no network call at all - none - apart
- * from the anonymous update check, which needs the Android app.
+ * from the anonymous update check, which needs the app's Updater plugin.
  *
  * Every way out of the page is stubbed to throw and to be written down:
  * fetch, XMLHttpRequest, WebSocket, EventSource and sendBeacon. Then the
@@ -43,6 +43,13 @@ let app: { unmount(): void } | null = null;
 const errors: unknown[] = [];
 
 beforeAll(async () => {
+  // The Android app, where a phone-only shop runs, without its native plugins. A fresh one each
+  // time it is read, so what @capacitor/core (loaded with a module) writes into it does not stay.
+  Object.defineProperty(globalThis, 'Capacitor', {
+    configurable: true,
+    get: () => ({ isNativePlatform: () => true, isPluginAvailable: () => false, Plugins: {} }),
+    set: () => undefined,
+  });
   blockTheNetwork();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -144,7 +151,7 @@ describe('a shop on this phone only, with the network blocked', () => {
     await flush();
     expect(router.currentRoute.value.query.panel).toBe('core.sync-account');
     expect(document.body.textContent).toMatch(/needs a sync account/i);
-    // The update checks, with no Android app here, ask nobody.
+    // The update checks, with no Updater plugin in this app, ask nobody.
     expect(await platform.checkForUpdate()).toBeNull();
     expect(await platform.checkShellUpdate()).toBeNull();
 

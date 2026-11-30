@@ -72,16 +72,22 @@ describe('the app lock PIN', () => {
 
 describe('starting locked', () => {
   it('a phone-only shop with the lock on starts locked, before the lock code has loaded', async () => {
-    let app = await restart();
-    app.platform.startLocalAccount('Shop');
-    await app.lock.enableAppLock('pin', '2580');
-    app = await restart();
-    expect(app.state.appLock.settings).toMatchObject({ enabled: true, method: 'pin' });
-    expect(app.state.appLock.locked).toBe(true);
-    app.lock.unlockApp();
-    expect(app.state.appLock.locked).toBe(false);
-    app.lock.lockApp();
-    expect(app.state.appLock.locked).toBe(true);
+    // The Android app, where a phone-only shop runs, without its plugins: a fresh one each time it is read.
+    Object.defineProperty(globalThis, 'Capacitor', { configurable: true, get: () => ({ isNativePlatform: () => true, isPluginAvailable: () => false, Plugins: {} }), set: () => undefined });
+    try {
+      let app = await restart();
+      app.platform.startLocalAccount('Shop');
+      await app.lock.enableAppLock('pin', '2580');
+      app = await restart();
+      expect(app.state.appLock.settings).toMatchObject({ enabled: true, method: 'pin' });
+      expect(app.state.appLock.locked).toBe(true);
+      app.lock.unlockApp();
+      expect(app.state.appLock.locked).toBe(false);
+      app.lock.lockApp();
+      expect(app.state.appLock.locked).toBe(true);
+    } finally {
+      delete (globalThis as { Capacitor?: unknown }).Capacitor;
+    }
   });
 
   it('turning it off forgets the PIN check', async () => {

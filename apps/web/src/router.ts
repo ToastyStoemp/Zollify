@@ -1,6 +1,6 @@
 import { booted, whenBooted } from './boot';
 import { createRouter, createWebHashHistory, type Router } from 'vue-router';
-import { getAccount, isAuthenticated, isLocalMode, leaveOnPurpose } from '@zollify/platform';
+import { getAccount, isAuthenticated, isLocalMode, isNative, leaveOnPurpose } from '@zollify/platform';
 import { SERVER_ONLY_ROUTES } from './lib/local-gating';
 import { localSetupPending } from './lib/local-setup-state';
 import { roleAtLeast, type Role } from '@zollify/sdk';
@@ -58,6 +58,8 @@ router.beforeEach(async (to) => {
     const gated = gateLocal(to.name);
     if (gated) return gated;
   }
+  // "Use on this phone only" is the Android app's alone: a browser gets the sign-in.
+  if (to.name === 'local-setup' && !isNative()) return { name: 'login' };
   if (to.meta.public === true) return true;
 
   if (!isAuthenticated.value) {

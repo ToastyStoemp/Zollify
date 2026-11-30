@@ -11,6 +11,13 @@ import type { AccountSnapshot } from '@zollify/sdk';
  * screen that forgot to hide a server feature fails the way it does
  * offline, not by reaching out.
  *
+ * It is the Android app's alone: a browser has no app lock in the Keystore,
+ * can lose its storage when the browser tidies up, and is not "this phone".
+ * In a browser that holds such a shop anyway (a dev build, an APK's storage
+ * copied over) the app does not run it: the login screen says so in plain
+ * words (localShopOutsideApp) and the shop's data stays where it is,
+ * untouched, for the Android app or a backup to take it on.
+ *
  * The mode is decided when the app starts, from what this device remembers
  * (`zollify.local-account`), and changes only through startLocalAccount()
  * (and, later, the confirmed move to a sync account), each followed by a
@@ -75,8 +82,25 @@ export function writeLocalRecord(record: LocalAccountRecord | null): void {
 }
 
 /**
- * True while the app runs on this phone only. Fixed for the run: read once,
- * when first asked (the start of the app), from what the device remembers.
+ * The Android app (Capacitor), the only place a phone-only shop runs. Read
+ * here rather than from native.ts, which imports this file.
+ */
+export function inAndroidApp(): boolean {
+  return (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.() === true;
+}
+
+/**
+ * A phone-only shop stored where it does not run: a browser. Nothing is
+ * done with it - not opened, not erased; the login screen says so.
+ */
+export function localShopOutsideApp(): boolean {
+  return !inAndroidApp() && readLocalRecord() !== null;
+}
+
+/**
+ * True while the app runs on this phone only: in the Android app, with a
+ * phone-only shop stored. Fixed for the run: read once, when first asked
+ * (the start of the app), from what the device remembers.
  */
 let fixed: boolean | null = null;
 /** The same, for screens. */
@@ -84,7 +108,7 @@ export const localMode = ref(false);
 
 export function isLocalMode(): boolean {
   if (fixed === null) {
-    fixed = readLocalRecord() !== null;
+    fixed = inAndroidApp() && readLocalRecord() !== null;
     localMode.value = fixed;
   }
   return fixed;

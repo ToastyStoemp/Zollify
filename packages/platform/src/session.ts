@@ -10,6 +10,7 @@ import {
   enterLocalModeForReload,
   isLocalId,
   leaveLocalModeForReload,
+  inAndroidApp,
   isLocalMode,
   readLocalRecord,
   writeLocalRecord,
@@ -267,6 +268,7 @@ export function applyLogin(result: LoginResult): void {
  * it starts cleanly in its new mode - nothing of a server session carries over.
  */
 export function startLocalAccount(name: string, profile: Partial<AccountSnapshot['profile']> = {}): LocalAccountRecord {
+  if (!inAndroidApp()) throw new Error('A shop on this phone only runs in the Zollify Android app.');
   if (account.value) throw new Error('Sign out first: a phone-only shop starts on a device nobody is signed in on.');
   const accountName = name.trim().slice(0, 80) || 'My shop';
   const record: LocalAccountRecord = {

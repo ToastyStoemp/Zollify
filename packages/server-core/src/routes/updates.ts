@@ -40,7 +40,10 @@ export function registerUpdateRoutes(app: FastifyInstance, apkDir: string): void
   app.get('/api/updates/latest', async (_req, reply) => {
     const versionPath = join(apkDir, 'version.json');
     if (!existsSync(versionPath)) return reply.code(404).send({ error: 'No update published' });
-    const version = JSON.parse(readFileSync(versionPath, 'utf-8')) as { versionCode: number; versionName: string };
+    // webVersion: the content build inside the APKs; minSdk: each flavour's lowest Android API level
+    // (both from scripts/pack-apk.mjs, 6.1 on). An app uses them to take the APK instead of a content
+    // bundle it already carries; an older version.json without them is passed on as it is.
+    const version = JSON.parse(readFileSync(versionPath, 'utf-8')) as { versionCode: number; versionName: string; webVersion?: string; minSdk?: Record<string, number> };
     // An app from before 6.0 reads only the two fields above; from 6.0 it refuses an APK without its hash.
     const sha256: Record<string, string> = {};
     for (const flavor of FLAVORS) {

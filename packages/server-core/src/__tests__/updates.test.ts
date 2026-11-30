@@ -41,6 +41,13 @@ describe('/api/updates/latest', () => {
     });
   });
 
+  it('passes on which content build the APKs carry and the lowest Android each installs on', async () => {
+    writeFileSync(join(dir, 'version.json'), JSON.stringify({ versionCode: 43, versionName: '6.1.0-def1234', webVersion: '6.1.0-def1234', minSdk: { compat: 24, full: 26, carbon: 28 } }));
+    const res = await app.inject({ method: 'GET', url: '/api/updates/latest' });
+    expect(res.json()).toMatchObject({ versionCode: 43, versionName: '6.1.0-def1234', webVersion: '6.1.0-def1234', minSdk: { compat: 24, full: 26 } });
+    writeFileSync(join(dir, 'version.json'), JSON.stringify({ versionCode: 42, versionName: '6.0.0-abc' }));
+  });
+
   it('notices a new APK on disk', async () => {
     const next = Buffer.from('the next build, a different length');
     writeFileSync(join(dir, 'zollify-full.apk'), next);

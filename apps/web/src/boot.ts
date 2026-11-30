@@ -17,6 +17,8 @@ import {
   isNative,
   isLocalMode,
   leaveOnPurpose,
+  loadMove,
+  moveCleanupOwed,
   pruneOutboxInBackground,
   resumeLocalAccount,
   loadCatalog,
@@ -505,6 +507,8 @@ function startLocalServices(): void {
   // At most once a day it does anything (pruneSyncedWhenDue); a till left on all week still gets it.
   pruneTimer ??= setInterval(pruneOutboxInBackground, 6 * 3600 * 1000);
   void import('./lib/app-lock').then((m) => m.startAppLock()).catch((err) => console.error('[zollify] the app lock could not start', err));
+  // A cancelled move whose server has not confirmed the clean-up yet: the one thing that may reach a server, and only that one.
+  if (moveCleanupOwed()) void loadMove().then((m) => m.keepCleaningUp()).catch((err) => console.error('[zollify] the move clean-up could not start', err));
 }
 
 export interface SessionOptions {

@@ -19,11 +19,13 @@ import { flushSecrets, removeSecretsWithPrefix, secretsReady, setSecret } from '
 import { LOCAL_ID_PREFIX, isLocalId, isLocalMode, readLocalRecord } from '../local-mode';
 import { finishMoveToServer, getAccount } from '../session';
 import { MOVE_REFRESH_KEY, MoveHttpError, MoveSession, registerForMove, signInForMove } from './session';
-import { readMoveState, writeMoveState, type MoveState } from './state';
+import { readCleanup, readMoveState, writeMoveState, type MoveState } from './state';
+import { keepCleaningUp, oweCleanup, tryCleanup, type CleanupOutcome } from './cleanup';
 import { addCurrentOps, moveNamespace, type SnapshotContext } from './snapshot';
 
 export { moveServer, MoveHttpError, MoveSession, type MoveServer, type SignInAnswer } from './session';
-export { readMoveState, moveHoldsServerCopy, type MoveState } from './state';
+export { readMoveState, readCleanup, moveHoldsServerCopy, type MoveState, type MoveCleanup } from './state';
+export { moveCleanup, tryCleanup, keepCleaningUp, cleanupWithPassword, abandonCleanup, cleanupBackoff, type CleanupOutcome } from './cleanup';
 export { uuidv5 } from './snapshot';
 
 /**
@@ -47,8 +49,9 @@ export { uuidv5 } from './snapshot';
  *      the databases are pointed at the server account, the sync cursor
  *      starts at 0, the outbox is sorted out, the session taken on. Until
  *      that alias is written the phone is a phone-only shop as before.
- *   7. Cancelling changes nothing on the phone. The server keeps its locked,
- *      empty account (resumable), or gives what it got back (cleared).
+ *   7. Cancelling changes nothing of the shop on the phone, and always clears
+ *      the server: it gives back what it got. When it cannot be reached the
+ *      phone keeps asking until it has (cleanup.ts).
  *
  * What happens to the modules' own data: every phone-only module keeps its
  * data on the phone (its own databases and settings, sdk.db and sdk.config),
@@ -98,7 +101,7 @@ export async function resumeMoveSession(state: MoveState): Promise<MoveSession |
   return MoveSession.resume(state.server, state.user);
 }
 
-const ownerOnly = "Only the account's owner can move a shop into it. Sign in as the owner.";
+const ownerOnly = "Only the account's owner - or, in an account without one, its lead admin - can move a shop into it. Sign in as them.";
 
 /**
  * Checks the signed-in person may move the shop into this account, and that
@@ -107,6 +110,9 @@ const ownerOnly = "Only the account's owner can move a shop into it. Sign in as 
  */
 export async function chooseAccount(session: MoveSession): Promise<ImportStatus> {
   const shop = localShop();
+  if (readCleanup() && (await tryCleanup()) !== 'cleared') {
+    throw new MoveError(`The move cancelled earlier is still being cleared from ${readCleanup()?.server.url || 'its server'}. Once that is done - or given up - a new move can start.`);
+  }
   if (session.user.role !== 'owner' && session.user.lead !== true) throw new MoveError(ownerOnly);
   const status = await session.call<ImportStatus>('/sync/import/status');
   if (status.state === 'has-data') throw new MoveError('This account already has products, events or sales. A shop can only move into a new, empty account - create one, or sign in to an empty one.');
@@ -428,20 +434,27 @@ export async function forgetMove(): Promise<void> {
 }
 
 /**
- * Stops the move; the phone's shop is as it was. `clearServer`: the server
- * gives back what it got, and the account is empty and open again. Without
- * it the account stays locked, holding the upload so far: the move can be
- * started again from this phone (what is there already is not sent twice),
- * or the account deleted on the server.
+ * Stops the move; the phone's shop is as it was, and the server gives back
+ * what it got, so the account is empty and open again. When the server
+ * cannot be reached (or the sign-in ran out) the clean-up is owed and the
+ * phone keeps trying (cleanup.ts); erasing a name waits until it is done.
+ * `session`: the move's sign-in, when there is one in hand.
  */
-export async function cancelMove(session: MoveSession | null, opts: { clearServer: boolean }): Promise<void> {
+export async function cancelMove(session: MoveSession | null): Promise<CleanupOutcome> {
   const s = readMoveState();
   if (s?.committed) throw new MoveError('The server already has the whole shop: only the switch on this phone is left. Finish the move.');
-  if (opts.clearServer && s?.importId) {
-    if (!session) throw new MoveError('Sign in to the sync account again to clear it, or cancel without clearing.');
-    await session.call(`/sync/import/${encodeURIComponent(s.importId)}`, { method: 'DELETE' });
+  if (!s) return 'cleared';
+  // Signed in for the move, but nothing asked of the account yet apart from its status: nothing to clear.
+  if (!s.importId && !s.backup) {
+    await forgetMove();
+    return 'cleared';
   }
+  // Written down first: a phone killed from here on still owes the clean-up.
+  await oweCleanup(s);
   await forgetMove();
+  const outcome = await tryCleanup(session);
+  if (outcome === 'owed') keepCleaningUp();
+  return outcome;
 }
 
 /** The server this app talks to after the move, for the screen: its address, or this site. */

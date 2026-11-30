@@ -57,8 +57,9 @@ export class MoveHttpError extends Error {
 
 const REQUEST_MS = 30_000;
 
-function headers(extra: Record<string, string> = {}): Record<string, string> {
-  return { accept: 'application/json', 'content-type': 'application/json', ...(isNative() ? { 'x-zollify-client': 'native' } : {}), ...extra };
+/** JSON in and out; a request without a body (a DELETE) says no content type, which a server would read as an empty JSON body and refuse. */
+function headers(extra: Record<string, string> = {}, body = true): Record<string, string> {
+  return { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...(isNative() ? { 'x-zollify-client': 'native' } : {}), ...extra };
 }
 
 async function readBody(res: Response): Promise<unknown> {
@@ -75,7 +76,7 @@ const errorOf = (body: unknown, fallback: string): string => {
 async function plain(server: MoveServer, path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<{ res: Response; body: unknown }> {
   const { timeoutMs = REQUEST_MS, ...rest } = init;
   return withTimeout(timeoutMs, rest.signal, async (signal) => {
-    const res = await fetch(`${server.api}${path}`, { credentials: 'same-origin', ...rest, signal, headers: headers(rest.headers as Record<string, string> | undefined) });
+    const res = await fetch(`${server.api}${path}`, { credentials: 'same-origin', ...rest, signal, headers: headers(rest.headers as Record<string, string> | undefined, rest.body != null) });
     return { res, body: await readBody(res) };
   });
 }
@@ -89,6 +90,8 @@ export class MoveSession {
   constructor(
     readonly server: MoveServer,
     public user: AuthUser,
+    /** Where its refresh token is kept: the move's, or a cancelled move's clean-up (cleanup.ts). */
+    readonly refreshKey: string = MOVE_REFRESH_KEY,
   ) {}
 
   /** What the app's own session takes on at the switch (session.ts finishMoveToServer). */
@@ -96,7 +99,7 @@ export class MoveSession {
     if (!this.fresh()) await this.refresh();
     if (!this.accessToken) throw new MoveHttpError(401, 'The sign-in to the sync account ran out. Sign in again to finish the move.');
     await secretsReady();
-    const refreshToken = getSecret(MOVE_REFRESH_KEY) ?? undefined;
+    const refreshToken = getSecret(this.refreshKey) ?? undefined;
     return { accessToken: this.accessToken, user: this.user, ...(refreshToken ? { refreshToken } : {}) } as LoginResult;
   }
 
@@ -106,7 +109,7 @@ export class MoveSession {
     this.expiresAt = expiryOf(result.accessToken);
     this.user = result.user;
     // In the app the refresh token comes in the body; on the web it is the server's cookie.
-    if (result.refreshToken) setSecret(MOVE_REFRESH_KEY, result.refreshToken);
+    if (result.refreshToken) setSecret(this.refreshKey, result.refreshToken);
   }
 
   private fresh(): boolean {
@@ -118,13 +121,13 @@ export class MoveSession {
     this.refreshing ??= (async () => {
       try {
         await secretsReady();
-        const token = getSecret(MOVE_REFRESH_KEY);
+        const token = getSecret(this.refreshKey);
         if (isNative() && !token) return false;
         const { res, body } = await plain(this.server, '/auth/refresh', { method: 'POST', body: JSON.stringify(token ? { refreshToken: token } : {}) });
         if (!res.ok) {
           if (res.status === 400 || res.status === 401 || res.status === 403) {
             this.accessToken = null;
-            setSecret(MOVE_REFRESH_KEY, null);
+            setSecret(this.refreshKey, null);
             await flushSecrets();
           }
           return false;
@@ -151,8 +154,8 @@ export class MoveSession {
   }
 
   /** Resumes a move after the app was restarted: from the kept refresh token. Null when it no longer works. */
-  static async resume(server: MoveServer, user: AuthUser): Promise<MoveSession | null> {
-    const session = new MoveSession(server, user);
+  static async resume(server: MoveServer, user: AuthUser, refreshKey: string = MOVE_REFRESH_KEY): Promise<MoveSession | null> {
+    const session = new MoveSession(server, user, refreshKey);
     return (await session.refresh()) ? session : null;
   }
 }
@@ -172,7 +175,11 @@ export type SignInAnswer = { ok: true; session: MoveSession } | { ok: false; nee
 const unreachable = 'Could not reach the server. Check the address and your connection, and try again.';
 
 /** Signs in to an existing account for the move. Never touches the app's own session. */
-export async function signInForMove(server: MoveServer, input: { email: string; password: string; code?: string; deviceId: string; deviceName?: string }): Promise<SignInAnswer> {
+export async function signInForMove(
+  server: MoveServer,
+  input: { email: string; password: string; code?: string; deviceId: string; deviceName?: string },
+  refreshKey: string = MOVE_REFRESH_KEY,
+): Promise<SignInAnswer> {
   let answer: { res: Response; body: unknown };
   try {
     answer = await plain(server, '/auth/login', {
@@ -186,7 +193,7 @@ export async function signInForMove(server: MoveServer, input: { email: string; 
   const b = body as { error?: string; needs2fa?: boolean } | null;
   if (res.status === 401 && b?.needs2fa) return { ok: false, needs2fa: true, error: input.code ? (b.error ?? 'That code was not accepted.') : 'This account also asks for its authenticator code.' };
   if (!res.ok) return { ok: false, error: res.status === 401 ? 'That email and password combination was not recognised.' : errorOf(body, unreachable) };
-  const session = new MoveSession(server, (body as LoginResult).user);
+  const session = new MoveSession(server, (body as LoginResult).user, refreshKey);
   session.adopt(body as LoginResult);
   await flushSecrets();
   return { ok: true, session };

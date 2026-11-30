@@ -63,7 +63,7 @@ interface ImportRow {
 export const IMPORT_MESSAGES = {
   hasData: 'This account already has products, events or sales. A shop can only move into a new, empty account - create one, or sign in to an empty one.',
   otherPhone: 'Another phone is already moving its shop into this account. Finish or cancel the move there first.',
-  notPrincipal: "Only the account's owner can move a shop into it. Sign in as the owner.",
+  notPrincipal: "Only the account's owner - or, in an account without one, its lead admin - can move a shop into it. Sign in as them.",
   notFound: 'This move is not on the server any more. Start it again.',
   done: 'This move is already finished.',
   mismatch: 'The server does not hold the same as this phone yet.',

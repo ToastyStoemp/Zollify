@@ -34,8 +34,15 @@ export async function previewCustomerName(name: string): Promise<{ sales: number
 /** Takes the name out of every sale line that carries it (the sale and its money stay), and logs the rule. */
 export async function eraseCustomerName(name: string): Promise<{ sales: number; lines: number }> {
   // A move to a sync account under way has sent the sales as they are now: erasing here would leave the name in that copy.
-  const { moveHoldsServerCopy } = await import('./move/state');
-  if (moveHoldsServerCopy()) throw new Error('A move to a sync account is under way and the server already holds a copy of the sales. Cancel the move and clear the server first (Settings, Move to a sync account) - or finish it and erase the name in the sync account.');
+  const { moveHoldsServerCopy, readCleanup } = await import('./move/state');
+  if (moveHoldsServerCopy()) {
+    const cleanup = readCleanup();
+    throw new Error(
+      cleanup
+        ? `The move to a sync account was cancelled, but ${cleanup.server.url || 'its server'} has not yet confirmed that it removed its copy of the sales. Erasing a name waits until it has (Settings, Move to a sync account).`
+        : 'A move to a sync account is under way and the server already holds a copy of the sales. Cancel the move first (Settings, Move to a sync account), which clears the server - or finish it and erase the name in the sync account.',
+    );
+  }
   const result = await eraseNameFromSales(openCoreDb(localAccount().accountId), name);
   resetTransactionCache();
   await loadTransactions();
@@ -62,6 +69,12 @@ export async function salesCsvNaming(name?: string): Promise<{ csv: string; sale
 export async function wipeLocalAccount(): Promise<void> {
   const account = localAccount();
   const id = account.accountId;
+  // Erased, the phone would forget the sign-in that removes a server's copy of the shop: that copy would stay there for good.
+  const { readCleanup, readMoveState } = await import('./move/state');
+  const move = readMoveState();
+  if (readCleanup() || (move?.importId && !move.committed)) {
+    throw new Error('A sync account server still holds a copy of this shop from a move. Cancel the move, or let the clearing of the server finish (Settings, Move to a sync account), then erase the phone.');
+  }
   await forgetAutoBackup(id).catch(() => undefined);
   closeCoreDb(id);
   const prefix = `zollify_${id.replace(/[^A-Za-z0-9_-]/g, '_')}_`;

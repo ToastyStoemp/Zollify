@@ -22,6 +22,10 @@ export interface PeriodSales {
   /** The calendar year "year" covers. */
   year: number;
   byKey: Record<SalesPeriod, Map<string, SalesTally>>;
+  /** Conventions with sales, most recently sold at first - what "last" can be switched to. */
+  conventions: Pick<SalesEvent, 'id' | 'name' | 'edition' | 'dateStart' | 'dateEnd'>[];
+  /** The title and variant each key last sold under - names a product removed from the catalogue since. */
+  titles: Map<string, { title: string; variantLabel?: string }>;
 }
 
 export const emptyTally = (): SalesTally => ({ units: 0, revenue: {} });
@@ -56,20 +60,23 @@ const salesKey = (pid: string, vid: string | null | undefined): string => `${pid
  * A line is booked in the event's base currency when it was charged in a
  * converted local one, as the books and the prep planner read it.
  */
-export function periodSales(transactions: Iterable<Transaction>, events: Iterable<Pick<SalesEvent, 'id' | 'name' | 'kind' | 'edition' | 'dateStart' | 'dateEnd'>>, now: Date | number = Date.now()): PeriodSales {
+export function periodSales(
+  transactions: Iterable<Transaction>,
+  events: Iterable<Pick<SalesEvent, 'id' | 'name' | 'kind' | 'edition' | 'dateStart' | 'dateEnd'>>,
+  now: Date | number = Date.now(),
+  /** A convention to tally under "last" instead of the most recent one. */
+  pickedEventId?: string | null,
+): PeriodSales {
   const year = (typeof now === 'number' ? new Date(now) : now).getFullYear();
   const conventions = new Map([...events].filter((e) => e.kind !== 'store').map((e) => [e.id, e]));
   const live = [...transactions].filter((tx) => !tx.revertedAt && !tx.testRun);
 
   // The last convention is the one sold at most recently - it may still be on.
-  let lastEventId: string | null = null;
-  let lastAt = -Infinity;
-  for (const tx of live) {
-    if (conventions.has(tx.eventId) && tx.timestamp > lastAt) {
-      lastAt = tx.timestamp;
-      lastEventId = tx.eventId;
-    }
-  }
+  const latestSale = new Map<string, number>();
+  for (const tx of live) if (conventions.has(tx.eventId) && tx.timestamp > (latestSale.get(tx.eventId) ?? -Infinity)) latestSale.set(tx.eventId, tx.timestamp);
+  const soldAt = [...latestSale].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  const lastEventId = pickedEventId && latestSale.has(pickedEventId) ? pickedEventId : (soldAt[0] ?? null);
+  const titles = new Map<string, { title: string; variantLabel?: string }>();
 
   const byKey: Record<SalesPeriod, Map<string, SalesTally>> = { last: new Map(), year: new Map(), all: new Map() };
   const add = (map: Map<string, SalesTally>, key: string, qty: number, cur: string, amount: number): void => {
@@ -82,6 +89,7 @@ export function periodSales(transactions: Iterable<Transaction>, events: Iterabl
     const inLast = tx.eventId === lastEventId;
     for (const item of tx.items) {
       const key = salesKey(item.pid, item.vid);
+      if (!titles.has(key)) titles.set(key, { title: item.title, variantLabel: item.variantLabel });
       const based = item.baseLineTotal != null && !!tx.baseCurrency;
       const cur = (based ? tx.baseCurrency! : tx.currency).toUpperCase();
       const amount = based ? item.baseLineTotal! : item.lineTotal;
@@ -90,10 +98,9 @@ export function periodSales(transactions: Iterable<Transaction>, events: Iterabl
       if (inLast) add(byKey.last, key, item.qty, cur, amount);
     }
   }
-  const last = lastEventId ? conventions.get(lastEventId)! : null;
-  return {
-    lastEvent: last ? { id: last.id, name: last.name, edition: last.edition, dateStart: last.dateStart, dateEnd: last.dateEnd } : null,
-    year,
-    byKey,
+  const brief = (id: string) => {
+    const e = conventions.get(id)!;
+    return { id: e.id, name: e.name, edition: e.edition, dateStart: e.dateStart, dateEnd: e.dateEnd };
   };
+  return { lastEvent: lastEventId ? brief(lastEventId) : null, year, byKey, conventions: soldAt.map(brief), titles };
 }

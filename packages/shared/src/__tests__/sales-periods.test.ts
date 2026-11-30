@@ -55,6 +55,19 @@ describe('periodSales', () => {
     expect(fmtRevenue(mixed.byKey.all.get('p:')!)).toBe('CHF 10.00 + EUR 12.00');
   });
 
+  it('lists the cons sold at, newest first, and can tally another one', () => {
+    expect(s.conventions.map((e) => e.id)).toEqual(['con26', 'con25']);
+    const picked = periodSales(txs, events, now, 'con25');
+    expect(picked.lastEvent?.id).toBe('con25');
+    expect(picked.byKey.last.get('p:')?.units).toBe(2);
+    // A con with no sales cannot be picked; the latest one stands.
+    expect(periodSales(txs, events, now, 'store').lastEvent?.id).toBe('con26');
+  });
+
+  it('keeps the title each item sold under', () => {
+    expect(s.titles.get('q:v1')?.title).toBe('q');
+  });
+
   it('has no last con when only a store sold', () => {
     expect(periodSales([tx('c', 'store', '2026-11-20T10:00:00', [item('p', '', 1, 10)])], events, now).lastEvent).toBeNull();
   });

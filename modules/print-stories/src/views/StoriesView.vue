@@ -18,6 +18,8 @@ import {
   type StoryPoint,
 } from '../engine/story';
 import { storyCardsHtml, type CardSize } from '../engine/card';
+import { megabytes, pixels, printSize, sameShape, type ArtworkInfo } from '../engine/artwork';
+import { addArtwork, listArtwork, previewUrl, removeArtwork as removeStoredArtwork, storageEstimate } from '../artwork-store';
 import { sdk } from '../runtime';
 
 /**
@@ -25,6 +27,11 @@ import { sdk } from '../runtime';
  * interest, and say what each one shows. Saved as you type, one synced
  * setting per print. The points copy into Shopify's hotspot metafield as
  * they are, and print as story cards for the booth.
+ *
+ * A print can have high-resolution artwork on this device beside its catalogue
+ * photo (engine/artwork.ts): the editor and the cards then use its 2560 px
+ * preview instead of the catalogue's 1280 px photo, or the 200 px thumbnail
+ * other devices have. It never leaves the device.
  */
 
 const stories = ref<Record<string, PrintStory>>({});
@@ -40,12 +47,30 @@ onMounted(async () => {
       if (id) out[id] = normalizeStory(id, value);
     }
     stories.value = out;
+    await loadArtwork();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not read the stories.';
   } finally {
     loaded.value = true;
   }
 });
+
+// ── High-res artwork ─────────────────────────────────────────────────────────
+
+const artwork = ref<Record<string, ArtworkInfo>>({});
+const artworkError = ref('');
+/** What the device's storage holds and allows, where the browser says: artwork is large. */
+const storage = ref<{ usage: number; quota: number } | null>(null);
+
+async function loadArtwork(): Promise<void> {
+  try {
+    artwork.value = Object.fromEntries((await listArtwork()).map((m) => [m.productId, m]));
+    artworkError.value = '';
+  } catch (err) {
+    artworkError.value = err instanceof Error ? err.message : 'Could not read the artwork on this device.';
+  }
+  storage.value = await storageEstimate();
+}
 
 // ── The print list ──────────────────────────────────────────────────────────
 
@@ -88,6 +113,15 @@ const selectedId = ref<string | null>(null);
 const selected = computed(() => story.value.points.find((p) => p.id === selectedId.value) ?? null);
 const selectedNo = computed(() => story.value.points.findIndex((p) => p.id === selectedId.value) + 1);
 const picture = ref<string | null>(null);
+/** Which picture the editor shows: the high-res preview when there is artwork, else the catalogue photo. */
+const pictureSource = ref<'artwork' | 'photo' | null>(null);
+/** Width over height of the catalogue photo, to warn when the artwork is cropped differently. */
+const photoAspect = ref(0);
+const currentArtwork = computed(() => (currentId.value ? artwork.value[currentId.value] ?? null : null));
+const shapeDiffers = computed(() => {
+  const a = currentArtwork.value;
+  return !!a && photoAspect.value > 0 && !sameShape(a, { width: photoAspect.value, height: 1 });
+});
 /** Width over height, once the picture has loaded: sizes the frame so a small thumbnail still fills the space. */
 const aspect = ref(0);
 const pictureLoading = ref(false);
@@ -100,18 +134,88 @@ async function open(p: Product): Promise<void> {
   selectedId.value = null;
   importText.value = '';
   importError.value = '';
+  artworkStep.value = null;
+  await loadPicture(p);
+}
+
+async function catalogueUrl(imageId: string | undefined): Promise<string | null> {
+  if (!imageId) return null;
+  return (await sdk().data.images.url(imageId, 'full')) ?? (await sdk().data.images.url(imageId, 'thumb'));
+}
+
+async function loadPicture(p: Product): Promise<void> {
   picture.value = null;
+  pictureSource.value = null;
   aspect.value = 0;
-  if (!p.imageId) return;
+  photoAspect.value = 0;
   pictureLoading.value = true;
   try {
-    picture.value = (await sdk().data.images.url(p.imageId, 'full')) ?? (await sdk().data.images.url(p.imageId, 'thumb'));
-  } catch {
-    picture.value = null;
+    const photo = await catalogueUrl(p.imageId).catch(() => null);
+    if (photo)
+      void measure(photo).then((a) => {
+        if (currentId.value === p.id) photoAspect.value = a ?? 0;
+      });
+    const sharp = artwork.value[p.id] ? await previewUrl(p.id).catch(() => null) : null;
+    if (currentId.value !== p.id) return;
+    picture.value = sharp ?? photo;
+    pictureSource.value = sharp ? 'artwork' : photo ? 'photo' : null;
   } finally {
     pictureLoading.value = false;
   }
 }
+
+// ── Uploading artwork ───────────────────────────────────────────────────────
+
+const artworkStep = ref<'adding' | 'removing' | null>(null);
+const artworkInput = ref<HTMLInputElement | null>(null);
+
+async function onArtworkPicked(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  const p = current.value;
+  if (!file || !p) return;
+  artworkError.value = '';
+  artworkStep.value = 'adding';
+  try {
+    const meta = await addArtwork(p.id, file);
+    artwork.value = { ...artwork.value, [p.id]: meta };
+    storage.value = await storageEstimate();
+    flash(`Artwork added on this device: ${pixels(meta)}.`);
+    if (currentId.value === p.id) await loadPicture(p);
+  } catch (err) {
+    artworkError.value = err instanceof Error ? err.message : 'The artwork could not be added.';
+  } finally {
+    artworkStep.value = null;
+  }
+}
+
+async function removeArtwork(): Promise<void> {
+  const p = current.value;
+  if (!p) return;
+  if (!(await sdk().ui.confirm(`Remove the high-res artwork of "${p.title}" from this device? The catalogue photo stays.`, 'Remove artwork', { confirm: 'Remove' }))) return;
+  artworkStep.value = 'removing';
+  try {
+    await removeStoredArtwork(p.id);
+    const next = { ...artwork.value };
+    delete next[p.id];
+    artwork.value = next;
+    storage.value = await storageEstimate();
+    if (currentId.value === p.id) await loadPicture(p);
+  } catch (err) {
+    artworkError.value = err instanceof Error ? err.message : 'The artwork could not be removed.';
+  } finally {
+    artworkStep.value = null;
+  }
+}
+
+const artworkStepText = computed(() => (artworkStep.value === 'removing' ? 'Removing…' : 'Reading the picture and making a preview…'));
+const storageText = computed(() => {
+  const st = storage.value;
+  if (!st) return '';
+  const total = Object.values(artwork.value).reduce((n, a) => n + a.size + a.previewSize, 0);
+  return `Artwork on this device: ${megabytes(total)}. Free for this app: ${megabytes(Math.max(0, st.quota - st.usage))}.`;
+});
 
 // ── Saving ──────────────────────────────────────────────────────────────────
 
@@ -274,11 +378,14 @@ function measure(src: string): Promise<number | undefined> {
   });
 }
 
-/** The picture written into the page: the card opens in a window that cannot reach this device's object URLs. */
-async function dataUrl(imageId: string | undefined): Promise<string | null> {
-  if (!imageId) return null;
+/**
+ * The picture written into the page: the card opens in a window that cannot reach this device's object URLs.
+ * The artwork's preview where there is one, else the catalogue photo.
+ */
+async function dataUrl(p: Product): Promise<string | null> {
   try {
-    const url = (await sdk().data.images.url(imageId, 'full')) ?? (await sdk().data.images.url(imageId, 'thumb'));
+    const sharp = artwork.value[p.id] ? await previewUrl(p.id).catch(() => null) : null;
+    const url = sharp ?? (await catalogueUrl(p.imageId));
     if (!url) return null;
     const blob = await (await fetch(url)).blob();
     return await new Promise<string>((resolve, reject) => {
@@ -299,7 +406,7 @@ async function printCards(list: Product[]): Promise<void> {
   try {
     const cards = [];
     for (const p of list) {
-      const image = await dataUrl(p.imageId);
+      const image = await dataUrl(p);
       cards.push({ title: p.title, kicker: p.consignorName || p.type || '', image, aspect: image ? await measure(image) : undefined, story: stories.value[p.id] ?? emptyStory(p.id) });
     }
     const html = storyCardsHtml(cards, { size: size.value, shop: sdk().account()?.accountName });
@@ -347,6 +454,7 @@ const statusText = computed(() => ({ saved: 'Saved', pending: 'Editing…', savi
                 <strong>{{ p.title }}</strong>
                 <small>{{ p.type || 'No type' }}<template v-if="!p.imageId"> · no photo</template></small>
               </span>
+              <span v-if="artwork[p.id]" class="hd" title="High-res artwork">HD</span>
               <span v-if="stories[p.id]?.points.length" class="count" :title="`${stories[p.id]!.points.length} points`">{{ stories[p.id]!.points.length }}</span>
             </button>
           </li>
@@ -364,7 +472,7 @@ const statusText = computed(() => ({ saved: 'Saved', pending: 'Editing…', savi
 
         <div class="canvas">
           <p v-if="pictureLoading" class="hint">Loading the picture…</p>
-          <p v-else-if="!picture" class="empty">This print has no photo on this device. Add one in the catalogue to place points on it.</p>
+          <p v-else-if="!picture" class="empty">This print has no photo on this device. Add its artwork, or a photo in the catalogue, to place points on it.</p>
           <div v-else ref="frame" class="frame" :style="aspect ? { width: `min(100%, calc((100vh - 12rem) * ${aspect}))` } : undefined" @click="onFrameClick($event as PointerEvent)">
             <img :src="picture" :alt="current.title" draggable="false" @load="onPictureLoad" />
             <button
@@ -382,10 +490,40 @@ const statusText = computed(() => ({ saved: 'Saved', pending: 'Editing…', savi
               @keydown="onDotKey($event, p)"
             >{{ i + 1 }}</button>
           </div>
-          <p v-if="picture" class="hint">Click to add a point, drag a number to move it, arrow keys nudge the selected one.</p>
+          <p v-if="picture" class="hint">
+            Click to add a point, drag a number to move it, arrow keys nudge the selected one.
+            <template v-if="pictureSource === 'photo'"> Showing the catalogue photo - add the artwork for a sharper picture.</template>
+          </p>
         </div>
 
         <div class="side">
+          <article class="card">
+            <h3>High-res artwork</h3>
+            <template v-if="currentArtwork">
+              <p class="art">
+                <strong>{{ pixels(currentArtwork) }}</strong> · {{ megabytes(currentArtwork.size) }}<br />
+                <span class="hint">{{ printSize(currentArtwork) }} · {{ currentArtwork.name }}</span>
+              </p>
+              <p v-if="shapeDiffers" class="warn">
+                The artwork is a different shape from the catalogue photo (a crop or a border?). Points are kept in percent of the picture, so check they still sit right here, and use the same picture on Shopify.
+              </p>
+            </template>
+            <p v-else class="hint">Only the catalogue photo is used, at most 1280 px. Add the file the print was made from - PNG, JPEG or WebP - for sharp story cards and the gallery.</p>
+            <p class="hint">Kept on this device only: never synced, backed up or put online. Add it on each device that shows your prints.</p>
+            <p v-if="artworkStep" class="hint" role="status">{{ artworkStepText }}</p>
+            <p v-if="artworkError" class="error" role="alert">{{ artworkError }}</p>
+            <div class="row">
+              <button type="button" :class="{ primary: !currentArtwork }" :disabled="!!artworkStep" @click="artworkInput?.click()">
+                <Icon name="upload" :size="16" /> {{ currentArtwork ? 'Replace' : 'Add high-res artwork' }}
+              </button>
+              <template v-if="currentArtwork">
+                <button type="button" class="quiet danger" :disabled="!!artworkStep" @click="removeArtwork"><Icon name="trash" :size="16" /> Remove</button>
+              </template>
+            </div>
+            <p v-if="storageText" class="hint">{{ storageText }}</p>
+            <input ref="artworkInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="onArtworkPicked" />
+          </article>
+
           <article class="card">
             <h3>About this print</h3>
             <textarea :value="story.intro" rows="4" placeholder="Where it was painted, what inspired it, what to look for…" @input="setIntro(($event.target as HTMLTextAreaElement).value)" />
@@ -454,6 +592,9 @@ const statusText = computed(() => ({ saved: 'Saved', pending: 'Editing…', savi
 .name { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .name strong { font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name small { color: var(--zfy-muted); font-size: .75rem; }
+.hd { flex: none; padding: 0 .3rem; border-radius: 4px; border: 1px solid var(--zfy-accent); color: var(--zfy-accent-ink); font-size: .65rem; font-weight: 700; letter-spacing: .04em; }
+.art { margin: 0; font-size: .9rem; }
+.warn { margin: 0; font-size: .82rem; color: var(--zfy-warning-ink, #8a5a00); }
 .count { flex: none; min-width: 1.5rem; padding: 0 .35rem; border-radius: 999px; background: var(--zfy-accent); color: var(--zfy-on-accent); font-size: .75rem; text-align: center; }
 .pick { align-self: stretch; display: grid; place-items: center; }
 .editor { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 1fr); gap: 1rem; align-items: start; }

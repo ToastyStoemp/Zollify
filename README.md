@@ -605,6 +605,20 @@ photo with its numbers, the introduction and what each number shows; *All
 story cards* prints every print that has a story, one per page, for a
 booklet at the booth.
 
+**High-res artwork.** Catalogue photos are shrunk to 1280 px and other
+devices only get a 200 px thumbnail, too soft for a story card or a screen
+at the booth. *Add high-res artwork* keeps the file a print was made from
+(PNG, JPEG or WebP, up to 100 MB) on this device, with a 2560 px preview
+made from it; the editor and the story cards then use the preview. Like the
+customer display's videos it lives in the module's own database on the
+device and nothing else: it never syncs, never goes into a backup and never
+reaches the server, so no copy of the artwork is online for anyone to
+download. Each device that shows the prints gets its own, added once;
+persistent storage is asked for so the browser does not clear it when the
+device runs low. Points are kept in percent of the picture, so they sit in
+the same places on the artwork as on the catalogue photo, unless the two
+are cropped differently, which the editor warns about.
+
 *Print Desk* - the `print-desk` module (under Products) shows the Print Desk
 desktop app (apps/print-desk) from any device. Each desk reports every few
 seconds: its printer, the copies queued, the run in progress with copies

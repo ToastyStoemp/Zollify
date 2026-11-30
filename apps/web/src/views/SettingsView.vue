@@ -3,110 +3,13 @@ import { computed, onUnmounted, ref, shallowRef, watch, type Component } from 'v
 import { useRoute, useRouter } from 'vue-router';
 import { currentAccount, localMode } from '@zollify/platform';
 import { LOCAL_PANEL_FOR, NEEDS_SYNC_ACCOUNT, SERVER_ONLY_PANELS } from '../lib/local-gating';
-import { roleAtLeast, type Role } from '@zollify/sdk';
+import { roleAtLeast } from '@zollify/sdk';
 import { contributions } from '../boot';
 import { Icon } from '@zollify/ui';
+import { CORE_PANELS as corePanels, GROUPS, groupOf, type Panel } from '../lib/settings-panels';
 import { openProblemErrors } from '../lib/problems';
 
-interface Panel {
-  id: string;
-  label: string;
-  group: string;
-  minRole?: Role;
-  component: () => Promise<Component | { default: Component }>;
-  /** On this phone only: the panel needs a server, and opening it says so. */
-  needsSync?: boolean;
-}
-
 const account = currentAccount;
-
-/**
- * Core's own panels, listed before module contributions.
- *
- * Core is not a module, so it has nothing to register through the SDK - but its
- * settings belong in the same index, not a separate screen.
- */
-const corePanels: Omit<Panel, 'group'>[] = [
-  {
-    id: 'core.profile',
-    label: 'Business profile',
-    minRole: 'admin',
-    component: () => import('./ProfileSettings.vue'),
-  },
-  {
-    id: 'core.vat',
-    label: 'VAT',
-    minRole: 'admin',
-    component: () => import('./VatSettings.vue'),
-  },
-  {
-    id: 'core.data',
-    label: 'Backup & restore',
-    // The export holds every sale with its amount, and restore overwrites the
-    // business - not for staff, who may not even see the day's totals.
-    minRole: 'admin',
-    component: () => import('./DataSettings.vue'),
-  },
-  {
-    id: 'core.security',
-    label: 'Account & security',
-    component: () => import('./SecuritySettings.vue'),
-  },
-  {
-    id: 'core.team',
-    label: 'Team',
-    minRole: 'admin',
-    component: () => import('./TeamSettings.vue'),
-  },
-  {
-    id: 'core.webhooks',
-    label: 'Webhooks',
-    minRole: 'admin',
-    component: () => import('./WebhooksSettings.vue'),
-  },
-  {
-    id: 'core.problems',
-    label: 'Problems',
-    minRole: 'admin',
-    component: () => import('./ProblemsSettings.vue'),
-  },
-  {
-    id: 'core.modules',
-    label: 'Modules',
-    minRole: 'admin',
-    component: () => import('./ModulesView.vue'),
-  },
-  {
-    id: 'core.admin',
-    label: 'Server admin',
-    minRole: 'owner',
-    component: () => import('./AdminSettings.vue'),
-  },
-  {
-    id: 'core.device',
-    label: 'This device',
-    component: () => import('./DeviceSettings.vue'),
-  },
-];
-
-/**
- * Settings in the groups a seller looks for them in, not core-versus-module.
- * A module panel lands by its module; one this list does not know goes under
- * More, so a new module never disappears.
- */
-const GROUPS = ['Business', 'Selling', 'Books & paperwork', 'Connections', 'Data & devices', 'Advanced', 'More'];
-const GROUP_OF: [RegExp, string][] = [
-  [/^core\.(profile|team|security|phone|sync-account|move)$/, 'Business'],
-  // The Photoshop plugin is a Price cards extra for designers, not a selling setting.
-  [/^price-cards\.plugin$/, 'Advanced'],
-  [/^core\.vat$|^pos\.|^public-events\.|^label-printer\.|^price-cards\./, 'Selling'],
-  [/^(customs-[a-z]+|peppol-be|economic|tax|tax-deadlines|consignment|costs)\./, 'Books & paperwork'],
-  [/^core\.webhooks$/, 'Advanced'],
-  [/^shopify-sync\./, 'Connections'],
-  [/^core\.(data|device)$/, 'Data & devices'],
-  [/^core\.(problems|modules|admin)$/, 'Advanced'],
-];
-const groupOf = (id: string): string => GROUP_OF.find(([re]) => re.test(id))?.[1] ?? 'More';
 
 /** Below the sidebar breakpoint (900, see styles.css): the list and a panel are two screens, not two columns. */
 const phoneQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 900px)') : null;

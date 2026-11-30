@@ -58,6 +58,11 @@ onMounted(async () => {
   }
 });
 
+/** Whether what goes to the server travels encrypted: not to a local http server the person accepted. */
+const encrypted = computed(() => {
+  const url = state.value ? state.value.server.url || location.origin : native ? insecureOk.value || serverInput.value : location.origin;
+  return !/^http:\/\//i.test(url.trim());
+});
 const cleanupServer = computed(() => cleanup.value?.server.url || location.origin);
 const when = (ms: number | null | undefined): string => (ms ? new Date(ms).toLocaleString() : '');
 
@@ -302,7 +307,7 @@ async function giveUpCleanup(): Promise<void> {
         <label v-if="native && !state">
           <span>Server</span>
           <input v-model="serverInput" type="url" autocomplete="url" inputmode="url" spellcheck="false" />
-          <span class="hint">zollify.app, or the address of your own server. The connection is always encrypted (https).</span>
+          <span class="hint">zollify.app, or the address of your own server. Use https: plain http is only for a server in your own network, and only if you accept it.</span>
         </label>
         <p v-else class="hint">Server: <strong>{{ where }}</strong></p>
         <p v-if="insecureAsk" class="warn">
@@ -368,7 +373,11 @@ async function giveUpCleanup(): Promise<void> {
 
     <h3>Your data on the way</h3>
     <ul class="hint notes">
-      <li>Only to the server you chose, encrypted, and only signed in as the account's owner.</li>
+      <li v-if="encrypted">Only to the server you chose, encrypted on the way (https), and only signed in as the account's owner or lead admin.</li>
+      <li v-else>
+        Only to the server you chose, and only signed in as the account's owner or lead admin. This address uses plain http, which you accepted: the shop travels
+        <strong>unencrypted</strong>, readable by anyone on that network. Do this only on your own network.
+      </li>
       <li>The shop as it is now: a customer's name erased on this phone is not sent. Erasing a name waits while a move is under way, and after a cancel until the server has removed its copy.</li>
       <li>After the move the account follows the server's rules for export, retention and erasure, like any other.</li>
     </ul>

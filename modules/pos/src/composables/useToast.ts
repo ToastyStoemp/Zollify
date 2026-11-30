@@ -13,6 +13,11 @@ export function useToast() {
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice.value = null), 2800);
   }
+  /** Takes the line down at once - a sale says so in its own bar, and an older notice would sit on top of it. */
+  function clearNotice(): void {
+    clearTimeout(noticeTimer);
+    notice.value = null;
+  }
   onUnmounted(() => clearTimeout(noticeTimer));
-  return { notice, toast };
+  return { notice, toast, clearNotice };
 }

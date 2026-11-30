@@ -21,7 +21,7 @@ defineProps<{
   takerToSell: { id: string; name: string } | null;
   tillCheck: ReturnType<typeof tillEventCheck>;
   notice: { text: string; kind: ToastKind } | null;
-  lastSale: { id: string; total: number; currency: string; units: number } | null;
+  lastSale: { id: string; total: number; currency: string; units: number; message?: string } | null;
 }>();
 const emit = defineEmits<{ sellAtTaker: []; forceSell: [on: boolean]; sellAtToday: []; receipt: []; undo: []; dismissLastSale: [] }>();
 
@@ -57,7 +57,7 @@ const fmtDay = (iso: string | null): string => (iso ? new Date(`${iso}T12:00:00`
 
   <div v-if="lastSale" class="last">
     <Icon name="check" :size="16" />
-    <span>{{ fmtPrice(lastSale.total, lastSale.currency) }} · {{ lastSale.units }} item{{ lastSale.units === 1 ? '' : 's' }}</span>
+    <span role="status"><template v-if="lastSale.message"><strong>{{ lastSale.message }}</strong> · </template>{{ fmtPrice(lastSale.total, lastSale.currency) }}<template v-if="!lastSale.message"> · {{ lastSale.units }} item{{ lastSale.units === 1 ? '' : 's' }}</template></span>
     <span class="spacer"></span>
     <button type="button" class="quiet" @click="emit('receipt')"><Icon name="printer" :size="14" /> Receipt</button>
     <button type="button" class="quiet undo" @click="emit('undo')"><Icon name="undo" :size="14" /> Undo</button>

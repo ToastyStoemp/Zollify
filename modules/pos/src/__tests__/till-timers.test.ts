@@ -58,6 +58,13 @@ describe('last-sale bar', () => {
     expect(result.lastSale.value).toBeNull();
   });
 
+  it('carries what the payment said, so a sale shows one bar and not a notice as well', () => {
+    const { result, unmount } = withSetup(() => useLastSale(() => undefined));
+    result.showLastSale(sale, 'Card approved · visa');
+    expect(result.lastSale.value).toMatchObject({ id: 's1', message: 'Card approved · visa' });
+    unmount();
+  });
+
   it('leaves no timer running when the till is left', () => {
     const { result, unmount } = withSetup(() => useLastSale(() => undefined));
     result.showLastSale(sale);

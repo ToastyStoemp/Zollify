@@ -54,7 +54,7 @@ import { sdk } from '../runtime';
  */
 
 const search = ref('');
-const { notice, toast } = useToast();
+const { notice, toast, clearNotice } = useToast();
 
 const { activeEvent, tillCheck, sellLock, sellBlocked, lockedBy, takerToSell, sellAtTaker, forceSell, sellAtToday } = useTillEvent(toast);
 const products = computed(() => sdk().data.products.forSale());
@@ -135,8 +135,9 @@ function finish(sale: SaleEvent, message: string, test = false): void {
     void showAfterSale(sale, undefined);
     return;
   }
-  showLastSale(sale);
-  toast(message);
+  // One line for the sale: the last-sale bar says how it was paid, with Receipt and Undo.
+  clearNotice();
+  showLastSale(sale, message);
   display.cancelPending();
   // Every display gets the link; each decides from its own settings whether
   // to show it. It only travels the account's own live channel.

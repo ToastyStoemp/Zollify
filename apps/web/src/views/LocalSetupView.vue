@@ -126,8 +126,9 @@ async function chooseFolder(): Promise<void> {
     }
     pw1.value = '';
     pw2.value = '';
-    const outcome = await r.requestBackup('manual');
-    backupNote.value = outcome.kind === 'done' ? `First backup saved in ${picked.name || 'the folder'}.` : null;
+    // Asked like a start of the app, not like "Back up now": a new shop has nothing in it to back up yet, and
+    // the first backup comes once it has changed (auto-backup schedule.ts decide).
+    await r.requestBackup('start');
     finish();
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'The folder could not be used.';

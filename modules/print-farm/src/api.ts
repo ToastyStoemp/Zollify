@@ -29,6 +29,8 @@ export interface Printer {
   jobId?: string;
   /** The printer's error, or what it waits for. */
   message?: string;
+  /** The printer's own errors, with Bambu's lookup page where it has one. */
+  errors?: { text: string; code?: string; level?: 'fatal' | 'serious' | 'common' | 'info'; url?: string }[];
   /** What is loaded, as the user named it. */
   filament?: string;
   nozzle?: number;
@@ -73,7 +75,7 @@ export interface FarmRequest {
   id: string;
   deviceId: string | null;
   kind: 'counts' | 'fill' | 'plan' | 'start';
-  payload: { counts?: Record<string, number>; how?: 'target'; printerId?: string };
+  payload: { counts?: Record<string, number>; how?: FillHow; printerId?: string };
   status: 'pending' | 'taken' | 'done' | 'failed' | 'refused' | 'expired';
   result: string;
   takenBy: string | null;
@@ -86,10 +88,14 @@ export const getConfig = (): Promise<{ config: PrintFarmConfig; updatedAt: numbe
 export const patchConfig = (patch: PrintFarmConfig): Promise<{ config: PrintFarmConfig; updatedAt: number }> => sdk().http.put<{ config: PrintFarmConfig; updatedAt: number }>('config', patch);
 export const getDesks = (): Promise<{ now: number; desks: Desk[] }> => sdk().http.get<{ now: number; desks: Desk[] }>('status');
 export const getRequests = (): Promise<{ requests: FarmRequest[] }> => sdk().http.get<{ requests: FarmRequest[] }>('requests');
+/** How a desk fills the copies wanted: up to the targets, as the last event sold, or as the next is expected to. */
+export type FillHow = 'target' | 'last-event' | 'forecast';
+export const FILL_LABELS: Record<FillHow, string> = { target: 'Fill to target', 'last-event': 'Fill from last event', forecast: 'Fill from forecast' };
+
 export const sendRequest = (
   body:
     | { kind: 'counts'; deviceId: string | null; counts: Record<string, number> }
-    | { kind: 'fill'; deviceId: string | null; how: 'target' }
+    | { kind: 'fill'; deviceId: string | null; how: FillHow }
     | { kind: 'plan'; deviceId: string | null }
     | { kind: 'start'; deviceId: string | null; printerId?: string },
 ): Promise<{ request: FarmRequest }> =>

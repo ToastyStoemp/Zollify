@@ -1,5 +1,5 @@
 import { plateLabel } from './plan.js';
-import type { Plate, PlateState, PrinterConfig, PrinterState, Settings } from './shared.js';
+import type { FillHow, Plate, PlateState, PrinterConfig, PrinterState, Settings } from './shared.js';
 
 /**
  * Following a plate on its printer, and Print Farm in Zollify (modules/print-farm,
@@ -78,7 +78,7 @@ export function withShared(settings: Settings, account: string, config: SharedCo
 export interface FarmStatus {
   allowRemote?: boolean;
   currency?: string;
-  printers: { id: string; name: string; kind: PrinterConfig['kind']; state: PrinterState['state']; progress?: number; remainingMin?: number; job?: string; jobId?: string; message?: string; filament?: string; nozzle?: number; bed?: number }[];
+  printers: { id: string; name: string; kind: PrinterConfig['kind']; state: PrinterState['state']; progress?: number; remainingMin?: number; job?: string; jobId?: string; message?: string; errors?: { code?: string; text: string; level?: string; url?: string }[]; filament?: string; nozzle?: number; bed?: number }[];
   plates: { id: string; label: string; printerId: string | null; filament: string; items: Record<string, number>; minutes?: number; grams?: number; cost?: number; state: 'queued' | 'slicing' | 'sliced' | 'sending' | 'printing' | 'done' | 'failed'; message?: string }[];
   counts: Record<string, number>;
   linked: string[];
@@ -121,6 +121,7 @@ export function statusReport(
         ...(s.remainingMin !== undefined ? { remainingMin: Math.max(0, Math.min(100_000, Math.round(s.remainingMin))) } : {}),
         ...(plate ? { job: cut(plateLabel(plate), 160), jobId: plate.id.slice(0, 80) } : s.job ? { job: cut(s.job, 160) } : {}),
         ...(s.message ? { message: cut(s.message, 300) } : {}),
+        ...(s.errors?.length ? { errors: s.errors.slice(0, 8).map((e) => ({ text: e.text.slice(0, 200), ...(e.code ? { code: e.code.slice(0, 40) } : {}), ...(e.level ? { level: e.level } : {}), ...(e.url ? { url: e.url.slice(0, 200) } : {}) })) } : {}),
         ...(cfg.filament ? { filament: cut(cfg.filament, 80) } : {}),
         ...(s.nozzle !== undefined ? { nozzle: s.nozzle } : {}),
         ...(s.bed !== undefined ? { bed: s.bed } : {}),
@@ -148,5 +149,5 @@ export function statusReport(
 export interface FarmRequest {
   id: string;
   kind: 'counts' | 'fill' | 'plan' | 'start';
-  payload: { counts?: Record<string, number>; how?: 'target'; printerId?: string };
+  payload: { counts?: Record<string, number>; how?: FillHow; printerId?: string };
 }

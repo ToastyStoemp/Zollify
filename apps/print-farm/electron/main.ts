@@ -5,13 +5,15 @@ import { hostname } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filamentKey, plateGrams, pricePerGram, wastedGrams, type FilamentLink, type MaterialAccess } from './cost.js';
+import type { FillHow } from './shared.js';
 import { followPlate, sharedOf, statusReport, withShared, type FarmRequest, type SharedConfig } from './farm.js';
-import { loadMesh, modelInfo, MODEL_EXTENSIONS, type Mesh } from './mesh.js';
+import { cubeMesh, loadMesh, modelInfo, MODEL_EXTENSIONS, type Mesh } from './mesh.js';
 import { PLATE_OVERHEAD_MIN, planPlates, plateLabel } from './plan.js';
 import { driverFor, jobFileName, type PrinterDriver } from './printers.js';
 import { DEFAULT_PATHS, findSlicer, slice } from './slicer.js';
 import { demandKey, guessMinutes, isStockKey, toTarget, type Model, type Scene, type Plate, type PrinterConfig, type PrinterState, type Settings, type SlicerKind } from './shared.js';
 import { family, layered, SPEED_KEYS, speedUpSteps, validKey, type Overrides } from './settings.js';
+import { historyEntry, recordOutcome } from './stats.js';
 import { Store } from './store.js';
 import { partTransform, plate3mf } from './threemf.js';
 import { Zollify, ZollifyError, type LoginInput } from './zollify.js';
@@ -58,6 +60,12 @@ function createWindow(): BrowserWindow {
     webPreferences: { preload: join(here, '..', 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
   win.setMenuBarVisibility(false);
+  // Links (a printer error's page) open in the browser, never in the app's own window.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
   void win.loadFile(join(here, '..', 'dist', 'index.html'));
   return win;
 }
@@ -133,6 +141,60 @@ void app.whenReady().then(() => {
     if (!s) delete store.data.secrets[id];
     refreshDrivers();
     return saved();
+  });
+  // ── Trying a printer: the connection end to end, and a test slice with its profiles and settings ──
+  ipcMain.handle('printer:test', async (_e, id: string): Promise<string[]> => {
+    const p = store.data.printers.find((x) => x.id === id);
+    if (!p) return fail(new Error('That printer is gone.'));
+    if (!p.host.trim()) return fail(new Error('Set its address first.'));
+    // The farm's own connection when it has one (Bambu printers take few MQTT clients at once); else one for the test.
+    const own = drivers.get(p.id)?.driver;
+    const d = own ?? driverFor(p, printerSecret(p.id));
+    try {
+      // Bambu answers over MQTT a moment after connecting.
+      if (p.kind === 'bambu') for (let i = 0; i < 20 && (await d.status()).state === 'offline'; i++) await new Promise((r) => setTimeout(r, 500));
+      return await d.test();
+    } catch (err) {
+      return fail(err);
+    } finally {
+      if (d !== own) d.close();
+    }
+  });
+  /**
+   * Slices a 20 mm cube in the middle of the bed with the printer's profiles and settings, and says
+   * what came out: the time and filament, and for each of its settings whether the slicer used it.
+   */
+  ipcMain.handle('printer:testSlice', async (_e, id: string) => {
+    const p = store.data.printers.find((x) => x.id === id);
+    if (!p) return fail(new Error('That printer is gone.'));
+    try {
+      const dir = join(app.getPath('userData'), 'tests');
+      await mkdir(dir, { recursive: true });
+      const out = `test-${p.id.slice(0, 8)}`;
+      const cube = cubeMesh(20);
+      const input = join(dir, `${out}.3mf`);
+      await writeFile(input, plate3mf([{ modelId: 'cube', x: p.bed.x / 2 - 10, y: p.bed.y / 2 - 10, rot: false, w: 20, h: 20 }], new Map([['cube', { name: 'Test cube', mesh: cube }]])));
+      const wanted = layered(p.settings);
+      const started = Date.now();
+      const r = await slice(store.data.slicers[p.slicer], p, input, dir, out, wanted);
+      const used = r.settings ?? {};
+      const keys = SPEED_KEYS[family(p.slicer)];
+      return {
+        file: r.file,
+        seconds: Math.round((Date.now() - started) / 1000),
+        minutes: r.minutes,
+        grams: r.grams,
+        basics: Object.fromEntries([keys.layer, keys.infill, keys.walls, 'nozzle_diameter'].filter((k) => used[k] !== undefined).map((k) => [k, used[k]!])),
+        // A setting counts as taken when the slicer's value reads the same (numbers compared as numbers).
+        checks: Object.entries(wanted).map(([key, asked]) => {
+          const got = used[key];
+          const same = got !== undefined && (got === asked || (parseFloat(got) === parseFloat(asked) && !Number.isNaN(parseFloat(asked))));
+          return { key, asked, used: got ?? null, ok: Object.keys(used).length ? same : null };
+        }),
+      };
+    } catch (err) {
+      return fail(err);
+    }
   });
   ipcMain.handle('pick:exe', async (e, kind: SlicerKind) => {
     const r = await dialog.showOpenDialog(owner(e), { properties: ['openFile'], title: `Where is ${kind}?`, defaultPath: DEFAULT_PATHS[kind]?.[0] });
@@ -395,6 +457,13 @@ void app.whenReady().then(() => {
       for (const [k, n] of Object.entries(plate.items)) c[k] = Math.max(0, (c[k] ?? 0) - n);
       plate.counted = !store.data.addToStock || !Object.keys(plate.items).some(isStockKey);
     }
+    remember(plate);
+  }
+  /** Keeps what became of a plate, for the failure rates; again once its filament is logged (grams, cost). */
+  function remember(plate: Plate): void {
+    if (plate.state !== 'done' && plate.state !== 'failed') return;
+    const acc = account();
+    store.data.history[acc] = recordOutcome(store.data.history[acc] ?? [], historyEntry(plate, plate.state === 'done', plate.endedAt ?? Date.now()));
   }
   ipcMain.handle('plates:mark', (_e, id: string, ok: boolean) => {
     finish(plateById(id), !!ok, ok ? undefined : 'Marked as failed.');
@@ -471,24 +540,62 @@ void app.whenReady().then(() => {
     }
   }
 
-  /** Counts to reach each linked item's target from Zollify's stock. */
-  async function fillToTarget(): Promise<number> {
+  /**
+   * Fills the copies wanted for each linked item (hidden ones left alone):
+   * - target: what it takes to reach its target from Zollify's stock;
+   * - last-event: what the last closed event sold of it (0 for what it sold none of);
+   * - forecast: what the next event is expected to sell of it (Print Desk's forecast: sales per
+   *   event day over the last year, times the next event's days), less what is on hand.
+   * The copies in all, and what the fill went by.
+   */
+  async function fill(how: FillHow): Promise<{ total: number; from: string }> {
     const acc = account();
     const rows = new Map((await zollify.catalog()).map((r) => [r.key, r.onHand]));
     const hidden = new Set(store.data.hidden[acc] ?? []);
-    const targets = store.data.itemTargets[acc] ?? {};
+    const keys = [...new Set(models().map((m) => m.item).filter((k): k is string => !!k && !hidden.has(k)))];
+    let want: (k: string) => number;
+    let from: string;
+    if (how === 'target') {
+      const targets = store.data.itemTargets[acc] ?? {};
+      want = (k) => toTarget(rows.get(k) ?? 0, targets[k] ?? store.data.target);
+      from = 'the targets';
+    } else if (how === 'last-event') {
+      const last = await zollify.lastEventSold();
+      if (!last) throw new Error('No event is closed yet in Zollify: nothing to fill from.');
+      want = (k) => Math.max(0, Math.round(last.sold[k] ?? 0));
+      from = `what ${last.event.name || 'the last event'} sold`;
+    } else {
+      const d = new Date();
+      const f = await zollify.forecast(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+      want = (k) => Math.max(0, Math.ceil((f.perDay[k] ?? 0) * f.horizonDays) - Math.max(0, rows.get(k) ?? 0));
+      from = f.event ? `the forecast for ${f.event.name} (${f.event.days} ${f.event.days === 1 ? 'day' : 'days'})` : `the forecast for an average event (${Math.round(f.horizonDays * 10) / 10} days)`;
+    }
     const c = counts();
     let total = 0;
-    for (const m of models()) {
-      if (!m.item || hidden.has(m.item)) continue;
-      const n = toTarget(rows.get(m.item) ?? 0, targets[m.item] ?? store.data.target);
-      c[m.item] = n;
-      total += n;
+    for (const k of keys) {
+      c[k] = want(k);
+      total += c[k];
     }
     saved();
-    return total;
+    return { total, from };
   }
-  ipcMain.handle('counts:fillTarget', () => fillToTarget().catch(fail));
+  ipcMain.handle('counts:fill', (_e, how: FillHow) => fill(how).catch(fail));
+
+  // ── Pictures and costs of the linked items, and writing the cost per copy back ──
+  ipcMain.handle('library:itemInfo', () => {
+    const keys = [...new Set(models().map((m) => m.item).filter((k): k is string => !!k))];
+    return zollify.itemInfo(keys).catch(fail);
+  });
+  ipcMain.handle('costs:write', (_e, costs: { key: string; cost: number }[]) =>
+    zollify.setCosts((costs ?? []).filter((c) => isStockKey(c.key) && Number.isFinite(c.cost) && c.cost >= 0)).catch(fail),
+  );
+  /** A model never linked to a product has a picture of its own: the window renders it once and sends it here. */
+  ipcMain.handle('library:setThumb', (_e, id: string, dataUrl: string) => {
+    const m = models().find((x) => x.id === id);
+    if (!m || !/^data:image\/(png|webp|jpeg);base64,/.test(dataUrl) || dataUrl.length > 200_000) return store.settings();
+    m.thumb = dataUrl;
+    return saved();
+  });
 
   // ── Zollify ──
   ipcMain.handle('zollify:resume', async () => {
@@ -570,6 +677,7 @@ void app.whenReady().then(() => {
             ...(p.state === 'failed' ? { waste: true } : {}),
           });
           Object.assign(p, { usage: 'logged', usedGrams: Math.round(used * 10) / 10, ...(perGram !== null ? { cost: Math.round(used * perGram * 100) / 100 } : {}) });
+          remember(p);
         } catch (err) {
           // Sourcing off, or not this user's to change: nothing to log from here.
           if (err instanceof ZollifyError && [402, 403, 404].includes(err.status)) p.usage = 'none';
@@ -650,7 +758,10 @@ void app.whenReady().then(() => {
         if (r.kind === 'counts') {
           store.data.counts[account()] = Object.fromEntries(Object.entries(r.payload.counts ?? {}).filter(([, n]) => n > 0));
           result = 'Counts set.';
-        } else if (r.kind === 'fill') result = `${await fillToTarget()} copies to print.`;
+        } else if (r.kind === 'fill') {
+          const f = await fill(r.payload.how ?? 'target');
+          result = `${f.total} copies to print, from ${f.from}.`;
+        }
         else if (r.kind === 'plan') {
           const p = await plan();
           result = `${p.plates} ${p.plates === 1 ? 'plate' : 'plates'} planned.${p.unplaced.length ? ` Not placed: ${p.unplaced.join('; ')}` : ''}`;

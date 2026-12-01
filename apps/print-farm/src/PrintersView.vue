@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue';
 import { newPrinter, PRINTER_KINDS, SLICERS, type PrinterConfig, type PrinterKind, type SlicerKind } from '../electron/shared';
 import { family } from '../electron/settings';
-import { api, guard, save, say, settings, states } from './state';
+import { api, currency, guard, save, say, settings, states, stats } from './state';
+import type { TestSlice } from './env';
 import SettingsEditor from './SettingsEditor.vue';
 
 /**
@@ -54,6 +55,25 @@ async function pickFilament(p: PrinterConfig): Promise<void> {
 }
 const num = (v: string, min = 0): number => Math.max(min, Number(v) || 0);
 const base = (f: string): string => f.split(/[\\/]/).pop() ?? f;
+
+// ── Trying a printer ──
+const tested = ref<{ id: string; lines: string[]; ok: boolean } | null>(null);
+const sliced = ref<{ id: string; result: TestSlice } | null>(null);
+async function testConnection(p: PrinterConfig): Promise<void> {
+  tested.value = null;
+  const lines = await guard(`Testing ${p.name}`, () => api.printers.test(p.id));
+  tested.value = lines ? { id: p.id, lines, ok: true } : null;
+}
+async function testSlice(p: PrinterConfig): Promise<void> {
+  sliced.value = null;
+  const result = await guard(`Slicing a test cube for ${p.name}`, () => api.printers.testSlice(p.id));
+  if (result) sliced.value = { id: p.id, result };
+}
+const failRate = (id: string): string => {
+  const r = stats.value.byPrinter[id];
+  if (!r) return '';
+  return r.rate === null ? `${r.failed} of ${r.total}` : `${Math.round(r.rate * 100)}%`;
+};
 </script>
 
 <template>
@@ -65,7 +85,7 @@ const base = (f: string): string => f.split(/[\\/]/).pop() ?? f;
     </div>
     <p v-if="!printers.length" class="muted">Add your printers: Bambu Lab in LAN mode, Prusa with PrusaLink, or Klipper with Moonraker.</p>
     <table v-else>
-      <thead><tr><th>Printer</th><th>Kind</th><th>Address</th><th>Bed</th><th>Slicer</th><th>Loaded</th><th>State</th><th></th></tr></thead>
+      <thead><tr><th>Printer</th><th>Kind</th><th>Address</th><th>Bed</th><th>Slicer</th><th>Loaded</th><th class="num" title="Plates that failed, of those that ended">Failed</th><th>State</th><th></th></tr></thead>
       <tbody>
         <tr v-for="p in printers" :key="p.id" :class="{ off: !p.enabled }">
           <td>{{ p.name }}</td>
@@ -74,6 +94,7 @@ const base = (f: string): string => f.split(/[\\/]/).pop() ?? f;
           <td>{{ p.bed.x }} × {{ p.bed.y }} × {{ p.height }} mm</td>
           <td>{{ SLICERS[p.slicer] }}</td>
           <td>{{ p.filament || '-' }}</td>
+          <td class="num">{{ failRate(p.id) }}</td>
           <td><span class="badge" :class="states[p.id]?.state ?? 'offline'" :title="states[p.id]?.message">{{ states[p.id]?.state ?? 'offline' }}</span></td>
           <td><button type="button" class="quiet" :aria-expanded="openId === p.id" @click="openId = openId === p.id ? null : p.id">{{ openId === p.id ? 'Close' : 'Set up' }}</button></td>
         </tr>
@@ -109,7 +130,34 @@ const base = (f: string): string => f.split(/[\\/]/).pop() ?? f;
       <label><span>Height (mm)</span><input type="number" :value="open.height" @change="change(open, { height: num(($event.target as HTMLInputElement).value, 1) })" /></label>
       <label><span>Edge kept free (mm)</span><input type="number" :value="open.margin" @change="change(open, { margin: num(($event.target as HTMLInputElement).value) })" /></label>
       <label><span>Loaded filament</span><input :value="open.filament" placeholder="PLA Black" @change="change(open, { filament: ($event.target as HTMLInputElement).value.trim() })" /><small class="muted">Plates go to printers with their filament loaded.</small></label>
+      <label><span>Cost an hour ({{ currency }})</span><input type="number" min="0" step="0.01" :value="open.hourlyRate ?? ''" placeholder="e.g. 0.30" @change="change(open, { hourlyRate: ($event.target as HTMLInputElement).value === '' ? undefined : Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })" /><small class="muted">Power, wear and the machine's price over its life: part of each copy's cost.</small></label>
       <label class="inline"><input type="checkbox" :checked="open.enabled" @change="change(open, { enabled: ($event.target as HTMLInputElement).checked })" /> Use this printer</label>
+      <div class="wide tests">
+        <button type="button" :disabled="!open.host" @click="testConnection(open)">Test connection</button>
+        <button type="button" @click="testSlice(open)">Test slice</button>
+        <span class="muted small">The connection end to end (sign-in, storage), and a 20 mm cube sliced with its profiles and settings, not sent.</span>
+      </div>
+      <ul v-if="tested?.id === open.id" class="wide result ok-list">
+        <li v-for="(l, i) in tested.lines" :key="i">{{ l }}</li>
+      </ul>
+      <div v-if="sliced?.id === open.id" class="wide result">
+        <p>
+          Sliced in {{ sliced.result.seconds }} s: the cube takes {{ sliced.result.minutes ?? '?' }} min<template v-if="sliced.result.grams"> and {{ sliced.result.grams }} g</template>.
+          <template v-if="Object.keys(sliced.result.basics).length"> Used: {{ Object.entries(sliced.result.basics).map(([k, v]) => `${k} ${v}`).join(' · ') }}.</template>
+        </p>
+        <table v-if="sliced.result.checks.length" class="checks">
+          <thead><tr><th>Setting</th><th>Asked</th><th>The slicer used</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="c in sliced.result.checks" :key="c.key">
+              <td><code>{{ c.key }}</code></td>
+              <td>{{ c.asked }}</td>
+              <td>{{ c.used ?? '-' }}</td>
+              <td :class="c.ok ? 'ok' : c.ok === false ? 'error' : 'muted'">{{ c.ok ? 'Taken' : c.ok === false ? (c.used === null ? 'Not a setting of this slicer?' : 'Not taken') : 'Cannot tell (binary G-code)' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted small">The file: <code>{{ sliced.result.file }}</code></p>
+      </div>
     </div>
 
     <h3>Slicing</h3>
@@ -158,6 +206,13 @@ const base = (f: string): string => f.split(/[\\/]/).pop() ?? f;
 .label { font-size: .85rem; }
 .files { margin: .3rem 0; padding-left: 1.2rem; }
 tr.off td { opacity: .55; }
+.tests { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.result { margin: 0; padding: .6rem .8rem; border-radius: 8px; background: var(--zfy-bg); }
+.result p { margin: 0 0 .4rem; }
+.ok-list { padding-left: 1.6rem; }
+.checks { background: transparent; }
+.small { font-size: .82rem; }
+.num { text-align: right; }
 .danger { color: var(--zfy-danger); }
 input[type='number'] { width: 100%; }
 </style>

@@ -92,6 +92,13 @@ describe('desks reporting', () => {
     app.zollify.db.prepare('UPDATE print_farm_status SET updatedAt = ? WHERE deviceId = ?').run(Date.now() - 60_000, 'farm-1');
     expect((await call('GET', '/status')).json().desks[0].online).toBe(false);
   });
+  it("keeps a printer's own errors, with where to look them up", async () => {
+    const errors = [{ code: '0700_2000_0002_0001', text: 'AMS: error HMS 0700_2000_0002_0001', level: 'serious', url: 'https://wiki.bambulab.com/en/hms/home' }];
+    expect((await call('PUT', '/status/farm-1', status({ printers: [printer({ state: 'paused', errors })] }))).statusCode).toBe(200);
+    expect((await call('GET', '/status')).json().desks[0].printers[0].errors).toEqual(errors);
+    expect((await call('PUT', '/status/farm-1', status({ printers: [printer({ errors: [{ text: 'x', url: 'not a url' }] })] }))).statusCode).toBe(400);
+    await call('PUT', '/status/farm-1', status());
+  });
   it('keeps what plates cost, in the account currency', async () => {
     expect((await call('PUT', '/status/farm-1', status({ currency: 'EUR', plates: [{ ...plate, grams: 120.5, cost: 2.41 }] }))).statusCode).toBe(200);
     const { desks } = (await call('GET', '/status')).json();
@@ -174,6 +181,7 @@ describe('requests', () => {
     expect((await call('POST', '/requests', { kind: 'reboot' })).statusCode).toBe(400);
     expect((await call('POST', '/requests', { kind: 'plan', deviceId: null })).json().request).toMatchObject({ kind: 'plan', deviceId: null, payload: {} });
     expect((await call('POST', '/requests', { kind: 'fill', how: 'target' })).json().request.payload).toEqual({ how: 'target' });
+    expect((await call('POST', '/requests', { kind: 'fill', how: 'forecast' })).json().request.payload).toEqual({ how: 'forecast' });
     expect((await call('POST', '/requests', { kind: 'fill', how: 'everything' })).statusCode).toBe(400);
     expect((await call('POST', '/requests', { kind: 'counts', counts: { 'frog:green': -2 } })).statusCode).toBe(400);
     expect((await call('POST', `/requests/nope/claim`, {})).statusCode).toBe(400);

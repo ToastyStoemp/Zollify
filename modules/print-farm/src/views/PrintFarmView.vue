@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { roleAtLeast } from '@zollify/sdk';
 import { Icon } from '@zollify/ui';
 import { fmtPrice } from '@zollify/shared';
-import { getConfig, getDesks, getRequests, minutes, patchConfig, sendRequest, targetOf, type Desk, type FarmRequest, type Plate, type PrinterState, type PrintFarmConfig } from '../api';
+import { getConfig, getDesks, getRequests, FILL_LABELS, minutes, patchConfig, sendRequest, targetOf, type Desk, type FarmRequest, type FillHow, type Plate, type PrinterState, type PrintFarmConfig } from '../api';
 import { sdk } from '../runtime';
 
 /**
@@ -203,21 +203,21 @@ function setItemTarget(key: string, value: number): void {
 }
 
 /** Asks the desk to fill the copies wanted up to target, or to plan plates from them. */
-async function ask(kind: 'fill' | 'plan'): Promise<void> {
+async function ask(kind: 'fill' | 'plan', how: FillHow = 'target'): Promise<void> {
   const d = desk.value;
   if (!d) return;
   busy.value = true;
   try {
     // A change still waiting goes first: the desk takes requests in order.
     if (sendTimer) await sendCounts();
-    const r = await sendRequest(kind === 'fill' ? { kind, deviceId: d.deviceId, how: 'target' } : { kind, deviceId: d.deviceId });
+    const r = await sendRequest(kind === 'fill' ? { kind, deviceId: d.deviceId, how } : { kind, deviceId: d.deviceId });
     askedId.value = r.request.id;
     if (kind === 'fill') {
       // The fill changes the counts: the desk's next reports have them.
       sentId.value = r.request.id;
       edited.value = true;
     }
-    notice.value = kind === 'fill' ? `Asked ${d.name} to fill to target: it does within a few seconds.` : `Asked ${d.name} to plan the plates.`;
+    notice.value = kind === 'fill' ? `Asked ${d.name} to ${FILL_LABELS[how].toLowerCase()}: it does within a few seconds.` : `Asked ${d.name} to plan the plates.`;
   } catch (err) {
     error.value = `Could not send the request: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
@@ -258,7 +258,7 @@ async function setHidden(key: string, hide: boolean): Promise<void> {
 const shownRequests = computed(() => requests.value.filter((r) => r.kind !== 'counts' || r.status !== 'done').slice(0, 8));
 const requestLine = (r: FarmRequest): string => {
   if (r.kind === 'counts') return `Set copies wanted: ${Object.values(r.payload.counts ?? {}).reduce((n, c) => n + c, 0)}`;
-  if (r.kind === 'fill') return 'Fill to target';
+  if (r.kind === 'fill') return FILL_LABELS[r.payload.how ?? 'target'];
   if (r.kind === 'plan') return 'Plan plates';
   return `Start next plate on ${r.payload.printerId ? printerName(r.payload.printerId) : 'every idle printer'}`;
 };
@@ -308,7 +308,8 @@ const STATUS: Record<FarmRequest['status'], string> = { pending: 'waiting for th
               <span class="hint">{{ Math.round(p.progress ?? 0) }}%<template v-if="p.remainingMin !== undefined"> · {{ minutes(p.remainingMin) }} left</template></span>
             </template>
             <span v-if="p.job" class="job">{{ p.job }}</span>
-            <span v-if="p.message" :class="p.state === 'failed' ? 'error' : 'warn'">{{ p.message }}</span>
+            <span v-if="p.message && !p.errors?.length" :class="p.state === 'failed' ? 'error' : 'warn'">{{ p.message }}</span>
+            <span v-for="(e, i) in p.errors ?? []" :key="i" :class="e.level === 'fatal' || e.level === 'serious' ? 'error' : 'warn'">{{ e.text }}<template v-if="e.url"> · <a :href="e.url" target="_blank" rel="noopener">look it up</a></template></span>
             <span class="hint">
               {{ p.filament || 'No filament named' }}<template v-if="p.nozzle !== undefined"> · nozzle {{ Math.round(p.nozzle) }} °C</template><template v-if="p.bed !== undefined"> · bed {{ Math.round(p.bed) }} °C</template>
             </span>
@@ -354,7 +355,7 @@ const STATUS: Record<FarmRequest['status'], string> = { pending: 'waiting for th
           <span class="hint">{{ totalCopies }} copies{{ edited ? ` · sending to ${desk.name}…` : ` · as ${desk.name} has them` }}</span>
         </div>
         <div v-if="canControl" class="actions">
-          <button type="button" class="secondary" :disabled="busy || !desk.online || !!askedId" @click="ask('fill')">Fill to target</button>
+          <button v-for="(label, how) in FILL_LABELS" :key="how" type="button" class="secondary" :disabled="busy || !desk.online || !!askedId" @click="ask('fill', how)">{{ label }}</button>
         </div>
         <p class="hint">Targets save as you type and every desk shares them. Copies wanted go to {{ desk.name }} by themselves. Only items with a model in {{ desk.name }}'s library are listed.</p>
         <label v-if="hiddenCount" class="hint show-hidden"><input v-model="showHidden" type="checkbox" /> Show hidden ({{ hiddenCount }}): made elsewhere, out of the fills and the plates</label>

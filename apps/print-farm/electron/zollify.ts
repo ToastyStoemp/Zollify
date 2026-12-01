@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { catalogRows, type PulledOp } from './reduce.js';
+import { catalogRows, costUpsert, demandForecast, itemPictures, lastClosedEventSold, type DemandForecast, type EventSold, type PulledOp } from './reduce.js';
 import type { CatalogRow, Session } from './shared.js';
 import { stockKey } from './shared.js';
 import type { Material } from './cost.js';
@@ -204,6 +204,55 @@ export class Zollify {
     const next = items.map((i) => ({ ...i, key: stockKey(i.productId, i.variantId), onHand: Math.max(0, now.get(stockKey(i.productId, i.variantId)) ?? 0) + i.add }));
     await this.setOnHand(next);
     return next.map(({ key, onHand }) => ({ key, onHand }));
+  }
+
+  /** What the last closed event sold per item; null when no event is closed. */
+  async lastEventSold(): Promise<EventSold | null> {
+    return lastClosedEventSold(await this.pullAll());
+  }
+
+  /** What each item is expected to sell at the next event (`today` as YYYY-MM-DD). */
+  async forecast(today: string): Promise<DemandForecast> {
+    return demandForecast(await this.pullAll(), today);
+  }
+
+  /** For these items: the picture (a data: URL of the synced thumbnail) and the cost Zollify has now. */
+  async itemInfo(keys: string[]): Promise<Record<string, { image?: string; cost?: number }>> {
+    const { images, items } = itemPictures(await this.pullAll());
+    const out: Record<string, { image?: string; cost?: number }> = {};
+    for (const k of keys) {
+      const it = items.get(k);
+      if (!it) continue;
+      const b64 = it.imageId ? images.get(it.imageId) : undefined;
+      out[k] = { ...(b64 ? { image: `data:image/webp;base64,${b64}` } : {}), ...(typeof it.cost === 'number' ? { cost: it.cost } : {}) };
+    }
+    return out;
+  }
+
+  /** Writes each item's cost onto its product (or variant), as editing it in Zollify would; the items changed. */
+  async setCosts(costs: { key: string; cost: number }[]): Promise<string[]> {
+    const ops = await this.pullAll();
+    const now = Date.now();
+    const byProduct = new Map<string, ReturnType<typeof costUpsert> & object>();
+    const changed: string[] = [];
+    // Several variants of one product: each change on top of the last, one upsert per product.
+    for (const c of costs) {
+      const base = byProduct.get(c.key.split(':')[0]!);
+      const next = costUpsert(base ? [...ops, { type: 'product.upsert', payload: base }] : ops, c.key, c.cost, now);
+      if (!next) continue;
+      byProduct.set(next.id, next);
+      changed.push(c.key);
+    }
+    if (!byProduct.size) return [];
+    const push = [...byProduct.values()].map((p) => ({ opId: randomUUID(), deviceId: this.deviceId, ts: now, type: 'product.upsert', payload: p }));
+    const res = await this.request<{ accepted: number; refused?: string[] }>('/api/sync/push', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: this.deviceId, deviceName: 'Print Farm', flavor: 'full', ops: push }),
+    });
+    if (res.refused?.length) throw new ZollifyError('Zollify refused the cost change: this user may not change products.');
+    // Seen at once, without waiting for the next pull.
+    this.log.ops.push(...push.map((o) => ({ type: o.type, payload: o.payload })));
+    return changed;
   }
 
   /** The account's materials with what is on hand and the next unit's price, through the sign-in (Sourcing's printing calls). */

@@ -250,3 +250,12 @@ export function modelInfo(mesh: Mesh): ModelInfo {
   const r = (n: number): number => Math.round(n * 100) / 100;
   return { size: { x: r(max[0] - min[0]), y: r(max[1] - min[1]), z: r(max[2] - min[2]) }, volume: Math.round(volume(mesh)), triangles: mesh.indices.length / 3 };
 }
+
+/** A cube of `size` mm from (0,0,0), for test slices. */
+export function cubeMesh(size: number): Mesh {
+  const v: number[] = [];
+  for (const z of [0, size]) for (const y of [0, size]) for (const x of [0, size]) v.push(x, y, z);
+  // Outward faces, counter-clockwise seen from outside.
+  const f = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
+  return { positions: Float32Array.from(v), indices: Uint32Array.from(f) };
+}

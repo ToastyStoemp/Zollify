@@ -92,6 +92,11 @@ const Printer = z.object({
   /** The plate's id, so a finished plate is told once. */
   jobId: z.string().max(80).optional(),
   /** The printer's error, or what it waits for. */
+  /** The printer's own errors: its code, in words where it gives some, how serious, where the maker explains it. */
+  errors: z
+    .array(z.object({ text: z.string().max(200), code: z.string().max(40).optional(), level: z.enum(['fatal', 'serious', 'common', 'info']).optional(), url: z.string().url().max(200).optional() }).strict())
+    .max(8)
+    .optional(),
   message: z.string().max(300).optional(),
   /** What is loaded, as the user named it. */
   filament: z.string().max(80).optional(),
@@ -165,7 +170,7 @@ const RequestBody = z.discriminatedUnion('kind', [
   /** Set the copies wanted; items not named go to 0. */
   z.object({ kind: z.literal('counts'), deviceId: DeviceId, counts: z.record(Key, Count) }),
   /** Fill the copies wanted up to target from stock, as the desk's own Fill button does. */
-  z.object({ kind: z.literal('fill'), deviceId: DeviceId, how: z.enum(['target']) }),
+  z.object({ kind: z.literal('fill'), deviceId: DeviceId, how: z.enum(['target', 'last-event', 'forecast']) }),
   /** Generate build plates from the copies wanted. */
   z.object({ kind: z.literal('plan'), deviceId: DeviceId }),
   /** Start the next queued plate on that printer, or on every idle printer. */

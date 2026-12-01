@@ -1,4 +1,4 @@
-import type { Model, Plate } from './shared.js';
+import { guessMinutes, type Model, type Plate } from './shared.js';
 
 /**
  * What printing costs, through the filament: each filament (by the name models and printers use)
@@ -77,4 +77,40 @@ export function money(n: number, currency: string): string {
   } catch {
     return `${currency} ${n.toFixed(2)}`;
   }
+}
+
+/** What one copy of a model costs, in parts: its filament, the printer's time, and its share of failed prints. */
+export interface CopyCost {
+  filament: number | null;
+  machine: number | null;
+  /** What failed prints add, at the model's failure rate. */
+  failure: number;
+  /** All of it per copy; null when neither the filament nor the printer time has a price. */
+  total: number | null;
+}
+
+/** A rate above this is a model to fix, not to price in. */
+const MAX_FAIL_RATE = 0.5;
+
+/**
+ * One copy's cost: a print's filament and printer time (minutes at `hourly`), over the copies it
+ * makes. A model that fails one print in ten costs a ninth more: what failed prints wasted is
+ * spread over the ones that came out.
+ */
+export function fullCopyCost(m: Pick<Model, 'grams' | 'volume' | 'yield' | 'minutes'>, perGram: number | null, hourly: number | null, failRate: number | null): CopyCost {
+  const per = Math.max(1, m.yield);
+  const filament = perGram !== null ? (gramsOf(m) * perGram) / per : null;
+  const machine = hourly !== null ? ((guessMinutes(m) / 60) * hourly) / per : null;
+  if (filament === null && machine === null) return { filament, machine, failure: 0, total: null };
+  const base = (filament ?? 0) + (machine ?? 0);
+  const rate = Math.min(MAX_FAIL_RATE, Math.max(0, failRate ?? 0));
+  const failure = base / (1 - rate) - base;
+  const round = (n: number): number => Math.round(n * 10000) / 10000;
+  return { filament: filament === null ? null : round(filament), machine: machine === null ? null : round(machine), failure: round(failure), total: round(base + failure) };
+}
+
+/** The farm's printer time per hour: the average of the printers in use that have a rate; null when none has. */
+export function farmHourly(printers: { enabled: boolean; hourlyRate?: number }[]): number | null {
+  const rates = printers.filter((p) => p.enabled && typeof p.hourlyRate === 'number' && p.hourlyRate >= 0).map((p) => p.hourlyRate!);
+  return rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : null;
 }

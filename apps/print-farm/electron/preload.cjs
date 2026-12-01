@@ -16,8 +16,9 @@ contextBridge.exposeInMainWorld('printFarm', {
     logout: invoke('zollify:logout'),
     catalog: invoke('zollify:catalog'),
   },
-  printers: { setSecret: invoke('printer:setSecret') },
-  library: { add: invoke('library:add') },
+  printers: { setSecret: invoke('printer:setSecret'), test: invoke('printer:test'), testSlice: invoke('printer:testSlice') },
+  library: { add: invoke('library:add'), itemInfo: invoke('library:itemInfo'), setThumb: invoke('library:setThumb') },
+  costs: { write: invoke('costs:write') },
   plates: {
     plan: invoke('plates:plan'),
     slice: invoke('plates:slice'),
@@ -30,7 +31,7 @@ contextBridge.exposeInMainWorld('printFarm', {
     setSettings: invoke('plates:setSettings'),
     fitTime: invoke('plates:fitTime'),
   },
-  counts: { fillTarget: invoke('counts:fillTarget') },
+  counts: { fill: invoke('counts:fill') },
   materials: { list: invoke('materials:list') },
   scene: { plate: invoke('scene:plate'), model: invoke('scene:model') },
   farm: {

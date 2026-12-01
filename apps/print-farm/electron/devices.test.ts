@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { followPlate, sameJob, sharedOf, START_WAIT_MS, statusReport, withShared } from './farm';
-import { bambuPrintCommand, bambuState, digestHeader, jobFileName, moonrakerState, prusaState } from './printers';
+import { BAMBU_ERROR_URL, bambuErrors, bambuPrintCommand, bambuState, digestHeader, jobFileName, moonrakerState, prusaState } from './printers';
 import { newPrinter, splitArgs, type Plate, type Settings } from './shared';
 import { gcodeStats, sliceArgs } from './slicer';
 
@@ -17,8 +17,22 @@ describe('printer states', () => {
   });
   it('reads a Bambu report', () => {
     expect(bambuState({ gcode_state: 'RUNNING', mc_percent: 50, mc_remaining_time: 12, subtask_name: 'zollify-plate3-abcdef', nozzle_temper: 220.4, bed_temper: 55 }, true)).toEqual({ state: 'printing', progress: 50, remainingMin: 12, job: 'zollify-plate3-abcdef', nozzle: 220, bed: 55 });
-    expect(bambuState({ gcode_state: 'FAILED', print_error: 0x0300400c }, true)).toMatchObject({ state: 'failed', message: 'Printer error 0300400C' });
+    expect(bambuState({ gcode_state: 'FAILED', print_error: 0x0300400c }, true)).toMatchObject({ state: 'failed', message: 'Print error 0300_400C', errors: [{ code: '0300_400C', url: BAMBU_ERROR_URL }] });
     expect(bambuState({}, false).state).toBe('offline');
+  });
+  it("decodes Bambu's HMS list: the code as Bambu writes it, the part, how serious; notices that are no fault left out", () => {
+    expect(bambuErrors({ hms: [{ attr: 0x07002000, code: 0x00020001 }, { attr: 0x0c000300, code: 0x0003000b }, { attr: 0, code: 5 }] })).toEqual([
+      { code: '0700_2000_0002_0001', text: 'AMS: error HMS 0700_2000_0002_0001', level: 'serious', url: BAMBU_ERROR_URL },
+    ]);
+    expect(bambuErrors({ hms: [{ attr: 0x05001000, code: 0x00040001 }] })[0]).toMatchObject({ text: 'Mainboard: notice HMS 0500_1000_0004_0001', level: 'info' });
+  });
+  it("passes Klipper's own words through when it is down", () => {
+    expect(moonrakerState({ webhooks: { state: 'shutdown', state_message: 'MCU \'mcu\' shutdown: Timer too close\nOnce the underlying issue is corrected...' }, print_stats: { state: 'printing' } })).toEqual({
+      state: 'failed',
+      errors: [{ text: "Klipper shutdown: MCU 'mcu' shutdown: Timer too close", level: 'fatal' }],
+      message: "Klipper shutdown: MCU 'mcu' shutdown: Timer too close",
+    });
+    expect(moonrakerState({ print_stats: { state: 'printing' }, display_status: { message: 'Layer 3 of 120' } }).message).toBe('Layer 3 of 120');
   });
   it('builds the Bambu print command, with the AMS slot when one is set', () => {
     const cmd = bambuPrintCommand('zollify-plate1-abc.gcode.3mf', 2).print as Record<string, unknown>;

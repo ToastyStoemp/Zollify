@@ -1,5 +1,6 @@
 /** Types and pure helpers used by both the Electron main process and the renderer. */
 import type { FilamentLink } from './cost.js';
+import type { HistoryEntry } from './stats.js';
 
 export type PrinterKind = 'bambu' | 'prusalink' | 'moonraker';
 export type SlicerKind = 'orca' | 'bambu-studio' | 'prusaslicer';
@@ -41,6 +42,8 @@ export interface PrinterConfig {
   storage: string;
   /** Further arguments for the slicer, as typed (space-separated, quotes allowed). */
   extraArgs: string;
+  /** What an hour of this printer costs (power, wear, its share of the machine), in the account currency; for the cost per copy. */
+  hourlyRate?: number;
   /** Slicer settings this printer needs over its profiles (its purge volumes, its bed type), by the slicer's own keys. */
   settings: Record<string, string>;
   enabled: boolean;
@@ -67,6 +70,8 @@ export interface Model {
   rotate: boolean;
   /** Slicer settings this model needs over the printer's (more walls, supports, another infill). Its plates hold only models with the same. */
   settings?: Record<string, string>;
+  /** Its picture when it is linked to no product with one: rendered from the mesh (a small data: URL). */
+  thumb?: string;
   /** Minutes one print takes, learned from sliced plates. */
   minutes?: number;
   /** Grams of filament one print takes, learned from sliced plates. */
@@ -90,6 +95,9 @@ export interface PlatePart {
  * as long together; model: one model per plate; filament: any models of one filament together.
  */
 export type PlateGrouping = 'auto' | 'model' | 'filament';
+
+/** How the copies wanted are filled: up to the targets, as the last event sold, or as the next is expected to. */
+export type FillHow = 'target' | 'last-event' | 'forecast';
 
 export type PlateState = 'queued' | 'slicing' | 'sliced' | 'sending' | 'printing' | 'check' | 'done' | 'failed';
 
@@ -163,8 +171,20 @@ export interface Session {
 
 /** A printer as it is now, read over the network. */
 export type PrinterStateName = 'offline' | 'idle' | 'busy' | 'printing' | 'paused' | 'finished' | 'failed';
+/** An error or warning as the printer reports it, in words where it gives some. */
+export interface PrinterError {
+  /** The printer's own code ("0700_2000_0002_0001", "0300_400C"), when it has one. */
+  code?: string;
+  text: string;
+  level?: 'fatal' | 'serious' | 'common' | 'info';
+  /** Where the maker explains it. */
+  url?: string;
+}
+
 export interface PrinterState {
   state: PrinterStateName;
+  /** What is wrong, as the printer says it; the first one is also `message`. */
+  errors?: PrinterError[];
   progress?: number;
   remainingMin?: number;
   /** The file it prints or printed last, as the printer names it. */
@@ -206,6 +226,8 @@ export interface Settings {
   fillPlates: boolean;
   /** Starting plates and setting counts when asked from Zollify. */
   allowRemote: boolean;
+  /** Per account: what became of each plate, for the failure rates (stats.ts). */
+  history: Record<string, HistoryEntry[]>;
   /** Per account: per filament (filamentKey), the Sourcing material it comes off. */
   filamentMaterials: Record<string, Record<string, FilamentLink>>;
 }

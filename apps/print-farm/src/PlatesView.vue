@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { plateLabel } from '../electron/plan';
-import { demandKey, duration, isStockKey, type Plate, type PlateState } from '../electron/shared';
+import { demandKey, duration, isStockKey, type FillHow, type Plate, type PlateState } from '../electron/shared';
 import { money, plateGrams } from '../electron/cost';
 import { account, api, busy, counts, currency, guard, itemName, models, perGram, plates, preview, rowByKey, save, saveForAccount, say, settings, states } from './state';
+import Menu from './Menu.vue';
 import PlateAdjust from './PlateAdjust.vue';
 import PlatePreview from './PlatePreview.vue';
 
@@ -53,9 +54,9 @@ function move(k: string, by: number): Promise<void> {
   return saveForAccount('order', list);
 }
 
-async function fillTarget(): Promise<void> {
-  const n = await guard('Filling to target', () => api.counts.fillTarget());
-  if (n !== undefined) say(n ? `${n} copies to print to reach the targets.` : 'Every item is at its target.');
+async function fill(how: FillHow): Promise<void> {
+  const r = await guard('Filling', () => api.counts.fill(how));
+  if (r) say(r.total ? `${r.total} copies to print, from ${r.from}.` : `Nothing to print, from ${r.from}.`);
 }
 async function plan(): Promise<void> {
   const r = await guard('Planning plates', () => api.plates.plan());
@@ -125,7 +126,10 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
           <span class="small">{{ Math.round(states[p.id]?.progress ?? 0) }}%<template v-if="states[p.id]?.remainingMin !== undefined"> · {{ duration(states[p.id]!.remainingMin!) }} left</template></span>
         </template>
         <p v-if="states[p.id]?.job" class="small">{{ states[p.id]?.job }}</p>
-        <p v-if="states[p.id]?.message" class="small warn">{{ states[p.id]?.message }}</p>
+        <p v-if="states[p.id]?.message && !states[p.id]?.errors?.length" class="small warn">{{ states[p.id]?.message }}</p>
+        <p v-for="(e, i) in states[p.id]?.errors ?? []" :key="i" class="small" :class="e.level === 'fatal' || e.level === 'serious' ? 'error' : 'warn'">
+          {{ e.text }}<template v-if="e.url"> · <a :href="e.url" target="_blank" rel="noopener">look it up</a></template>
+        </p>
         <button type="button" :disabled="!!busy || !free(p.id) || !plates.some((x) => x.printerId === p.id && canStart(x))" :title="free(p.id) ? '' : 'Only a printer that is idle, or done with its last plate, takes the next one'" @click="startNext(p.id)">Start next plate</button>
       </article>
     </div>
@@ -135,7 +139,11 @@ const onHand = (k: string): string => (isStockKey(k) ? String(rowByKey.value.get
     <div class="toolbar">
       <h2>Copies wanted <span class="muted">({{ wanted }})</span></h2>
       <span class="spacer"></span>
-      <button type="button" :disabled="!!busy" @click="fillTarget">Fill to target</button>
+      <Menu label="Fill" align="right" :disabled="!!busy" title="Set the copies wanted of every linked item">
+        <button type="button" role="menuitem" @click="fill('target')">To target<small>What it takes to reach each item's target from its stock</small></button>
+        <button type="button" role="menuitem" @click="fill('last-event')">From last event<small>What the last closed event sold of each item</small></button>
+        <button type="button" role="menuitem" @click="fill('forecast')">From forecast<small>What the next event should sell (sales per event day over the last year), less what is on hand</small></button>
+      </Menu>
       <button type="button" class="primary" :disabled="!!busy || !wanted" @click="plan">Plan plates</button>
     </div>
     <p v-if="!models.length" class="muted">The library is empty. <button type="button" class="quiet" @click="$emit('go', 'library')">Add models</button></p>

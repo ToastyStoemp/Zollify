@@ -1,5 +1,6 @@
 import { computed, reactive, ref } from 'vue';
-import { pricePerGram, type FilamentLink, type MaterialAccess } from '../electron/cost';
+import { farmHourly, fullCopyCost, pricePerGram, type CopyCost, type FilamentLink, type MaterialAccess } from '../electron/cost';
+import { failureStats } from '../electron/stats';
 import type { CatalogRow, Model, Plate, PrinterState, Session, Settings } from '../electron/shared';
 
 /** The window's state, shared by its views: what the main process last sent, the catalogue, messages. */
@@ -36,6 +37,17 @@ export const currency = computed(() => access.value?.currency ?? 'CHF');
 export async function loadMaterials(): Promise<void> {
   access.value = await api.materials.list().catch((err: unknown) => ({ materials: [], currency: currency.value, note: err instanceof Error ? err.message : String(err) }));
 }
+/** Per linked item: its picture and the cost Zollify has now. */
+export const itemInfo = ref<Record<string, { image?: string; cost?: number }>>({});
+export async function loadItemInfo(): Promise<void> {
+  itemInfo.value = await api.library.itemInfo().catch(() => itemInfo.value);
+}
+/** Failure rates over every plate kept. */
+export const stats = computed(() => failureStats(settings.value?.history[account.value] ?? []));
+/** An hour of printer time, the farm's average; null when no printer has a rate. */
+export const hourly = computed(() => farmHourly(settings.value?.printers ?? []));
+/** What one copy of a model costs: filament, printer time, and its share of failed prints. */
+export const copyCostOf = (m: Model): CopyCost => fullCopyCost(m, perGram(m.filament), hourly.value, stats.value.byModel[m.id]?.rate ?? null);
 export const rowByKey = computed(() => new Map(rows.value.map((r) => [r.key, r])));
 
 /** "Poster · A3" for a stock key, the model's name for a model's own key. */

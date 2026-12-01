@@ -53,9 +53,15 @@ npm run start -w @zollify/print-farm
   Zollify item its prints add to, name the filament it prints in, and say how
   many copies one print makes (a set of four earrings: 4). A model not linked
   to an item can still be planned and printed; it is not counted into stock.
-- **Copies wanted** (Plates): per item, the copies to print. **Fill to target**
-  sets each linked item to what it takes to reach its target from its Zollify
-  stock (its own target, else the main one under Setup). ↑ ↓ set the order:
+- **Copies wanted** (Plates): per item, the copies to print. **Fill** sets
+  every linked item at once:
+  - **To target**: what it takes to reach its target from its Zollify stock
+    (its own target, else the main one under Setup);
+  - **From last event**: what the last closed event sold of it (stores left
+    out, reverted sales taken off), 0 for what it sold none of;
+  - **From forecast**: what the next event should sell, as Print Desk reckons
+    it (sales per event day over the last year, times the next event's days,
+    scaled by how its earlier editions sold), less what is on hand. ↑ ↓ set the order:
   the first items go on the first plates. **Hide** leaves an item out of the
   fills and plans (printed elsewhere).
 - **Plan plates** packs the prints onto the beds (electron/plan.ts):
@@ -117,6 +123,33 @@ npm run start -w @zollify/print-farm
   then thicker layers still. It keeps the first step that fits (or the quickest,
   and says so), shows the time before and after, and **Reset** takes it back.
   Plates with settings of their own don't teach the models' usual print times.
+- **Trying a printer** (Printers → a printer → Test connection, Test slice):
+  - the connection end to end: Bambu's MQTT and its FTPS (where uploads go),
+    PrusaLink's sign-in and its storage (and whether the one set is there),
+    Moonraker and Klipper's state and its G-code folder; a line for each;
+  - a 20 mm cube sliced with the printer's profiles and settings (not sent):
+    the time and filament it takes, the layer height, infill and walls the
+    slicer used, and for each of the printer's settings whether the slicer
+    took it, so a setting with a wrong key or value shows at once.
+- **Printer errors, as the printer gives them**: Bambu's HMS list and print
+  error are decoded (the code as Bambu writes it, which part of the printer, how
+  serious) with a link to Bambu's error lookup; Bambu's own texts are not
+  bundled. Klipper's own words come through when it shuts down or a print errs,
+  and Moonraker's display message while printing. They show on the printer's
+  card, on the Zollify page, and in a failed plate's notification.
+- **History** (tab): every plate that ended, for the failure rates per printer
+  and per model, what failed plates wasted (filament and its cost), and the
+  commonest reasons; over 30 or 90 days or all of it (the last 3000 plates).
+- **Cost per copy** (Library): filament (at its Sourcing price), printer time
+  (Printers → Cost an hour; the average of the printers in use) and failed
+  prints (at the model's failure rate, from 5 prints on), over the copies a
+  print makes; hover for the parts. **Write costs to Zollify** puts it onto
+  each linked product or variant, as editing the product would (it asks
+  first, listing the changes). A product whose cost Sourcing keeps from a
+  dossier recipe gets it written over again by Sourcing.
+- **Pictures** (Library): a linked model shows its product's picture (the
+  thumbnail Zollify already syncs); one with none gets a picture drawn once
+  from its mesh.
 - **3D preview**: click a plate's picture (or **3D** on a model in the
   Library) to see it in 3D (three.js): the bed with a 10 mm grid and its
   margin, every part placed and turned exactly as the slicer gets it, one
@@ -167,8 +200,8 @@ the app syncs with Zollify while signed in (electron/farm.ts, main.ts):
   materials and "add to stock" are shared with every farm desk of the account, merged per setting.
 - Every 5 s the desk reports its printers (state, progress, time left, the
   plate on it), its plates with their filament and cost, the copies wanted and the items it has models for.
-- It takes requests made in Zollify: set counts, fill to target and plan
-  plates always; start plates only with **Start plates when asked from
+- It takes requests made in Zollify: set counts, fill (to target, from the
+  last event, from the forecast) and plan plates always; start plates only with **Start plates when asked from
   Zollify** switched on (Plates or Setup, off by default).
 - A printer finishing a plate raises *Plate done* (kind `print-farm`), so the
   phones that asked hear that a bed needs clearing; a failed print does too.

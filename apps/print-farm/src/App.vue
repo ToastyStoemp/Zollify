@@ -8,8 +8,9 @@ import LibraryView from './LibraryView.vue';
 import PlatesView from './PlatesView.vue';
 import PrintersView from './PrintersView.vue';
 import SetupView from './SetupView.vue';
+import HistoryView from './HistoryView.vue';
 
-const view = ref<'plates' | 'library' | 'printers' | 'setup'>('plates');
+const view = ref<'plates' | 'library' | 'printers' | 'history' | 'setup'>('plates');
 const login = reactive({ server: '', email: '', password: '', code: '', needs2fa: false });
 const syncedAt = ref<Date | null>(null);
 /** How often the stock and the shared settings are read again. */
@@ -210,12 +211,14 @@ const setTheme = (theme: Theme): Promise<void> => save({ theme });
       <button type="button" class="chip" :aria-pressed="view === 'plates'" @click="view = 'plates'">Plates</button>
       <button type="button" class="chip" :aria-pressed="view === 'library'" @click="view = 'library'">Library</button>
       <button type="button" class="chip" :aria-pressed="view === 'printers'" @click="view = 'printers'">Printers</button>
+      <button type="button" class="chip" :aria-pressed="view === 'history'" @click="view = 'history'">History</button>
       <button type="button" class="chip" :aria-pressed="view === 'setup'" @click="view = 'setup'">Setup</button>
     </nav>
 
     <PlatesView v-if="view === 'plates'" @go="view = $event" />
     <LibraryView v-else-if="view === 'library'" />
     <PrintersView v-else-if="view === 'printers'" />
+    <HistoryView v-else-if="view === 'history'" />
     <SetupView v-else />
     <PreviewDialog v-if="preview" :key="`${preview.kind}:${preview.id}`" :kind="preview.kind" :id="preview.id" @close="preview = null" />
   </main>

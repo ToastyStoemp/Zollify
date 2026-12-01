@@ -32,6 +32,7 @@ export const DEFAULTS: Stored = {
   fillPlates: true,
   allowRemote: false,
   filamentMaterials: {},
+  history: {},
 };
 
 export class Store {

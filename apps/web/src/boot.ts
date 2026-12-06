@@ -27,6 +27,7 @@ import {
   loadRefusedSales,
   loadSalesEvents,
   loadSellLockSettings,
+  loadTagGroups,
   loadTransactions,
   noteSale,
   pendingCount,
@@ -473,6 +474,7 @@ export async function loadLocalStores(): Promise<void> {
     loadDiscounts().catch((err) => console.error('[zollify] discounts load failed', err)),
     loadInventory().catch((err) => console.error('[zollify] inventory load failed', err)),
     loadSellLockSettings().catch(() => undefined),
+    loadTagGroups().catch(() => undefined),
     loadRefusedSales().catch(() => undefined),
     refreshPendingCount().catch(() => {}),
   ]);

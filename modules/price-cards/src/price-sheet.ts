@@ -1,5 +1,5 @@
 import type { DiscountRule, Product } from '@zollify/shared';
-import { fmtPrice } from '@zollify/shared';
+import { fmtPrice, tagsOf } from '@zollify/shared';
 
 /**
  * Builds a merged, print-ready price sheet from the catalog + discount rules.
@@ -40,6 +40,7 @@ interface Unit {
   title: string;
   vname: string;
   price: number;
+  tags: string[];
 }
 interface Entry {
   type: string;
@@ -61,10 +62,10 @@ export function buildPriceGroups(products: Product[], discounts: DiscountRule[],
     const title = (p.title || '').replace(/\s*[---]\s*$/, '').trim() || '(untitled)';
     if (p.variants?.length) {
       for (const v of p.variants) {
-        units.push({ pid: p.id, vid: v.id, type, title, vname: (v.name || '').trim(), price: round2(v.price ?? p.price ?? 0) });
+        units.push({ pid: p.id, vid: v.id, type, title, vname: (v.name || '').trim(), price: round2(v.price ?? p.price ?? 0), tags: tagsOf(p, v.id) });
       }
     } else {
-      units.push({ pid: p.id, vid: '', type, title, vname: '', price: round2(p.price ?? 0) });
+      units.push({ pid: p.id, vid: '', type, title, vname: '', price: round2(p.price ?? 0), tags: tagsOf(p, null) });
     }
   }
 
@@ -132,13 +133,15 @@ export function buildPriceGroups(products: Product[], discounts: DiscountRule[],
   const dealsFor = (e: Entry): string[] => {
     const pids = new Set(e.units.map((u) => u.pid));
     const vkeys = new Set(e.units.map((u) => `${u.pid}:${u.vid}`));
+    const tags = new Set(e.units.flatMap((u) => u.tags));
     const out: string[] = [];
     for (const d of discounts) {
       if (d.deletedAt) continue;
       const hit =
         d.productTypes?.includes(e.type) ||
         d.productIds?.some((id) => pids.has(id)) ||
-        d.variantIds?.some((vk) => vkeys.has(vk));
+        d.variantIds?.some((vk) => vkeys.has(vk)) ||
+        d.tags?.some((t) => tags.has(t));
       if (hit) out.push(dealText(d, currency));
     }
     return [...new Set(out.filter(Boolean))];

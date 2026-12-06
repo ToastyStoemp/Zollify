@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from 'vue';
 import type { DiscountRule, Product } from '@zollify/shared';
+import { ruleItem, ruleTargets } from '@zollify/shared';
 import { addLine, itemKey } from '../cart';
 import { NO_CHIPS } from '../lib/till-tiles';
 import { sdk } from '../runtime';
@@ -11,7 +12,7 @@ const chipRules = (): DiscountRule[] => sdk().data.discounts.active().filter((r)
 function chipsFor(rules: DiscountRule[], p: Product, vid: string | null): number[] {
   const qtys = new Set<number>();
   for (const rule of rules) {
-    const matches = rule.productIds.includes(p.id) || (!!p.type && (rule.productTypes ?? []).includes(p.type)) || (vid !== null && rule.variantIds.includes(`${p.id}:${vid}`));
+    const matches = ruleTargets(rule, ruleItem(p, vid));
     if (!matches) continue;
     for (const t of rule.tiers ?? []) if (t.qty > 1) qtys.add(t.qty);
   }

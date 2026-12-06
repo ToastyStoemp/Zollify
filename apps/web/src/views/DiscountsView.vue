@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import type { DiscountRule } from '@zollify/shared';
-import { fmtPrice } from '@zollify/shared';
+import { fmtPrice, knownTags, ruleItem, ruleTargets, taggedCount } from '@zollify/shared';
 import { Icon, ModalShell, ZButton, errorText, typeColor } from '@zollify/ui';
 import {
   allDiscounts,
@@ -12,15 +12,17 @@ import {
   discountsLoaded,
   loadDiscounts,
   shellConfirm,
+  tagGroups,
   upsertDiscount,
 } from '@zollify/platform';
+import TagsModal from '../components/TagsModal.vue';
 
 /**
  * Discount rules - ZollTool's editor, screen for screen.
  *
  * Rules live in core rather than POS because they reference products and must
- * survive POS being switched off. A rule targets whole product types, single
- * products, single variants or a consignment artist's work, optionally only
+ * survive POS being switched off. A rule targets whole product types, tags,
+ * single products, single variants or a consignment artist's work, optionally only
  * between two dates or at some events and stores; the POS reads them at
  * every keystroke.
  */
@@ -43,6 +45,8 @@ const form = reactive({
   /** "pid:vid" keys - only relevant when the product itself isn't selected. */
   variantIds: [] as string[],
   productTypes: [] as string[],
+  /** Tags (Product.tags, Variant.tags): every item carrying one, in any product. */
+  tags: [] as string[],
   buyQty: '2',
   freeQty: '1',
   nth: '3',
@@ -73,7 +77,11 @@ const productList = computed(() => {
     [p.title, p.sku, p.type, ...p.variants.flatMap((v) => [v.name, v.sku])].filter(Boolean).join(' ').toLowerCase().includes(needle),
   );
 });
-const targetCount = computed(() => form.productTypes.length + form.productIds.length + form.variantIds.length + form.consignorIds.length);
+/** Every tag there is to pick: the account's own list, any an item carries besides, and any this rule already targets. */
+const tags = computed(() => knownTags(tagGroups.value, allProducts.value, allDiscounts.value));
+const managingTags = ref(false);
+const canManageTags = computed(() => account.value?.role === 'owner' || account.value?.role === 'admin');
+const targetCount = computed(() => form.productTypes.length + form.tags.length + form.productIds.length + form.variantIds.length + form.consignorIds.length);
 
 const typeOf = (pid: string): string | undefined => allProducts.value.find((p) => p.id === pid)?.type;
 /** Everything the form covers, resolved down to product ids + types. */
@@ -83,20 +91,14 @@ function covers(pid: string): boolean {
 }
 const productOf = (key: string): string => key.split(':')[0] ?? key;
 
+/** Everything sold, one entry per variant (or per product without any), as rules see it. */
+const items = computed(() => allProducts.value.flatMap((p) => (p.variants.length ? p.variants.map((v) => v.id) : [null]).map((vid) => ({ ...ruleItem(p, vid), consignorId: p.consignorId }))));
 /** Other rules that already target something selected here - they stack. */
-const overlapping = computed(() =>
-  allDiscounts.value.filter(
-    (d) =>
-      d.id !== editId.value &&
-      (d.productIds.some((id) => covers(id)) ||
-        d.variantIds.some((id) => form.variantIds.includes(id)) ||
-        d.productIds.some((id) => form.variantIds.some((v) => productOf(v) === id)) ||
-        d.variantIds.some((id) => covers(productOf(id))) ||
-        (d.productTypes ?? []).some(
-          (t) => form.productTypes.includes(t) || form.productIds.some((pid) => typeOf(pid) === t) || form.variantIds.some((v) => typeOf(productOf(v)) === t),
-        )),
-  ),
-);
+const overlapping = computed(() => {
+  const selection: DiscountRule = { id: '', name: '', type: 'tiered', productIds: form.productIds, variantIds: form.variantIds, productTypes: form.productTypes, tags: form.tags, consignorIds: form.consignorIds, updatedAt: 0 };
+  const mine = items.value.filter((item) => ruleTargets(selection, item));
+  return mine.length ? allDiscounts.value.filter((d) => d.id !== editId.value && mine.some((item) => ruleTargets(d, item))) : [];
+});
 
 function openNew(): void {
   editId.value = null;
@@ -107,6 +109,7 @@ function openNew(): void {
     productIds: [],
     variantIds: [],
     productTypes: [],
+    tags: [],
     buyQty: '2',
     freeQty: '1',
     nth: '3',
@@ -132,6 +135,7 @@ function openEdit(d: DiscountRule): void {
     productIds: [...d.productIds],
     variantIds: [...(d.variantIds ?? [])],
     productTypes: [...(d.productTypes ?? [])],
+    tags: [...(d.tags ?? [])],
     buyQty: String(d.buyQty ?? 2),
     freeQty: String(d.freeQty ?? 1),
     nth: String(d.nth ?? 3),
@@ -150,7 +154,7 @@ function openEdit(d: DiscountRule): void {
 
 async function save(): Promise<void> {
   if (!form.name.trim()) return fail('Give the rule a name so it can be recognised on a receipt.');
-  if (!targetCount.value) return fail('Pick at least one product type, product, variant or artist.');
+  if (!targetCount.value) return fail('Pick at least one product type, tag, product, variant or artist.');
   if (form.type === 'pct' && !(parseFloat(form.percent) > 0 && parseFloat(form.percent) <= 100)) return fail('Enter a percentage between 1 and 100.');
   if (form.validFrom && form.validUntil && form.validUntil < form.validFrom) return fail('The last day is before the first.');
   if (form.type === 'combo' && targetCount.value < 2) return fail('A bundle needs at least two members.');
@@ -168,6 +172,7 @@ async function save(): Promise<void> {
     }),
     variantIds: form.variantIds.filter((v) => !covers(productOf(v))),
     productTypes: [...form.productTypes],
+    tags: form.tags.length ? [...form.tags] : undefined,
     buyQty: parseInt(form.buyQty) || 2,
     freeQty: parseInt(form.freeQty) || 1,
     nth: form.type === 'pct' ? 1 : parseInt(form.nth) || 3,
@@ -214,6 +219,7 @@ function summary(d: DiscountRule): string {
 function targets(d: DiscountRule): string {
   const parts: string[] = [];
   if (d.productTypes?.length) parts.push(`type ${d.productTypes.join(', ')}`);
+  if (d.tags?.length) parts.push(`tag ${d.tags.join(', ')}`);
   const count = d.productIds.length + (d.variantIds?.length ?? 0);
   if (count) parts.push(`${count} product${count === 1 ? '' : 's'}`);
   if (d.consignorIds?.length) {
@@ -240,6 +246,7 @@ const removable = (d: DiscountRule): boolean => !d.managedBy || d.managedBy === 
     <header>
       <h1>Discounts</h1>
       <div class="tools">
+        <button v-if="canManageTags" type="button" class="quiet" @click="managingTags = true"><Icon name="tag" :size="14" /> Tags</button>
         <button type="button" class="primary" @click="openNew"><Icon name="plus" :size="16" /> New rule</button>
       </div>
     </header>
@@ -319,6 +326,14 @@ const removable = (d: DiscountRule): boolean => !d.managedBy || d.managedBy === 
               <small>all {{ allProducts.filter((p) => p.type === t).length }} products of this type</small>
             </label>
           </div>
+          <div v-if="tags.length" class="types">
+            <label v-for="t in tags" :key="t" class="inline">
+              <input v-model="form.tags" type="checkbox" :value="t" />
+              <span class="type tagname"><Icon name="tag" :size="12" /> {{ t }}</span>
+              <small>all {{ taggedCount(allProducts, t) }} items tagged {{ t }}, in any product</small>
+            </label>
+          </div>
+          <p v-else class="hint">For a deal on, say, every A3 print whatever it is a print of: set up Tags, tick the tag here, and each newly tagged item joins by itself.</p>
           <input v-model="productSearch" type="search" placeholder="Search products…" aria-label="Search products" />
           <div class="picks">
             <p v-if="!productList.length" class="hint">No products match.</p>
@@ -361,6 +376,8 @@ const removable = (d: DiscountRule): boolean => !d.managedBy || d.managedBy === 
         </div>
       </template>
     </ModalShell>
+
+    <TagsModal v-if="managingTags" @close="managingTags = false" />
   </section>
 </template>
 
@@ -387,6 +404,7 @@ legend { font-size: .85rem; font-weight: 600; padding: 0 .3rem; }
 legend em { font-style: normal; font-weight: 400; color: var(--zfy-accent-ink, #0a5a4a); font-size: .78rem; margin-left: .4rem; }
 .types { display: flex; flex-direction: column; gap: .2rem; padding-bottom: .5rem; border-bottom: 1px solid var(--zfy-line, #d6dde4); }
 .type { font-weight: 600; }
+.tagname { display: inline-flex; align-items: center; gap: .25rem; }
 .types small, .pick small { color: var(--zfy-muted, #5a6472); font-size: .75rem; }
 .picks { max-height: 40vh; overflow-y: auto; display: flex; flex-direction: column; gap: .1rem; }
 .pick { padding: .15rem .25rem; border-radius: 6px; }

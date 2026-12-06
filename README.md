@@ -161,6 +161,9 @@ instead of a rewrite. It is enforced in review, so it belongs in every PR.
 
 *Selling*
 - Cart with variants, automatic discount rules and a manual override.
+- Tags on products and variants ("A3", "Deskmat"): a discount on a tag covers
+  every item that carries it, so a new product joins a deal when it is tagged.
+  The catalogue recognises a tag from a variant's name and fills it in.
 - Receipts, printed to a thermal printer or through the browser.
 - History with per-currency totals, reverts and CSV export.
 - Cash up: expected vs counted, with a signed difference.

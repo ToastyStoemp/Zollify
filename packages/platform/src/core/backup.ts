@@ -11,6 +11,7 @@ import { loadSalesEvents, resetSalesEventCache } from './sales-events';
 import { loadTransactions, resetTransactionCache } from './transactions';
 import { loadInventory, resetInventoryCache } from './inventory';
 import { loadDiscounts, resetDiscountCache } from './discounts';
+import { loadTagGroups } from './tags';
 import { queueOp } from './outbox';
 import { Zip, ZipDeflate, ZipPassThrough, strFromU8, strToU8, unzipSync } from 'fflate';
 import { base64ToBlob, importProductImage } from './images';
@@ -491,7 +492,7 @@ export async function restoreBackup(raw: unknown, files: Record<string, Uint8Arr
   resetTransactionCache();
   resetInventoryCache();
   resetDiscountCache();
-  await Promise.all([loadCatalog(), loadSalesEvents(), loadTransactions(), loadInventory(), loadDiscounts()]);
+  await Promise.all([loadCatalog(), loadSalesEvents(), loadTransactions(), loadInventory(), loadDiscounts(), loadTagGroups()]);
 
   // Last, so a module's rows find the products and events they point at already in place.
   const modules = await restoreModuleParts(file.modules, files, { sameAccount: summary.sameAccount, exportedAt: summary.exportedAt });

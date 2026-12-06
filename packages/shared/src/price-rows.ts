@@ -1,4 +1,5 @@
 import type { DiscountRule, Product } from './types';
+import { ruleItem, ruleTargets } from './tags';
 
 /**
  * Flat, card-ready price rows - ported from ZollPriceCards. One row per
@@ -80,10 +81,7 @@ export function priceRows(products: Product[], opts: { currency?: string; exchan
   const tierText = (v: number): string => money(v, Math.abs(v - Math.round(v)) < 0.005 ? 0 : 2);
 
   const tiered = discounts.filter((d) => !d.deletedAt && d.type === 'tiered' && Array.isArray(d.tiers) && d.tiers.length);
-  const applies = (rule: DiscountRule, product: Product, variant: Product['variants'][number] | null): boolean =>
-    rule.productIds.includes(product.id) ||
-    (!!product.type && (rule.productTypes ?? []).includes(product.type)) ||
-    (!!variant && rule.variantIds.includes(`${product.id}:${variant.id}`));
+  const applies = (rule: DiscountRule, product: Product, variant: Product['variants'][number] | null): boolean => ruleTargets(rule, ruleItem(product, variant?.id));
   /** The "N for X" ladder for a row, plus a qty-1 line from the unit price when the rule omits it. */
   function ladderFor(product: Product, variant: Product['variants'][number] | null, unit: number) {
     const rule = tiered.find((d) => applies(d, product, variant));

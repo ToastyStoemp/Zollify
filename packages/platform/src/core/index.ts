@@ -179,6 +179,7 @@ export { notifications, unreadNotifications, urgentNotifications, anyUnreadNotif
 export { startRealtime, stopRealtime, setDisplaySubscribed, sendDisplayCart, sendPaymentMessage, onPaymentMessage, displayCarts, realtimeConnected, type DisplayCartSnapshot, type PaymentMessage } from './realtime';
 export { installDiagnostics, logDiagnostic, diagnosticLogText, sendDiagnosticLog } from './diagnostics';
 export { getSyncedSetting, setSyncedSetting, listSyncedSettings } from './synced-settings';
+export { tagGroups, loadTagGroups, saveTagGroups, renameTags, applyTagProposals } from './tags';
 export { afterSalePrefs, loadAfterSalePrefs, setAfterSalePrefs, receiptUrlFor, publicUrlFor, type AfterSalePrefs } from './after-sale';
 export {
   addDisplayVideos,

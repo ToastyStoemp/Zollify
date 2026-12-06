@@ -1,5 +1,5 @@
 import type { DiscountRule } from '@zollify/shared';
-import { round2, splitAmount } from '@zollify/shared';
+import { comboMembers, round2, ruleHasTargets, ruleTargets, splitAmount } from '@zollify/shared';
 
 /** A resolved cart line: variant lines carry vid, plain products vid=null. */
 export interface CartLine {
@@ -11,6 +11,8 @@ export interface CartLine {
   type?: string;
   /** Consignment artist (Product.consignorId) - used by artist-targeted rules. */
   consignorId?: string;
+  /** The item's tags (its product's and its variant's) - used by tag-targeted rules. */
+  tags?: string[];
   qty: number;
   unitPrice: number;
   lineTotal: number;
@@ -29,16 +31,10 @@ export interface CustomDiscount {
   name: string;
 }
 
-function ruleTargetsLine(rule: DiscountRule, line: CartLine): boolean {
-  if (rule.productIds.includes(line.pid)) return true;
-  if (line.vid && rule.variantIds.includes(`${line.pid}:${line.vid}`)) return true;
-  if (line.type && rule.productTypes?.includes(line.type)) return true;
-  if (line.consignorId && rule.consignorIds?.includes(line.consignorId)) return true;
-  return false;
-}
+const ruleTargetsLine = (rule: DiscountRule, line: CartLine): boolean => ruleTargets(rule, line);
 
 /**
- * Combo/set bundle: every listed product/variant/type must have at least one
+ * Combo/set bundle: every listed product/variant/type/tag must have at least one
  * matching item in the cart. Scales by the minimum available count across all
  * members (2 purses + 3 wallets = 2 complete bundles, one wallet left over
  * unbundled), each worth comboDiscountAmount off. Needs >= 2 distinct members
@@ -47,19 +43,7 @@ function ruleTargetsLine(rule: DiscountRule, line: CartLine): boolean {
 function computeComboDiscount(lines: CartLine[], rule: DiscountRule): number {
   if (!rule.comboDiscountAmount || rule.comboDiscountAmount <= 0) return 0;
 
-  const memberQtyFor = (matches: (line: CartLine) => boolean): number =>
-    lines.reduce((sum, l) => (l.qty && matches(l) ? sum + l.qty : sum), 0);
-
-  const memberCounts: number[] = [
-    ...rule.productIds.map((pid) => memberQtyFor((l) => l.pid === pid)),
-    ...rule.variantIds.map((key) => {
-      const idx = key.indexOf(':');
-      const pid = key.slice(0, idx);
-      const vid = key.slice(idx + 1);
-      return memberQtyFor((l) => l.pid === pid && l.vid === vid);
-    }),
-    ...(rule.productTypes ?? []).map((type) => memberQtyFor((l) => l.type === type)),
-  ];
+  const memberCounts = comboMembers(rule).map((isMember) => lines.reduce((sum, l) => (l.qty && isMember(l) ? sum + l.qty : sum), 0));
   if (memberCounts.length < 2) return 0;
 
   const bundleCount = Math.min(...memberCounts);
@@ -86,7 +70,7 @@ export function computeRuleDiscounts(lines: CartLine[], rules: DiscountRule[]): 
   const results: RuleDiscountResult[] = [];
   for (const rule of rules) {
     if (rule.deletedAt) continue;
-    if (!rule.productIds.length && !rule.variantIds.length && !rule.productTypes?.length && !rule.consignorIds?.length) continue;
+    if (!ruleHasTargets(rule)) continue;
 
     const matched = lines.flatMap((line, i) => (line.qty && ruleTargetsLine(rule, line) ? [i] : []));
 

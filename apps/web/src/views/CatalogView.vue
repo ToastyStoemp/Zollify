@@ -2,11 +2,12 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { MergeSource, Product, ProductMerge, SalesPeriod, SalesTally, Variant } from '@zollify/shared';
-import { HS_CODES, checkPickedFile, crossesCustomsBorder, csvCell, editionLabelOf, fmtPrice, fmtRevenue, localIsoDay, sumTallies } from '@zollify/shared';
+import { HS_CODES, checkPickedFile, cleanTags, crossesCustomsBorder, csvCell, editionLabelOf, fmtPrice, fmtRevenue, knownTags, localIsoDay, suggestTags, sumTallies } from '@zollify/shared';
 import { CountryPicker, Icon, ModalShell, TypeaheadPicker, ZButton, errorText, typeColor, useAsyncAction } from '@zollify/ui';
 import { contributions } from '../boot';
 import {
   activeEventId,
+  allDiscounts,
   allProducts,
   availabilityFor,
   currentAccount,
@@ -23,11 +24,14 @@ import {
   setOnHand,
   shellConfirm,
   soldTotal,
+  tagGroups,
   upsertProduct,
   saveFile,
   visibleEvents,
 } from '@zollify/platform';
 import ProductThumb from '../components/ProductThumb.vue';
+import TagChips from '../components/TagChips.vue';
+import TagsModal from '../components/TagsModal.vue';
 
 /**
  * The catalogue - ZollTool's, grouped by type, edited in a sheet.
@@ -136,7 +140,7 @@ const borderAhead = computed(() => {
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase();
   let list = allProducts.value;
-  if (q) list = list.filter((p) => [p.title, p.sku, p.type, ...p.variants.flatMap((v) => [v.name, v.sku])].filter(Boolean).join(' ').toLowerCase().includes(q));
+  if (q) list = list.filter((p) => [p.title, p.sku, p.type, ...(p.tags ?? []), ...p.variants.flatMap((v) => [v.name, v.sku, ...(v.tags ?? [])])].filter(Boolean).join(' ').toLowerCase().includes(q));
   if (filter.value === 'low' && activeEventId.value) list = list.filter((p) => lowRows(p).length > 0);
   if (filter.value === 'customs') list = list.filter((p) => customsIssues(p).length > 0);
   if (filter.value === 'notForSale') list = list.filter((p) => !p.forSale);
@@ -192,7 +196,7 @@ async function runMerge(): Promise<void> {
   for (const p of sel) {
     const vid = crypto.randomUUID();
     const label = (mergeNames.value[p.id] || p.title || '(untitled)').trim();
-    variants.push({ id: vid, name: label, sku: p.sku, price: p.price, cost: p.cost, weightG: p.weightG, imageId: p.imageId });
+    variants.push({ id: vid, name: label, sku: p.sku, price: p.price, cost: p.cost, weightG: p.weightG, imageId: p.imageId, tags: p.tags });
     sources.push({ fromKey: p.id, toPid: primary.id, toVid: vid, title, variantLabel: label });
   }
   const merged: Product = { ...primary, title, variants, updatedAt: Date.now() };
@@ -270,6 +274,8 @@ interface VariantForm extends Variant {
   newImage?: File;
   previewUrl?: string;
   removeImage?: boolean;
+  /** The tags row is open: it shows by itself once the variant has a tag. */
+  showTags?: boolean;
 }
 const editing = ref(false);
 const editId = ref<string | null>(null);
@@ -294,6 +300,8 @@ const form = reactive({
   unlisted: false,
   onHand: 0,
   variants: [] as VariantForm[],
+  /** Tags the whole product carries; a variant's own are on the variant. */
+  tags: [] as string[],
   /** The artist this is consigned by; '' = the store's own stock. */
   consignorId: '',
 });
@@ -343,6 +351,7 @@ function resetForm(p?: Product): void {
     unlisted: p?.unlisted ?? false,
     onHand: p ? inStockFor(p.id, '') : 0,
     variants: (p?.variants ?? []).map((v) => ({ ...v, onHand: inStockFor(p!.id, v.id) })),
+    tags: [...(p?.tags ?? [])],
     consignorId: p?.consignorId ?? '',
   });
 }
@@ -411,6 +420,26 @@ function dropImage(): void {
 }
 function addVariant(): void {
   form.variants.push({ id: crypto.randomUUID(), name: '', onHand: 0 });
+}
+
+// ── Tags ────────────────────────────────────────────────────────────────────
+// A name the account's tag groups recognise fills its tag in as it is typed -
+// "A3" becomes a Large print - where it can be seen and taken off again. Only
+// ever added: a tag set or removed by hand is not second-guessed on each save.
+const managingTags = ref(false);
+const tagOptions = computed(() => knownTags(tagGroups.value, allProducts.value, allDiscounts.value));
+const withTags = (have: string[] | undefined, add: string[]): string[] => cleanTags([...(have ?? []), ...add]) ?? [];
+function tagVariant(v: VariantForm): void {
+  const add = suggestTags(tagGroups.value, form.type, v.name, 'variant').filter((t) => !form.tags.includes(t));
+  if (add.length) v.tags = withTags(v.tags, add);
+}
+function tagProduct(): void {
+  form.tags = withTags(form.tags, suggestTags(tagGroups.value, form.type, form.title, 'title'));
+}
+/** A group can be for some types only, so a new type can make the names mean something. */
+function tagAll(): void {
+  tagProduct();
+  form.variants.forEach(tagVariant);
 }
 async function pickVariantImage(v: VariantForm, e: Event): Promise<void> {
   const input = e.target as HTMLInputElement;
@@ -487,13 +516,14 @@ async function save(): Promise<void> {
     if (imageFile.value) imageId = await saveProductImage(productId, imageFile.value);
 
     const variants: Variant[] = [];
-    for (const { onHand: _o, newImage, previewUrl: _p, removeImage: rm, ...v } of form.variants) {
+    for (const { onHand: _o, newImage, previewUrl: _p, removeImage: rm, showTags: _s, ...v } of form.variants) {
       variants.push({
         ...v,
         name: v.name.trim(),
         sku: v.sku?.trim() || undefined,
         material: v.material?.trim() || undefined,
         price: num(v.price),
+        tags: cleanTags(v.tags),
         imageId: rm ? undefined : newImage ? await saveProductImage(productId, newImage) : v.imageId,
       });
     }
@@ -515,6 +545,7 @@ async function save(): Promise<void> {
       // Standard is the default, so only "reduced" is stored.
       taxClass: form.taxClass === 'reduced' ? 'reduced' : undefined,
       variants,
+      tags: cleanTags(form.tags),
       imageId,
       sortOrder: prior?.sortOrder ?? allProducts.value.length,
       updatedAt: Date.now(),
@@ -585,6 +616,7 @@ async function remove(product: Product): Promise<void> {
           </select>
         </div>
         <button v-if="canEdit && mergeCandidates.length > 1" type="button" class="quiet" aria-label="Merge products" @click="openMerge"><Icon name="layers" :size="14" /> <span class="label">Merge</span></button>
+        <button v-if="canEdit && allProducts.length" type="button" class="quiet" aria-label="Tags" @click="managingTags = true"><Icon name="tag" :size="14" /> <span class="label">Tags</span></button>
         <button v-if="canEdit && allProducts.length > 1" type="button" class="quiet" aria-label="Reorder products" @click="reordering = true"><Icon name="list-ordered" :size="14" /> <span class="label">Reorder</span></button>
       </div>
       <button v-if="canEdit" type="button" class="primary" @click="openNew"><Icon name="plus" :size="16" /> New product</button>
@@ -684,12 +716,12 @@ async function remove(product: Product): Promise<void> {
           </div>
         </div>
 
-        <label><span>Title</span><input v-model="form.title" type="text" required /></label>
+        <label><span>Title</span><input v-model="form.title" type="text" required @change="tagProduct" /></label>
         <div class="two">
           <label><span>SKU</span><span class="withbtn"><input v-model="form.sku" type="text" /><button type="button" class="quiet gen" title="Generate a SKU" @click="form.sku = generateSku()"><Icon name="sparkles" :size="14" /></button></span></label>
           <label>
             <span>Type</span>
-            <input v-model="form.type" type="text" list="zfy-type-suggestions" placeholder="Art Print" />
+            <input v-model="form.type" type="text" list="zfy-type-suggestions" placeholder="Art Print" @change="tagAll" />
             <datalist id="zfy-type-suggestions"><option v-for="t in types" :key="t" :value="t" /></datalist>
           </label>
         </div>
@@ -697,6 +729,11 @@ async function remove(product: Product): Promise<void> {
           <label><span>Price ({{ currency }})</span><input v-model="form.price" type="number" step="0.05" min="0" inputmode="decimal" /></label>
           <label><span>Weight (g)</span><input v-model="form.weightG" type="number" min="0" inputmode="numeric" /></label>
           <label v-if="!form.variants.length"><span>On hand</span><input v-model.number="form.onHand" type="number" min="0" inputmode="numeric" /></label>
+        </div>
+        <div class="field">
+          <span>Tags</span>
+          <TagChips v-model="form.tags" :options="tagOptions" label="Add a tag to the product" />
+          <small class="hint">What kind of item this is, for discounts across products - "Deskmat", say. {{ form.variants.length ? 'These apply to every variant; a size goes on the variant itself.' : '' }}</small>
         </div>
         <label><span>Price note</span><input v-model="form.priceNote" type="text" placeholder="Shown on the price sheet, e.g. “signed”" /></label>
         <label>
@@ -780,7 +817,7 @@ async function remove(product: Product): Promise<void> {
               <input type="file" accept="image/*" hidden @change="pickVariantImage(v, $event)" />
               <button v-if="v.previewUrl || (v.imageId && !v.removeImage)" type="button" class="rm" aria-label="Remove photo" @click.prevent.stop="dropVariantImage(v)"><Icon name="x" :size="10" /></button>
             </label>
-            <input v-model="v.name" type="text" placeholder="Name (A3)" aria-label="Variant name" />
+            <input v-model="v.name" type="text" placeholder="Name (A3)" aria-label="Variant name" @change="tagVariant(v)" />
             <span class="withbtn"><input v-model="v.sku" type="text" placeholder="SKU" aria-label="Variant SKU" /><button type="button" class="quiet gen" title="Generate a SKU" @click="v.sku = generateSku(v.name)"><Icon name="sparkles" :size="14" /></button></span>
             <input v-model="v.price" type="number" step="0.05" min="0" placeholder="Price" aria-label="Variant price" inputmode="decimal" />
             <input v-model.number="v.onHand" type="number" min="0" placeholder="On hand" aria-label="On hand" inputmode="numeric" />
@@ -788,9 +825,14 @@ async function remove(product: Product): Promise<void> {
               <label class="vunlisted" :title="`Leave ${v.name || 'this variant'} off price sheets and labels${customsOn ? ' and customs papers' : ''}`">
                 <input v-model="v.unlisted" type="checkbox" :aria-label="`Leave ${v.name || 'this variant'} off price sheets and labels${customsOn ? ' and customs papers' : ''}`" />
               </label>
+              <button type="button" class="quiet" :class="{ on: v.tags?.length }" title="Tag this variant" :aria-label="`Tag ${v.name || 'this variant'}`" :aria-expanded="Boolean(v.showTags || v.tags?.length)" @click="v.showTags = !v.showTags"><Icon name="tag" :size="12" /></button>
               <button v-if="customsOn && !isArtwork(form.type) && v.material === undefined" type="button" class="quiet" title="Override material for this variant" :aria-label="`Override material for ${v.name || 'this variant'}`" @click="v.material = ''"><Icon name="plus" :size="12" /></button>
               <button type="button" class="quiet" :aria-label="`Remove variant ${v.name || i + 1}`" @click="removeVariant(i)"><Icon name="x" :size="14" /></button>
             </span>
+            <div v-if="v.showTags || v.tags?.length" class="vtags">
+              <Icon name="tag" :size="12" />
+              <TagChips v-model="v.tags" :options="tagOptions" :label="`Add a tag to ${v.name || 'this variant'}`" />
+            </div>
             <div v-if="customsOn && v.material !== undefined" class="vmaterial">
               <input v-model="v.material" type="text" :placeholder="form.material || 'Material'" :aria-label="`Material override for ${v.name || 'this variant'}`" />
               <button type="button" class="quiet" title="Remove override - use the product's material" :aria-label="`Remove material override for ${v.name || 'this variant'}`" @click="v.material = undefined"><Icon name="x" :size="12" /></button>
@@ -809,6 +851,8 @@ async function remove(product: Product): Promise<void> {
         </div>
       </template>
     </ModalShell>
+
+    <TagsModal v-if="managingTags" @close="managingTags = false" />
   </section>
 </template>
 
@@ -868,15 +912,18 @@ label.inline { flex-direction: row; align-items: center; gap: .4rem; }
 .customs { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .6rem; }
 .customs summary { cursor: pointer; font-size: .875rem; font-weight: 600; }
 .toggles { display: flex; gap: 1rem; flex-wrap: wrap; }
-.variants { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .5rem; background: var(--zfy-bg, #f1f4f6); }
+/* min-width: a fieldset is as wide as its content by default, which pushed the rows out of the sheet. */
+.variants { border: 1px solid var(--zfy-line, #d6dde4); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .5rem; background: var(--zfy-bg, #f1f4f6); min-width: 0; }
 .variants legend { font-size: .85rem; font-weight: 600; padding: 0 .3rem; display: flex; align-items: center; gap: .6rem; }
 .add { color: var(--zfy-accent-ink, #0a5a4a); min-height: 2.2rem; padding: 0 .4rem; font-size: .78rem; }
-.variant { display: grid; grid-template-columns: 2.5rem 1fr 8rem 5.5rem 5rem auto; gap: .4rem; align-items: center; }
+.variant { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 8rem 5.5rem 5rem auto; gap: .4rem; align-items: center; }
+.variant > input { min-width: 0; }
 .withbtn { display: flex; align-items: center; gap: .2rem; }
 .withbtn input { flex: 1; min-width: 0; }
 .gen { min-height: 2.2rem; padding: .2rem .4rem; color: var(--zfy-muted, #5a6472); }
 .vbtns { display: flex; align-items: center; gap: .1rem; }
 .vbtns button { min-height: 2.2rem; min-width: 2.2rem; padding: .2rem; color: var(--zfy-muted, #5a6472); }
+.vbtns button.on { color: var(--zfy-accent-ink, #0a5a4a); }
 .vunlisted { display: grid; place-items: center; min-height: 2.2rem; min-width: 2.2rem; cursor: pointer; }
 .vunlisted input { margin: 0; cursor: pointer; }
 /* grid-column: 1/-1 wraps this onto its own full-width row below the rest
@@ -884,6 +931,9 @@ label.inline { flex-direction: row; align-items: center; gap: .4rem; }
    variant carries whether it needs an override or not. */
 .vmaterial { grid-column: 1 / -1; display: flex; align-items: center; gap: .3rem; padding-left: 2.9rem; }
 .vmaterial input { flex: 1; min-width: 0; }
+.vtags { grid-column: 1 / -1; display: flex; align-items: center; gap: .4rem; padding-left: 2.9rem; color: var(--zfy-muted, #5a6472); }
+.field { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
+.field small { color: var(--zfy-muted, #5a6472); font-size: .76rem; }
 .vmaterial button { min-height: 2.2rem; min-width: 2.2rem; padding: .2rem; color: var(--zfy-muted, #5a6472); }
 .vphoto { position: relative; width: 2.5rem; height: 2.5rem; cursor: pointer; }
 .vphoto img, .vphoto .ph { width: 2.5rem; height: 2.5rem; border-radius: 8px; object-fit: cover; }
@@ -897,7 +947,7 @@ label.inline { flex-direction: row; align-items: center; gap: .4rem; }
   .filterwrap .zfy-icon { display: none; }
 }
 @media (max-width: 640px) {
-  .variant { grid-template-columns: 2.5rem 1fr auto; }
+  .variant { grid-template-columns: 2.5rem minmax(0, 1fr) auto; }
   /* SKU lives in a .withbtn span, not a bare input, so name it too. */
   .variant > input:nth-of-type(n + 2), .variant > .withbtn { grid-column: 2 / span 1; }
 }

@@ -207,6 +207,31 @@ describe('computeRuleDiscounts', () => {
   });
 });
 
+describe('rules on tags', () => {
+  const tagged = (pid: string, vid: string | null, qty: number, unitPrice: number, tags: string[]): CartLine => ({ ...line(pid, vid, qty, unitPrice), tags });
+
+  it('pools tagged items across products, and leaves an untagged variant of the same product alone', () => {
+    const a3 = rule({ type: 'tiered', tags: ['A3'], tiers: [{ qty: 3, total: 105 }], tierContinue: true });
+    const lines = [tagged('sky', 'a3', 1, 40, ['A3']), tagged('sushi', '20x45', 1, 40, ['A3']), tagged('valley', '50x30', 1, 50, ['A3']), tagged('valley', '100x60', 1, 400, [])];
+    const [result] = computeRuleDiscounts(lines, [a3]);
+    expect(result!.amount).toBe(25); // 130 of prints for 105; the 400 one is not in it
+    expect(result!.lines).toEqual([0, 1, 2]);
+  });
+
+  it('applies a rule that has nothing but a tag, and none without the tag in the cart', () => {
+    const a3 = rule({ type: 'nth_pct', nth: 1, percent: 10, tags: ['A3'] });
+    expect(computeRuleDiscounts([tagged('sky', 'a3', 2, 40, ['A3'])], [a3])[0]!.amount).toBe(8);
+    expect(computeRuleDiscounts([line('sky', 'a3', 2, 40)], [a3])).toEqual([]);
+  });
+
+  it('takes a tag as one member of a combo', () => {
+    const set = rule({ type: 'combo', productIds: ['frame'], tags: ['A3'], comboDiscountAmount: 5 });
+    const lines = [line('frame', null, 2, 20), tagged('sky', 'a3', 1, 40, ['A3']), tagged('kyoto', 'a3', 2, 40, ['A3'])];
+    expect(computeRuleDiscounts(lines, [set])[0]!.amount).toBe(10); // two frames, three A3s: two sets
+    expect(computeRuleDiscounts([line('frame', null, 2, 20)], [set])).toEqual([]);
+  });
+});
+
 describe('computeCustomDiscount', () => {
   it('percent discount caps at 100%', () => {
     expect(computeCustomDiscount(80, { type: 'percent', value: 150, name: '' })).toBe(80);

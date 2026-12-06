@@ -23,6 +23,7 @@ import { loadTransactions, removeTestRows } from './transactions';
 import { TEST_CLEARED_AT_KEY, TEST_ENDED_RUNS_KEY } from './test-state';
 import { materializeMerge } from './merge';
 import { loadDiscounts } from './discounts';
+import { loadTagGroups } from './tags';
 import { claimClearedAt, loadInventory, rememberClaimCleared } from './inventory';
 import { loadSellLockSettings } from './sell-lock';
 import { base64ToBlob } from './images';
@@ -586,6 +587,7 @@ export async function syncNow(): Promise<SyncResult> {
           loadDiscounts(),
           loadInventory(),
           loadSellLockSettings().catch(() => undefined),
+          loadTagGroups().catch(() => undefined),
         ]);
       }
       await refreshPendingCount();

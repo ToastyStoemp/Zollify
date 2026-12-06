@@ -116,6 +116,8 @@ export interface Variant {
   /** Overrides Product.material for this variant only (e.g. one colourway is
    *  a different material) - falls back to the product's material when unset. */
   material?: string;
+  /** What kind of item this is across products ("A3", "Large") - see tags.ts. Discount rules can target a tag. */
+  tags?: string[];
 }
 
 export interface Product {
@@ -159,6 +161,8 @@ export interface Product {
   consignorName?: string;
   /** The artist's own product this was taken from, when it was imported from their linked catalogue. */
   consignorProductId?: string;
+  /** Tags every variant of the product carries (or the product itself, when it has none) - see tags.ts. */
+  tags?: string[];
   sortOrder: number;
   updatedAt: number;
   deletedAt?: number;
@@ -224,12 +228,18 @@ export interface DiscountRule {
   variantIds: string[];
   /** Product types (Product.type) the rule applies to - matches every product of that type. For type='combo', each entry is a required bundle member. */
   productTypes?: string[];
+  /**
+   * Tags the rule applies to (Product.tags, Variant.tags) - matches every item carrying one, in any product,
+   * so a newly tagged item joins the rule by itself. For type='combo', each entry is a required bundle member.
+   * An app from before tags does not know this field: a rule with nothing but tags is not applied there.
+   */
+  tags?: string[];
   buyQty?: number;
   freeQty?: number;
   nth?: number;
   percent?: number;
   tiers?: DiscountTier[];
-  /** For type='combo': flat amount off (base currency) per complete set - every productIds/variantIds/productTypes member needs qty >= 1. */
+  /** For type='combo': flat amount off (base currency) per complete set - every productIds/variantIds/productTypes/tags member needs qty >= 1. */
   comboDiscountAmount?: number;
   tierContinue?: boolean;
   /** Don't show the derived "+N" quick-add chips on POS product cards. */

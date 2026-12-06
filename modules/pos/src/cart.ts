@@ -1,7 +1,7 @@
 import { computed, reactive, ref } from 'vue';
 import type { SaleEvent, SaleLine, SaleLineRef, TillLine, TillLineInfo } from '@zollify/sdk';
 import type { CardRateSource, CardSettlement, SalesEvent } from '@zollify/shared';
-import { round2, toLocalPrice } from '@zollify/shared';
+import { round2, tagsOf, toLocalPrice } from '@zollify/shared';
 
 import { getProvider } from './payments/registry';
 import { testTerminalProvider } from './payments/test-terminal';
@@ -304,19 +304,23 @@ function localTierTotal(ruleId: string, index: number | string, baseTotal: numbe
  * long receipt, and that difference is exactly what gets noticed at cash-up.
  */
 const discountLines = computed<DiscountCartLine[]>(() =>
-  cart.lines.map((line) => ({
-    pid: line.productId,
-    vid: line.variantId,
-    title: line.name,
-    variantLabel: line.variantLabel,
-    type: line.type,
+  cart.lines.map((line) => {
     // Read live from the catalogue, so a cart started before an artist's
-    // discount began still gets it.
-    consignorId: sdk().data.products.get(line.productId)?.consignorId,
-    qty: line.qty,
-    unitPrice: line.unitPrice,
-    lineTotal: (Math.round(line.unitPrice * 100) * line.qty) / 100,
-  })),
+    // discount began - or before an item was tagged - still gets the rule.
+    const product = sdk().data.products.get(line.productId);
+    return {
+      pid: line.productId,
+      vid: line.variantId,
+      title: line.name,
+      variantLabel: line.variantLabel,
+      type: line.type,
+      consignorId: product?.consignorId,
+      tags: product ? tagsOf(product, line.variantId) : undefined,
+      qty: line.qty,
+      unitPrice: line.unitPrice,
+      lineTotal: (Math.round(line.unitPrice * 100) * line.qty) / 100,
+    };
+  }),
 );
 
 /**

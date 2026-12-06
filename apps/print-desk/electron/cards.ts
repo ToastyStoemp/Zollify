@@ -201,8 +201,18 @@ export function cardFor(product: Product, theme: string, id: string): CardDef {
   return { id, title: product.title, subtitle: '', theme, mascot: '', source: { types: [], items: [`${product.id}:`] }, labels: {}, hidden: [], notes: null };
 }
 
+/** A product's tags and, for a variant, its own. As tagsOf in @zollify/shared, which is TS source this process cannot load. */
+function tagsOf(p: Product, vid: string): string[] {
+  const variant = vid ? (p.variants ?? []).find((v) => v.id === vid) : undefined;
+  return [...(p.tags ?? []), ...(variant?.tags ?? [])];
+}
+const unitTags = (u: Unit): string[] => tagsOf(u.product, u.key.slice(u.product.id.length + 1));
+
 const touches = (rule: DiscountRule, u: Unit): boolean =>
-  rule.productIds?.includes(u.product.id) || (!!u.product.type && !!rule.productTypes?.includes(u.product.type)) || rule.variantIds?.includes(u.key);
+  rule.productIds?.includes(u.product.id) ||
+  (!!u.product.type && !!rule.productTypes?.includes(u.product.type)) ||
+  rule.variantIds?.includes(u.key) ||
+  (!!rule.tags?.length && unitTags(u).some((t) => rule.tags!.includes(t)));
 
 /**
  * A line's name. Each item goes by its variant when that is a size several of the card's
@@ -287,6 +297,7 @@ export function cardRows(def: Pick<CardDef, 'source' | 'notes'>, products: Produ
         ...(rule.productIds ?? []).map((id) => memberPrice(products, (p) => p.id === id, local)),
         ...(rule.variantIds ?? []).map((k) => memberPrice(products, (p, vid) => `${p.id}:${vid}` === k, local)),
         ...(rule.productTypes ?? []).map((t) => memberPrice(products, (p) => p.type === t, local)),
+        ...(rule.tags ?? []).map((t) => memberPrice(products, (p, vid) => tagsOf(p, vid).includes(t), local)),
       ];
       if (members.length && members.every((m) => m !== null)) {
         const off = local ? (local.tiers[`${rule.id}:combo`] ?? toLocal(rule.comboDiscountAmount ?? 0, local)) : (rule.comboDiscountAmount ?? 0);

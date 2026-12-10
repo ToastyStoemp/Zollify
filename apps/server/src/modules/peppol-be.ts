@@ -594,7 +594,8 @@ ${seller.name}
         return reply.code(201).send(
           newDraft(accountId, {
             currency: tx.currency,
-            buyer: customer ? PeppolPartySchema.parse(JSON.parse(customer.doc)) : PeppolPartySchema.parse({ name: 'Customer' }),
+            // A buyer not yet known is taken to be at home, not in Belgium whatever the seller's country.
+            buyer: customer ? PeppolPartySchema.parse(JSON.parse(customer.doc)) : PeppolPartySchema.parse({ name: 'Customer', country: settings.country }),
             lines,
             note: `Sale of ${localDay(tx.timestamp, PEPPOL_TZ)}, already paid at the till.`,
             deliveryDate: localDay(tx.timestamp, PEPPOL_TZ),
@@ -651,7 +652,7 @@ ${seller.name}
         const dup = earlier(accountId, req.body, from('order', order.id));
         if (dup) return reply.code(dup.code).send(dup.body);
         const customer = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ? AND id = ?').get(accountId, order.customerId) as { doc: string } | undefined;
-        const buyer = customer ? partyFromTradeCustomer(JSON.parse(customer.doc) as TradeCustomer) : PeppolPartySchema.parse({ name: 'Customer' });
+        const buyer = customer ? partyFromTradeCustomer(JSON.parse(customer.doc) as TradeCustomer) : PeppolPartySchema.parse({ name: 'Customer', country: settingsOf(db, accountId).country });
         const vat = defaultLineVat(settingsOf(db, accountId), buyer);
         return reply.code(201).send(
           newDraft(accountId, {

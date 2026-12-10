@@ -47,6 +47,8 @@ export const saveAccessPoint = (ap: { provider: string; apiKey: string; accountR
 
 export const loadCustomers = async (): Promise<Customer[]> => (await sdk().http.get<{ customers: Customer[] }>('customers')).customers;
 export const saveCustomer = (id: string, c: PeppolParty): Promise<{ customer: Customer }> => sdk().http.put(`customers/${encodeURIComponent(id)}`, c);
+/** The wholesale module's trade customers as invoice parties, to copy one over. */
+export const loadWholesaleCustomers = async (): Promise<PeppolParty[]> => (await sdk().http.get<{ customers: PeppolParty[] }>('wholesale-customers')).customers;
 export const deleteCustomer = (id: string): Promise<unknown> => sdk().http.del(`customers/${encodeURIComponent(id)}`);
 export const lookupPeppol = (scheme: string, id: string): Promise<{ registered: boolean | null; name: string | null; message?: string }> =>
   sdk().http.get(`lookup?scheme=${encodeURIComponent(scheme)}&id=${encodeURIComponent(id)}`);

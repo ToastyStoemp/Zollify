@@ -8,6 +8,7 @@ import {
   emptyPeppolSettings,
   localDay,
   PeppolStoredSettingsSchema,
+  partyFromTradeCustomer,
   peppolSellerFromProfile,
   peppolTotals,
   resolvePeppolSettings,
@@ -19,18 +20,20 @@ import {
   type PeppolParty,
   type PeppolSettings,
   type ArtistDetails,
+  type TradeCustomer,
   type Transaction,
 } from '@zollify/shared';
 import { makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule } from '@zollify/server-core';
 import { ACCESS_POINTS, AccessPointSchema, sendViaAccessPoint, type AccessPointConfig } from './peppol-access-points';
 
-/** A Belgian invoice is dated by the Belgian calendar, whatever the server's clock zone. */
+/** An invoice is dated by the seller's calendar, whatever the server's clock zone. Belgium and Germany keep the same time. */
 const PEPPOL_TZ = 'Europe/Brussels';
 
 /**
- * Belgian e-invoices over Peppol - the server half.
+ * Invoices (Belgium and Germany) - the server half. The module keeps the id
+ * it started with, 'peppol-be', so its data and addresses stay where they are.
  *
- * Documents live here rather than on devices because Belgian invoices need
+ * Documents live here rather than on devices because invoices need
  * one gap-free sequence: drafts carry no number, and issuing takes the next
  * one in a transaction, so two devices can never hand out the same number
  * and a discarded draft never leaves a hole. Once issued, an invoice is
@@ -210,6 +213,16 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
       });
 
       /**
+       * The wholesale module's trade customers, as invoice parties, to copy
+       * one over rather than type it again. Empty when there are none.
+       */
+      app.get('/wholesale-customers', async (req) => {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wholesale_customers'").get()) return { customers: [] };
+        const rows = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ?').all(who(req)) as { doc: string }[];
+        return { customers: rows.map((r) => JSON.parse(r.doc) as TradeCustomer).filter((c) => !c.archived).map(partyFromTradeCustomer) };
+      });
+
+      /**
        * Is this company on Peppol? Asks the public Peppol Directory. Only that
        * fixed host is ever contacted, with the identifier as a query value.
        */
@@ -293,7 +306,9 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
           const number = `${prefix ? `${prefix}-` : ''}${year}-${String(seq).padStart(4, '0')}`;
           // The structured reference carries the year, the kind and the sequence, so it is unique too.
           const reference = structuredReference(`${year.slice(2)}${found.doc.kind === 'credit' ? 9 : 1}${String(seq).padStart(7, '0')}`);
-          const doc: PeppolDocument = { ...found.doc, number, status: 'issued', paymentReference: found.doc.kind === 'credit' ? null : reference, issuedAt: Date.now(), updatedAt: Date.now() };
+          // The structured reference is Belgian; elsewhere the buyer quotes the invoice number.
+          const paymentReference = found.doc.kind === 'credit' ? null : settings.country === 'BE' ? reference : number;
+          const doc: PeppolDocument = { ...found.doc, number, status: 'issued', paymentReference, seller: settings, issuedAt: Date.now(), updatedAt: Date.now() };
           const xml = peppolUbl(doc, settings);
           saveDoc(db, accountId, doc, xml);
           return { doc, xml };
@@ -326,6 +341,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
           issueDate: localDay(now, PEPPOL_TZ),
           invoiceRef: { number: found.doc.number, issueDate: found.doc.issueDate },
           paymentReference: null,
+          seller: undefined,
           sentVia: undefined,
           createdAt: now,
           updatedAt: now,
@@ -353,6 +369,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         const found = docOf(db, accountId, req.params.id);
         if (!found) return reply.code(404).send({ error: 'not_found' });
         if (found.doc.status === 'draft' || !found.xml) return reply.code(409).send({ error: 'draft', message: 'Issue it first.' });
+        if (!found.doc.buyer.peppolId) return reply.code(400).send({ error: 'no_peppol_address', message: 'This buyer has no Peppol address - send them the invoice file instead.' });
         const ap = accessPointOf(accountId);
         if (!ap) return reply.code(400).send({ error: 'no_access_point', message: 'Set up a Peppol access point in the settings, or download the XML and upload it to yours.' });
         const result = await sendViaAccessPoint(ap, found.doc, found.xml);

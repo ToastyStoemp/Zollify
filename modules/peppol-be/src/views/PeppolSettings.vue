@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { emptyPeppolSettings, peppolOverrides, peppolSellerFromProfile, type PeppolSeller, type PeppolSettings } from '@zollify/shared';
 import { errorText, loadSettings, saveAccessPoint, saveSettings, type AccessPointInfo, type ProviderInfo } from '../api';
 import { sdk } from '../runtime';
 import PartyFields from './PartyFields.vue';
 
 /**
- * Settings → E-invoices (Peppol): numbering, payment details, the
+ * Settings → Invoices: numbering, payment details, the
  * small-business exemption, and the Peppol access point that sends your
  * invoices. Who the seller is comes from the Business profile; a field here is
  * only kept when invoices must differ from it, like the customs declarant.
@@ -17,6 +17,8 @@ const fromProfile = ref<PeppolSeller>(peppolSellerFromProfile(sdk().account()?.p
 const providers = ref<ProviderInfo[]>([]);
 const access = ref<AccessPointInfo | null>(null);
 const ap = reactive({ provider: '', apiKey: '', accountRef: '', sandbox: true });
+/** The seller's country: typed here, or the profile's. It picks the rules and the wording. */
+const country = computed(() => (settings.value.country || fromProfile.value.country || 'BE').toUpperCase());
 const error = ref<string | null>(null);
 const ok = ref<string | null>(null);
 
@@ -63,8 +65,8 @@ async function removeAp(): Promise<void> {
 
 <template>
   <section class="settings">
-    <h2>E-invoices for Belgium (Peppol)</h2>
-    <p class="hint">From 2026 Belgian businesses send each other invoices over Peppol. Fill in your details once; invoices are checked against the Peppol rules before they are issued.</p>
+    <h2>Invoices</h2>
+    <p class="hint">Fill in your details once; invoices are checked against your country's rules before they are issued. <template v-if="country === 'BE'">From 2026 Belgian businesses send each other invoices over Peppol.</template></p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="ok" class="ok">{{ ok }}</p>
 
@@ -76,19 +78,20 @@ async function removeAp(): Promise<void> {
     </p>
     <PartyFields v-model="settings" :profile="fromProfile" />
     <div class="grid">
-      <label><span>IBAN</span><input v-model="settings.iban" type="text" placeholder="BE68 5390 0754 7034" /></label>
+      <label v-if="country === 'DE'"><span>Steuernummer (if you have no USt-IdNr.)</span><input v-model="settings.taxNumber" type="text" placeholder="12/345/67890" /></label>
+      <label><span>IBAN</span><input v-model="settings.iban" type="text" :placeholder="country === 'DE' ? 'DE89 3704 0044 0532 0130 00' : 'BE68 5390 0754 7034'" /></label>
       <label><span>BIC (optional)</span><input v-model="settings.bic" type="text" /></label>
       <label><span>Invoice numbers start with</span><input v-model="settings.invoicePrefix" type="text" placeholder="INV" /></label>
       <label><span>Credit notes start with</span><input v-model="settings.creditPrefix" type="text" placeholder="CN" /></label>
       <label><span>Payment term (days)</span><input v-model.number="settings.paymentDays" type="number" min="0" max="365" /></label>
     </div>
     <p class="hint">Numbers run per year without gaps: {{ settings.invoicePrefix || '' }}{{ settings.invoicePrefix ? '-' : '' }}{{ new Date().getFullYear() }}-0001, -0002… A number is only taken when an invoice is issued, so discarded drafts leave no holes.</p>
-    <label class="check"><input v-model="settings.smallBusinessExempt" type="checkbox" /> <span><strong>Small-business VAT exemption</strong> (art. 56bis) - invoices carry no VAT and the legal mention</span></label>
+    <label class="check"><input v-model="settings.smallBusinessExempt" type="checkbox" /> <span><strong>Small-business VAT exemption</strong> ({{ country === 'DE' ? 'Kleinunternehmer, §19 UStG' : 'art. 56bis' }}) - invoices carry no VAT and the legal mention</span></label>
     <label class="block"><span>Note on every invoice (optional)</span><textarea v-model="settings.defaultNote" rows="2" placeholder="Payment terms, late-payment interest…" /></label>
     <button type="button" class="primary" @click="save">Save details</button>
 
     <h3>Sending</h3>
-    <p class="hint">Peppol invoices travel through an access point: a certified provider you have an account with, which also registers you to receive invoices (required too). Connect yours with its API key and Zollify sends issued invoices for you. With any other provider, download each invoice's XML and upload it there.</p>
+    <p class="hint">Peppol invoices travel through an access point: a certified provider you have an account with, which also registers you to receive invoices{{ country === 'BE' ? ' (required too)' : '' }}. Connect yours with its API key and Zollify sends issued invoices for you. With any other provider, download each invoice's XML and upload it there.</p>
     <p v-if="access" class="ok">Connected: {{ providers.find((p) => p.id === access!.provider)?.name ?? access.provider }}.</p>
     <div class="grid">
       <label>

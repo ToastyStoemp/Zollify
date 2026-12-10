@@ -210,3 +210,30 @@ describe('seller from the business profile', () => {
     expect((await call(token, 'PUT', '/settings', { peppolScheme: 'abc' })).statusCode).toBe(400);
   });
 });
+
+describe('a German business', () => {
+  it('issues to a consumer without Peppol, keeps the seller as issued, and has nothing to send', async () => {
+    const invite = await app.inject({ method: 'POST', url: '/api/invites', headers: auth(owner), payload: { newAccount: true } });
+    const reg = (await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'fuchs@peppol.test', password: PASSWORD, inviteCode: invite.json().code } })).json();
+    const token: string = reg.accessToken;
+    setEnabled(app.zollify.db, reg.user.accountId, 'peppol-be', true);
+    const put = await app.inject({ method: 'PUT', url: '/api/account/profile', headers: auth(token), payload: { artist: { companyName: 'Atelier Fuchs', street: 'Torstr. 1', postCodeCity: '10115 Berlin', countryOfOrigin: 'Germany', vatId: '12/345/67890' } } });
+    expect(put.statusCode, put.body).toBe(200);
+    await call(token, 'PUT', '/settings', { iban: 'DE89370400440532013000', smallBusinessExempt: true });
+
+    const body = { issueDate: '2026-10-06', deliveryDate: '2026-10-06', buyer: { name: 'Erika Muster', country: 'DE' }, lines: [{ description: 'Fox print', quantity: 1, unitPrice: 40, vatCategory: 'E', vatRate: 0 }] };
+    const draft = (await call(token, 'POST', '/documents', body)).json();
+    expect(draft.problems).toEqual([]);
+    const issued = await call(token, 'POST', `/documents/${draft.document.id}/issue`);
+    expect(issued.statusCode, issued.body).toBe(200);
+    const doc = issued.json().document;
+    // No Belgian structured reference: the buyer quotes the invoice number.
+    expect(doc).toMatchObject({ number: 'INV-2026-0001', paymentReference: 'INV-2026-0001', seller: { name: 'Atelier Fuchs', taxNumber: '12/345/67890', country: 'DE' } });
+    expect((await call(token, 'GET', `/documents/${doc.id}/xml`)).body).toContain('§19 UStG');
+    expect((await call(token, 'POST', `/documents/${doc.id}/send`)).json().error).toBe('no_peppol_address');
+    // The credit note is a new draft and takes its own seller when issued.
+    expect((await call(token, 'POST', `/documents/${doc.id}/credit`)).json().document.seller).toBeUndefined();
+    // No wholesale module on this server: nothing to copy.
+    expect((await call(token, 'GET', '/wholesale-customers')).json()).toEqual({ customers: [] });
+  });
+});

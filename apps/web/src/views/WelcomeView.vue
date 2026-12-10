@@ -49,7 +49,7 @@ const GUIDE: Record<string, { forWhom: string; recommended: boolean }> = {
   'shopify-sync': { forWhom: 'Only if you also run a Shopify store and want the catalogue matched against it.', recommended: false },
   migration: { forWhom: 'Only if you are moving from ZollTool. Import the backup once, then switch it off.', recommended: false },
   'peppol-be': {
-    forWhom: 'Belgian B2B invoices as Peppol e-invoices. Takes your name, address, VAT and enterprise number from the first step; you only add the access point and payment details.',
+    forWhom: 'Invoices and credit notes by the Belgian or German rules, with your saved customers; Belgian B2B invoices go out as Peppol e-invoices. Takes your name, address and VAT number from the first step; you only add payment details.',
     recommended: false,
   },
   'sme-scheme': {
@@ -369,7 +369,7 @@ const customsWanted = computed(() => CUSTOMS.some((c) => wanted.value.has(c.id))
  * ticked the wrong ones.
  */
 const COUNTRY_ONLY: Record<string, string[]> = {
-  'peppol-be': ['BE'],
+  'peppol-be': ['BE', 'DE'],
   economic: ['DK'],
   tax: ['DE'],
   'tax-deadlines': ['DE', ...EU_COUNTRIES_FOR_SME],

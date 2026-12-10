@@ -9,6 +9,7 @@ import {
   localDay,
   PeppolStoredSettingsSchema,
   blocking,
+  defaultLineVat,
   partyFromTradeCustomer,
   peppolSellerFromProfile,
   peppolTotals,
@@ -23,6 +24,8 @@ import {
   type PeppolSettings,
   type ArtistDetails,
   type TradeCustomer,
+  type Commission,
+  type WholesaleOrder,
   type Transaction,
 } from '@zollify/shared';
 import { erased, makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule, withoutCredentials, exportFileName, keptAsBooks, type BooksRecords, dayToMs } from '@zollify/server-core';
@@ -172,6 +175,38 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
     routes: (ctx: ModuleContext) => async (app) => {
       const { db } = ctx;
       const who = (req: Parameters<ModuleContext['identity']>[0]) => ctx.identity(req).accountId;
+      /** A table of another module, when that module is on this server. */
+      const hasTable = (name: string): boolean => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+      /** Saves a new draft invoice made from something else - a sale, an order, a commission, an earlier invoice. */
+      const newDraft = (accountId: string, from: Pick<PeppolDocument, 'currency' | 'buyer' | 'lines' | 'note'> & Partial<PeppolDocument>): { document: PeppolDocument; problems: ReturnType<typeof validatePeppol> } => {
+        const settings = settingsOf(db, accountId);
+        const now = Date.now();
+        const doc: PeppolDocument = {
+          buyerReference: '',
+          orderReference: '',
+          deliveryDate: localDay(now, PEPPOL_TZ),
+          saleId: null,
+          ...from,
+          kind: 'invoice',
+          issueDate: localDay(now, PEPPOL_TZ),
+          dueDate: localDay(now + settings.paymentDays * 86_400_000, PEPPOL_TZ),
+          invoiceRef: null,
+          id: randomUUID(),
+          number: null,
+          status: 'draft',
+          paymentReference: null,
+          createdAt: now,
+          updatedAt: now,
+          issuedAt: null,
+        };
+        delete doc.seller;
+        delete doc.sentVia;
+        saveDoc(db, accountId, doc);
+        return { document: doc, problems: validatePeppol(doc, settings) };
+      };
+      /** A price that includes VAT, as the net price an invoice line carries. */
+      const netOf = (gross: number, rate: number): number => Math.round((gross / (1 + rate / 100)) * 10000) / 10000;
+
       const accessPointOf = (accountId: string): AccessPointConfig | null => {
         const row = db.prepare('SELECT accessPoint FROM peppol_settings WHERE accountId = ?').get(accountId) as { accessPoint: string | null } | undefined;
         return row?.accessPoint ? box.decrypt<AccessPointConfig>(row.accessPoint) : null;
@@ -245,7 +280,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
        * one over rather than type it again. Empty when there are none.
        */
       app.get('/wholesale-customers', async (req) => {
-        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wholesale_customers'").get()) return { customers: [] };
+        if (!hasTable('wholesale_customers')) return { customers: [] };
         const rows = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ?').all(who(req)) as { doc: string }[];
         return { customers: rows.map((r) => JSON.parse(r.doc) as TradeCustomer).filter((c) => !c.archived).map(partyFromTradeCustomer) };
       });
@@ -462,7 +497,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
             description: i.variantLabel ? `${i.title} (${i.variantLabel})` : i.title,
             quantity: i.qty,
             unitCode: 'C62',
-            unitPrice: Math.round((gross / (1 + (category === 'S' ? rate : 0) / 100)) * 10000) / 10000,
+            unitPrice: netOf(gross, category === 'S' ? rate : 0),
             vatCategory: category,
             vatRate: category === 'S' ? rate : 0,
           };
@@ -471,30 +506,102 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         const customer = body.customerId
           ? (db.prepare('SELECT doc FROM peppol_customers WHERE accountId = ? AND id = ?').get(accountId, body.customerId) as { doc: string } | undefined)
           : undefined;
-        const now = Date.now();
-        const doc: PeppolDocument = {
-          kind: 'invoice',
-          issueDate: localDay(now, PEPPOL_TZ),
-          dueDate: localDay(now + settings.paymentDays * 86_400_000, PEPPOL_TZ),
-          currency: tx.currency,
-          buyer: customer ? PeppolPartySchema.parse(JSON.parse(customer.doc)) : PeppolPartySchema.parse({ name: 'Customer' }),
-          buyerReference: '',
-          orderReference: '',
-          lines,
-          note: `Sale of ${localDay(tx.timestamp, PEPPOL_TZ)}, already paid at the till.`,
-          deliveryDate: localDay(tx.timestamp, PEPPOL_TZ),
-          invoiceRef: null,
-          saleId: tx.id,
-          id: randomUUID(),
-          number: null,
-          status: 'draft',
-          paymentReference: null,
-          createdAt: now,
-          updatedAt: now,
-          issuedAt: null,
-        };
-        saveDoc(db, accountId, doc);
-        return reply.code(201).send({ document: doc, problems: validatePeppol(doc, settings) });
+        return reply.code(201).send(
+          newDraft(accountId, {
+            currency: tx.currency,
+            buyer: customer ? PeppolPartySchema.parse(JSON.parse(customer.doc)) : PeppolPartySchema.parse({ name: 'Customer' }),
+            lines,
+            note: `Sale of ${localDay(tx.timestamp, PEPPOL_TZ)}, already paid at the till.`,
+            deliveryDate: localDay(tx.timestamp, PEPPOL_TZ),
+            saleId: tx.id,
+          }),
+        );
+      });
+
+      // ── From an order, a commission, an earlier invoice ─────────────────
+
+      /**
+       * What an invoice can be made from besides a till sale: the wholesale
+       * module's orders and the commissions, newest first. Empty where the
+       * module is not on this server.
+       */
+      app.get('/sources', async (req) => {
+        const accountId = who(req);
+        const orders = hasTable('wholesale_orders')
+          ? (db.prepare("SELECT doc FROM wholesale_orders WHERE accountId = ? AND status NOT IN ('draft', 'cancelled') ORDER BY createdAt DESC LIMIT 40").all(accountId) as { doc: string }[]).map((r) => {
+              const o = JSON.parse(r.doc) as WholesaleOrder;
+              const c = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ? AND id = ?').get(accountId, o.customerId) as { doc: string } | undefined;
+              return { id: o.id, number: o.number, status: o.status, customer: c ? (JSON.parse(c.doc) as TradeCustomer).company : '', total: Math.round(o.lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0) * 100) / 100, currency: o.currency };
+            })
+          : [];
+        const commissions = hasTable('commissions')
+          ? (db.prepare('SELECT doc FROM commissions WHERE accountId = ? ORDER BY updatedAt DESC LIMIT 80').all(accountId) as { doc: string }[])
+              .map((r) => JSON.parse(r.doc) as Commission)
+              .filter((c) => c.status !== 'cancelled' && c.status !== 'requested' && !c.test)
+              .slice(0, 40)
+              .map((c) => {
+                const person = c.customerId ? (db.prepare('SELECT name FROM commission_customers WHERE accountId = ? AND id = ?').get(accountId, c.customerId) as { name: string } | undefined) : undefined;
+                return { id: c.id, title: c.title, status: c.status, customer: person?.name ?? '', total: c.price, currency: c.currency };
+              })
+          : [];
+        return { orders, commissions };
+      });
+
+      /**
+       * A draft invoice for a wholesale order: the trade customer as buyer,
+       * the order's lines at their trade prices, which are net of VAT.
+       */
+      app.post<{ Params: { id: string } }>('/from-order/:id', async (req, reply) => {
+        const accountId = who(req);
+        const row = hasTable('wholesale_orders') ? (db.prepare('SELECT doc FROM wholesale_orders WHERE accountId = ? AND id = ?').get(accountId, req.params.id) as { doc: string } | undefined) : undefined;
+        if (!row) return reply.code(404).send({ error: 'not_found', message: 'No such order.' });
+        const order = JSON.parse(row.doc) as WholesaleOrder;
+        if (order.status === 'cancelled') return reply.code(409).send({ error: 'cancelled', message: 'That order was cancelled.' });
+        const customer = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ? AND id = ?').get(accountId, order.customerId) as { doc: string } | undefined;
+        const buyer = customer ? partyFromTradeCustomer(JSON.parse(customer.doc) as TradeCustomer) : PeppolPartySchema.parse({ name: 'Customer' });
+        const vat = defaultLineVat(settingsOf(db, accountId), buyer);
+        return reply.code(201).send(
+          newDraft(accountId, {
+            currency: order.currency,
+            buyer,
+            lines: order.lines.map((l) => ({ description: [l.variantLabel ? `${l.title} (${l.variantLabel})` : l.title, l.sku].filter(Boolean).join(' - '), quantity: l.qty, unitCode: 'C62', unitPrice: l.unitPrice, ...vat })),
+            note: '',
+            orderReference: String(order.number),
+            ...(order.shippedAt ? { deliveryDate: localDay(order.shippedAt, PEPPOL_TZ) } : {}),
+          }),
+        );
+      });
+
+      /**
+       * A draft invoice for a commission: one line, the piece at its price.
+       * A commission's price is what the customer pays, VAT included.
+       */
+      app.post<{ Params: { id: string } }>('/from-commission/:id', async (req, reply) => {
+        const accountId = who(req);
+        const row = hasTable('commissions') ? (db.prepare('SELECT doc FROM commissions WHERE accountId = ? AND id = ?').get(accountId, req.params.id) as { doc: string } | undefined) : undefined;
+        if (!row) return reply.code(404).send({ error: 'not_found', message: 'No such commission.' });
+        const c = JSON.parse(row.doc) as Commission;
+        const customer = c.customerId ? (db.prepare('SELECT name, email FROM commission_customers WHERE accountId = ? AND id = ?').get(accountId, c.customerId) as { name: string; email: string } | undefined) : undefined;
+        const settings = settingsOf(db, accountId);
+        const buyer = PeppolPartySchema.parse({ name: customer?.name ?? 'Customer', email: customer?.email ?? '', country: settings.country });
+        const vat = defaultLineVat(settings, buyer);
+        return reply.code(201).send(
+          newDraft(accountId, {
+            currency: c.currency,
+            buyer,
+            lines: [{ description: c.title, quantity: 1, unitCode: 'C62', unitPrice: netOf(c.price, vat.vatRate), ...vat }],
+            note: '',
+          }),
+        );
+      });
+
+      /** A new draft with the buyer and lines of an earlier invoice - the same job again next month. */
+      app.post<{ Params: { id: string } }>('/documents/:id/copy', async (req, reply) => {
+        const found = docOf(db, who(req), req.params.id);
+        if (!found) return reply.code(404).send({ error: 'not_found' });
+        if (found.doc.kind !== 'invoice') return reply.code(409).send({ error: 'not_invoice', message: 'Only an invoice can be copied.' });
+        const { currency, buyer, lines, note, buyerReference, orderReference } = found.doc;
+        return reply.code(201).send(newDraft(who(req), { currency, buyer, lines, note, buyerReference, orderReference }));
       });
     },
   };

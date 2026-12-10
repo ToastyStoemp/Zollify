@@ -4,13 +4,18 @@ import { PeppolPartySchema, blocking, fmtPrice, localIsoDay, vatRatesFor, type P
 import { Icon, ModalShell } from '@zollify/ui';
 import {
   createDocument,
+  copyDocument,
   creditDocument,
   deleteDocument,
   documentPdf,
   documentXml,
   documentXrechnung,
   errorText,
+  fromCommission,
+  fromOrder,
   fromSale,
+  loadSources,
+  type InvoiceSource,
   issueDocument,
   loadCustomers,
   loadDocument,
@@ -245,14 +250,21 @@ const sales = computed(() =>
     .filter((t) => !t.revertedAt)
     .slice(0, 40),
 );
-async function invoiceSale(id: string): Promise<void> {
+/** Wholesale orders and commissions, asked for when the picker opens. */
+const sources = ref<{ orders: InvoiceSource[]; commissions: InvoiceSource[] }>({ orders: [], commissions: [] });
+async function pick(): Promise<void> {
+  picking.value = true;
+  sources.value = await loadSources().catch(() => ({ orders: [], commissions: [] }));
+}
+/** Opens the draft a source gave: from a sale, an order, a commission, or a copy of the open invoice. */
+async function draftFrom(make: () => Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>): Promise<void> {
   picking.value = false;
   try {
-    const r = await fromSale(id);
+    const r = await make();
     open.value = { doc: r.document, problems: r.problems };
     await refresh();
   } catch (err) {
-    sdk().ui.toast(errorText(err, 'Could not make an invoice from that sale.'), { kind: 'error' });
+    sdk().ui.toast(errorText(err, 'Could not make that invoice.'), { kind: 'error' });
   }
 }
 
@@ -269,7 +281,7 @@ const showCustomers = ref(false);
       </div>
       <span class="grow" />
       <button type="button" @click="showCustomers = true"><Icon name="users" :size="14" /> Customers</button>
-      <button type="button" :disabled="!ready" @click="picking = true"><Icon name="shopping-cart" :size="14" /> From a sale</button>
+      <button type="button" :disabled="!ready" @click="pick"><Icon name="shopping-cart" :size="14" /> From an order or sale</button>
       <button type="button" class="primary" :disabled="!ready" @click="newInvoice"><Icon name="plus" :size="14" /> New invoice</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -302,6 +314,7 @@ const showCustomers = ref(false);
       @issue="issue"
       @remove="remove"
       @credit="credit"
+      @copy="draftFrom(() => copyDocument(open!.doc.id))"
       @send="send"
       :preview="preview"
       @download="download"
@@ -312,11 +325,38 @@ const showCustomers = ref(false);
       @save-customer="saveAsCustomer"
     />
 
-    <ModalShell v-if="picking" title="Invoice a till sale" @close="picking = false">
+    <ModalShell v-if="picking" title="Make an invoice from" @close="picking = false">
+      <template v-if="sources.orders.length">
+        <h3>Wholesale orders</h3>
+        <p class="hint">The trade customer becomes the buyer; the lines carry the order's trade prices, without VAT.</p>
+        <ul class="sales">
+          <li v-for="o in sources.orders" :key="o.id">
+            <button type="button" @click="draftFrom(() => fromOrder(o.id))">
+              <span>Order {{ o.number }} · {{ o.status }}</span>
+              <span class="items">{{ o.customer }}</span>
+              <strong>{{ fmtPrice(o.total, o.currency) }}</strong>
+            </button>
+          </li>
+        </ul>
+      </template>
+      <template v-if="sources.commissions.length">
+        <h3>Commissions</h3>
+        <p class="hint">One line: the piece at its price, which includes VAT. Add the buyer's address next.</p>
+        <ul class="sales">
+          <li v-for="c in sources.commissions" :key="c.id">
+            <button type="button" @click="draftFrom(() => fromCommission(c.id))">
+              <span>{{ c.customer || 'Customer' }}</span>
+              <span class="items">{{ c.title }} · {{ c.status.replace('_', ' ') }}</span>
+              <strong>{{ fmtPrice(c.total, c.currency) }}</strong>
+            </button>
+          </li>
+        </ul>
+      </template>
+      <h3>Till sales</h3>
       <p class="hint">For a business customer who paid at the till and needs a proper invoice. The lines and VAT come from the sale; add the buyer next.</p>
       <ul class="sales">
         <li v-for="t in sales" :key="t.id">
-          <button type="button" @click="invoiceSale(t.id)">
+          <button type="button" @click="draftFrom(() => fromSale(t.id))">
             <span>{{ new Date(t.timestamp).toLocaleString() }}</span>
             <span class="items">{{ t.items.map((i) => `${i.qty} × ${i.title}`).join(', ') }}</span>
             <strong>{{ fmtPrice(t.total, t.currency) }}</strong>
@@ -352,7 +392,9 @@ header button { display: inline-flex; align-items: center; gap: .35rem; min-heig
 .pill.sent { background: var(--zfy-signal-soft, #e4ecf6); }
 .pill.paid { background: var(--zfy-accent-soft, #deeee9); color: var(--zfy-accent-ink, #0a5a4a); }
 .pill.late { background: var(--zfy-signal-soft, #f6e5df); color: var(--zfy-danger, #c6512f); }
-.sales { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; max-height: 60vh; overflow-y: auto; }
+h3 { margin: .9rem 0 .2rem; font-size: .9rem; }
+h3:first-child { margin-top: 0; }
+.sales { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; max-height: 40vh; overflow-y: auto; }
 .sales button { width: 100%; display: grid; grid-template-columns: 10rem 1fr auto; gap: .6rem; text-align: left; font-size: .84rem; padding: .5rem .6rem; }
 .sales .items { color: var(--zfy-muted, #5a6472); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 720px) { .row { grid-template-columns: 1fr auto; } .row .when { display: none; } }

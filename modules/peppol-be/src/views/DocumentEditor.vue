@@ -25,6 +25,8 @@ const emit = defineEmits<{
   issue: [input: PeppolDocumentInput];
   remove: [];
   credit: [];
+  /** A new draft with this invoice's buyer and lines. */
+  copy: [];
   send: [];
   download: [];
   /** Show or hide the PDF beside the form; a draft is saved first so the preview shows what is typed. */
@@ -157,6 +159,7 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
         </template>
         <template v-else>
           <button v-if="doc.kind === 'invoice'" type="button" class="quiet" @click="emit('credit')">Credit note</button>
+          <button v-if="doc.kind === 'invoice'" type="button" class="quiet" :disabled="busy" @click="emit('copy')">Copy</button>
           <span class="grow" />
           <button type="button" :class="{ on: preview }" @click="emit('preview', input())">Preview</button>
           <button type="button" @click="emit('pdf')">PDF</button>

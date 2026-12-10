@@ -64,7 +64,8 @@ export const issueDocument = (id: string): Promise<{ document: PeppolDocument }>
 export const creditDocument = (id: string): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/credit`);
 export const setStatus = (id: string, status: 'sent' | 'paid' | 'issued'): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/status`, { status });
 export const sendDocument = (id: string): Promise<{ document: PeppolDocument; reference: string | null }> => sdk().http.post(`documents/${encodeURIComponent(id)}/send`);
-export const emailDocument = (id: string, to: string): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/email`, { to });
+export const emailDocument = (id: string, mail: { to: string; message: string; copyToSelf: boolean }): Promise<{ document: PeppolDocument; copied: boolean }> =>
+  sdk().http.post(`documents/${encodeURIComponent(id)}/email`, mail);
 /** `again`: make another invoice although one was issued for it already. */
 export const fromSale = (saleId: string, again = false): Promise<{ document: PeppolDocument; problems: PeppolProblem[] }> => sdk().http.post(`from-sale/${encodeURIComponent(saleId)}`, { again });
 type Drafted = Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>;

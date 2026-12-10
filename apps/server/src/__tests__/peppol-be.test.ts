@@ -322,6 +322,14 @@ describe('an invoice from something else', () => {
     expect(mail.attachments![0]).toMatchObject({ filename: `${mailed.json().document.number}.pdf`, contentType: 'application/pdf' });
     expect(Buffer.from(mail.attachments![0]!.content as Uint8Array).subarray(0, 5).toString()).toBe('%PDF-');
     expect((await call(token, 'POST', `/documents/${piece.id}/email`, { to: 'not an address' })).statusCode).toBe(400);
+    // With words of the seller's own, and a copy to the seller.
+    await app.inject({ method: 'PUT', url: '/api/account/profile', headers: auth(token), payload: { artist: { companyName: 'Atelier Fuchs', street: 'Torstr. 1', postCodeCity: '10115 Berlin', countryOfOrigin: 'Germany', vatId: 'DE123456789', email: 'hallo@fuchs.test' } } });
+    const before = mails.length;
+    // The seller as issued had no address yet, so there is nobody to copy.
+    expect((await call(token, 'POST', `/documents/${piece.id}/email`, { message: 'Danke für den Auftrag!', copyToSelf: true })).json().copied).toBe(false);
+    expect(mails.length).toBe(before + 1);
+    expect(mails.at(-1)!.text).toContain('Danke für den Auftrag!');
+    expect(mails.at(-1)!.text).not.toContain('anbei');
 
     // Not twice by accident: asking again opens the same draft; once issued it takes "again" to make another.
     expect((await call(token, 'POST', '/from-order/o1')).json().document.id).toBe(home.id);
@@ -344,5 +352,12 @@ describe('an invoice from something else', () => {
     expect(copy).toMatchObject({ status: 'draft', number: null, paymentReference: null, saleId: null, orderReference: '7', lines: home.lines });
     expect(copy.id).not.toBe(issued.id);
     expect(copy.seller).toBeUndefined();
+    // Issued now that the seller has an address: the copy arrives there, marked as one.
+    await call(token, 'PUT', `/documents/${copy.id}`, { ...copy, buyer: { ...copy.buyer, email: 'a@laden.test' } });
+    await call(token, 'POST', `/documents/${copy.id}/issue`);
+    const count = mails.length;
+    expect((await call(token, 'POST', `/documents/${copy.id}/email`, { copyToSelf: true })).json().copied).toBe(true);
+    expect(mails.slice(count).map((m) => m.to)).toEqual(['a@laden.test', 'hallo@fuchs.test']);
+    expect(mails.at(-1)!.subject).toMatch(/^Copy: Rechnung /);
   });
 });

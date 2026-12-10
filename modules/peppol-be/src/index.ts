@@ -12,7 +12,7 @@ import { clearSdk, setSdk } from './runtime';
  */
 export default defineModule({
   id: 'peppol-be',
-  version: '0.6.0',
+  version: '0.7.0',
   sdk: '^0.1.0',
   title: 'Invoices',
   description: 'Issue invoices and credit notes by the Belgian or German rules, keep your customers, send over Peppol through your access point or download the UBL.',

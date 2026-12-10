@@ -133,7 +133,7 @@ const summary = (d: PeppolDocument) => ({
   sentVia: d.sentVia ?? null,
 });
 
-const EmailBody = z.object({ to: z.string().trim().max(254).default(''), message: z.string().trim().max(4000).default('') });
+const EmailBody = z.object({ to: z.string().trim().max(254).default(''), message: z.string().trim().max(4000).default(''), copyToSelf: z.boolean().default(false) });
 /** The few words of the mail an invoice travels in, in the invoice's language. */
 const MAIL_WORDS = {
   de: { invoice: 'Rechnung', credit: 'Rechnungskorrektur', from: 'von', text: (what: string) => `Guten Tag,
@@ -538,8 +538,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         const seller = found.doc.seller ?? settingsOf(db, accountId);
         const t = MAIL_WORDS[invoiceLanguage(found.doc, seller)];
         const what = `${found.doc.kind === 'credit' ? t.credit : t.invoice} ${found.doc.number}`;
-        const sent = await ctx.mail.send({
-          to,
+        const mail = {
           accountId,
           subject: `${what} ${t.from} ${seller.name}`,
           text: `${body.data.message || t.text(what)}
@@ -548,11 +547,14 @@ ${seller.name}
 `,
           ...(isPlainEmail(seller.email) ? { replyTo: seller.email } : {}),
           attachments: [{ filename: `${found.doc.number}.pdf`, content: await invoicePdf(found.doc, seller), contentType: 'application/pdf' }],
-        });
+        };
+        const sent = await ctx.mail.send({ ...mail, to });
+        // The seller's own copy is a courtesy: the invoice went out whether or not it arrives.
+        const copied = sent && body.data.copyToSelf && isPlainEmail(seller.email) ? await ctx.mail.send({ ...mail, to: seller.email, subject: `Copy: ${mail.subject}` }) : false;
         if (!sent) return reply.code(502).send({ error: 'send_failed', message: 'The email could not be sent - try again, or download the PDF and send it yourself.' });
         const doc: PeppolDocument = { ...found.doc, status: found.doc.status === 'paid' ? 'paid' : 'sent', sentVia: { provider: 'email', at: Date.now(), reference: to }, updatedAt: Date.now() };
         saveDoc(db, accountId, doc);
-        return { document: doc };
+        return { document: doc, copied };
       });
 
       /** A draft invoice from a sale at the till - a business customer who wants a proper invoice. */

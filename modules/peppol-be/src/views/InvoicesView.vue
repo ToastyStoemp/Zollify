@@ -221,17 +221,18 @@ async function sharePdf(): Promise<void> {
     sdk().ui.toast(errorText(err, 'Could not share the PDF.'), { kind: 'error' });
   }
 }
+/** The email being written for the open invoice; null while the form is closed. */
+const mailing = ref<{ to: string; message: string; copyToSelf: boolean } | null>(null);
 async function emailPdf(): Promise<void> {
   const d = open.value!.doc;
-  // ponytail: the browser's own prompt confirms and corrects the address; a form of its own when a message or a copy to yourself is wanted.
-  const to = window.prompt(`Email ${d.number} as a PDF to:`, d.buyer.email)?.trim();
-  if (!to) return;
+  const mail = mailing.value!;
   busy.value = true;
   try {
-    const r = await emailDocument(d.id, to);
+    const r = await emailDocument(d.id, { ...mail, to: mail.to.trim() });
+    mailing.value = null;
     open.value = { doc: r.document, problems: [] };
     await refresh();
-    sdk().ui.toast(`${d.number} sent to ${to}.`, { kind: 'success' });
+    sdk().ui.toast(`${d.number} sent to ${mail.to.trim()}${mail.copyToSelf && !r.copied ? ' - your own copy could not be sent' : ''}.`, { kind: 'success' });
   } catch (err) {
     sdk().ui.toast(errorText(err, 'Could not send the email.'), { kind: 'error' });
   } finally {
@@ -357,7 +358,7 @@ const showCustomers = ref(false);
       @preview="togglePreview"
       @pdf="savePdf"
       @share="sharePdf"
-      @email="emailPdf"
+      @email="mailing = { to: open!.doc.buyer.email, message: '', copyToSelf: false }"
       :email-enabled="emailEnabled"
       @xrechnung="saveXrechnung"
       @status="status"
@@ -404,6 +405,19 @@ const showCustomers = ref(false);
       </ul>
     </ModalShell>
 
+    <ModalShell v-if="mailing && open" :title="`Email ${open.doc.number}`" @close="mailing = null">
+      <form class="mail" @submit.prevent="emailPdf">
+        <p class="hint">The invoice goes as a PDF attachment. Replies come to your own address.</p>
+        <label><span>To</span><input v-model="mailing.to" type="email" required autocomplete="email" placeholder="buyer@example.com" /></label>
+        <label><span>Message (optional)</span><textarea v-model="mailing.message" rows="5" maxlength="4000" placeholder="Leave empty for a short standard text in the invoice's language." /></label>
+        <label v-if="settings?.email" class="check"><input v-model="mailing.copyToSelf" type="checkbox" /> <span>Send a copy to {{ settings.email }}</span></label>
+      </form>
+      <template #footer>
+        <button type="button" class="quiet" @click="mailing = null">Cancel</button>
+        <button type="button" class="primary" :disabled="busy || !mailing.to.trim()" @click="emailPdf">Send</button>
+      </template>
+    </ModalShell>
+
     <CustomersModal v-if="showCustomers" :customers="customers" :country="settings?.country ?? 'BE'" @close="showCustomers = false" @changed="customers = $event" />
   </section>
 </template>
@@ -419,6 +433,10 @@ header button { display: inline-flex; align-items: center; gap: .35rem; min-heig
 .seg button.on { background: var(--zfy-surface, #fff); color: var(--zfy-ink, #1a2230); font-weight: 600; }
 .error { margin: 0; color: var(--zfy-danger, #c6512f); }
 .warn { margin: 0; color: var(--zfy-warning-ink, #8a5a1e); }
+.mail { display: flex; flex-direction: column; gap: .6rem; }
+.mail label { display: flex; flex-direction: column; gap: .2rem; font-size: .84rem; }
+.mail label.check { flex-direction: row; align-items: center; gap: .4rem; }
+.mail textarea { resize: vertical; }
 .hint { margin: 0 0 .5rem; color: var(--zfy-muted, #5a6472); font-size: .84rem; }
 .empty { margin: 0; padding: 1.5rem; text-align: center; color: var(--zfy-muted, #5a6472); border: 1px dashed var(--zfy-line, #d6dde4); border-radius: 12px; }
 .list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 12px; background: var(--zfy-surface, #fff); overflow: hidden; }

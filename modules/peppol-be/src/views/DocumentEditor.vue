@@ -148,7 +148,9 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
       </dl>
     </div>
     <template v-if="preview" #side>
-      <iframe class="pdf" :src="preview" title="Invoice preview" />
+      <!-- For looking only: the viewer's bar, with its save and print buttons, stays off. An issued invoice has its own PDF button. -->
+      <!-- ponytail: hides the bar in Chromium's and Safari's viewer; Firefox ignores it. Draw the pages to a canvas if that has to hold everywhere. -->
+      <iframe class="pdf" :src="preview + '#toolbar=0&navpanes=0'" title="Invoice preview" />
     </template>
     <template #footer>
       <div class="footer">

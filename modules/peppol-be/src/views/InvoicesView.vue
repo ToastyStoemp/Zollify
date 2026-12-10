@@ -197,8 +197,9 @@ async function togglePreview(input: PeppolDocumentInput): Promise<void> {
   const d = open.value!.doc.status === 'draft' ? await save(input) : open.value!.doc;
   if (!d) return;
   try {
+    // The preview is for looking only: where the page cannot show it, nothing is saved in its place.
     if (canPreviewInPage()) await loadPreview(d.id);
-    else await savePdf();
+    else sdk().ui.toast('The preview needs a wider screen.' + (d.status === 'draft' ? '' : ' Use PDF to get the file.'));
   } catch (err) {
     sdk().ui.toast(errorText(err, 'Could not make the PDF.'), { kind: 'error' });
   }

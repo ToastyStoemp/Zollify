@@ -80,7 +80,11 @@ const rateOf = (c: Cluster): number => (c.isOnlineCluster ? 0 : vatRateFor(c.cou
  */
 function voucherBlock(doc: jsPDF, y: number, name: string, income: boolean, lines: [string, string][]): number {
   const a = sdk().account()?.profile.artist;
-  const me = [a?.companyName || a?.fullName, a?.street, a?.postCodeCity, a?.vatId ? `Steuernummer / USt-IdNr.: ${a.vatId}` : ''].filter(Boolean) as string[];
+  // Lexware books an upload as income only when the issuer's name, VAT id or IBAN matches the company it knows,
+  // so the id stands alone under the one label it has: a VAT id starts with the country's letters, a tax number does not.
+  const id = (a?.vatId ?? '').replace(/\s+/g, '');
+  const taxId = id ? (/^[A-Za-z]{2}/.test(id) ? `USt-IdNr.: ${id.toUpperCase()}` : `Steuernummer: ${a!.vatId}`) : '';
+  const me = [a?.companyName || a?.fullName, a?.street, a?.postCodeCity, taxId].filter(Boolean) as string[];
   doc.setProperties({ title: name });
   doc.setFontSize(9).setTextColor(0, 0, 0);
   let ly = y;

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildGateway, setEnabled, type MailMessage } from '@zollify/server-core';
 import type { PeppolDocument } from '@zollify/shared';
 import { peppolServerModule } from '../modules/peppol-be';
+import { pushOps, sale } from './account-fixture';
 
 /**
  * Belgian e-invoices: numbers must run without gaps and never repeat, an
@@ -359,5 +360,35 @@ describe('an invoice from something else', () => {
     expect((await call(token, 'POST', `/documents/${copy.id}/email`, { copyToSelf: true })).json().copied).toBe(true);
     expect(mails.slice(count).map((m) => m.to)).toEqual(['a@laden.test', 'hallo@fuchs.test']);
     expect(mails.at(-1)!.subject).toMatch(/^Copy: Rechnung /);
+  });
+
+  it('drafts from a till sale: net prices, the buyer at home, once', async () => {
+    const invite = await app.inject({ method: 'POST', url: '/api/invites', headers: auth(owner), payload: { newAccount: true } });
+    const reg = (await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'kasse@peppol.test', password: PASSWORD, inviteCode: invite.json().code } })).json();
+    const token: string = reg.accessToken;
+    setEnabled(app.zollify.db, reg.user.accountId, 'peppol-be', true);
+    await app.inject({ method: 'PUT', url: '/api/account/profile', headers: auth(token), payload: { artist: { companyName: 'Atelier Fuchs', street: 'Torstr. 1', postCodeCity: '10115 Berlin', countryOfOrigin: 'Germany', vatId: 'DE123456789' } } });
+    const now = Date.now();
+    await pushOps(app, { accountId: reg.user.accountId, userId: reg.user.id, email: 'kasse@peppol.test', headers: auth(token) }, [
+      ['k1', 'tx.create', sale('sale-1', now, 'cash', [['Print', 2, 11.9]])],
+      ['k2', 'tx.create', sale('sale-2', now + 1, 'cash', [['Pin', 1, 3]])],
+      ['k3', 'tx.revert', { id: 'sale-2', revertedAt: now + 2 }],
+    ]);
+
+    const made = await call(token, 'POST', '/from-sale/sale-1');
+    expect(made.statusCode, made.body).toBe(201);
+    const draft: PeppolDocument = made.json().document;
+    // The till took 11.90 with 19 % in it; the invoice line carries 10.00 and the rate.
+    expect(draft.lines).toEqual([expect.objectContaining({ description: 'Print', quantity: 2, unitPrice: 10, vatCategory: 'S', vatRate: 19 })]);
+    // Nobody named the buyer: a German seller's customer is taken to be German, not Belgian.
+    expect(draft.buyer).toMatchObject({ name: 'Customer', country: 'DE' });
+    expect(draft).toMatchObject({ status: 'draft', saleId: 'sale-1', currency: 'EUR' });
+
+    // Asked again, the same draft comes back; nothing is made twice.
+    const again = await call(token, 'POST', '/from-sale/sale-1');
+    expect(again.statusCode).toBe(200);
+    expect(again.json().document.id).toBe(draft.id);
+    expect((await call(token, 'POST', '/from-sale/sale-2')).statusCode).toBe(409);
+    expect((await call(token, 'POST', '/from-sale/nope')).statusCode).toBe(404);
   });
 });

@@ -296,7 +296,7 @@ describe('an invoice from something else', () => {
     const sources = (await call(token, 'GET', '/sources')).json();
     expect(sources.orders.map((o: { number: number }) => o.number)).toEqual([8, 7]);
     expect(sources.orders[1]).toMatchObject({ customer: 'Laden de', total: 80 });
-    expect(sources.commissions).toEqual([{ id: 'c1', title: 'Portrait', status: 'ready', customer: 'Erika Muster', total: 119, currency: 'EUR' }]);
+    expect(sources.commissions).toEqual([{ id: 'c1', title: 'Portrait', status: 'ready', customer: 'Erika Muster', total: 119, currency: 'EUR', invoiced: null }]);
 
     // Trade prices are net: the home customer gets the standard rate on top.
     const home = (await call(token, 'POST', '/from-order/o1')).json().document;
@@ -323,8 +323,22 @@ describe('an invoice from something else', () => {
     expect(Buffer.from(mail.attachments![0]!.content as Uint8Array).subarray(0, 5).toString()).toBe('%PDF-');
     expect((await call(token, 'POST', `/documents/${piece.id}/email`, { to: 'not an address' })).statusCode).toBe(400);
 
+    // Not twice by accident: asking again opens the same draft; once issued it takes "again" to make another.
+    expect((await call(token, 'POST', '/from-order/o1')).json().document.id).toBe(home.id);
+    expect((await call(token, 'GET', '/sources')).json().orders[1].invoiced).toBe('draft');
+    const first = (await call(token, 'POST', `/documents/${home.id}/issue`)).json().document;
+    const second = await call(token, 'POST', '/from-order/o1');
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({ error: 'already_invoiced', documentId: home.id, number: first.number });
+    expect((await call(token, 'GET', '/sources')).json().orders[1]).toMatchObject({ invoiced: first.number, status: 'invoiced' });
+    const another = await call(token, 'POST', '/from-order/o1', { again: true });
+    expect(another.statusCode).toBe(201);
+    expect(another.json().document.id).not.toBe(home.id);
+    // A copy is its own invoice: it does not stand for the order.
+    expect((await call(token, 'POST', `/documents/${home.id}/copy`)).json().document.source).toBeUndefined();
+
     // A copy of an issued invoice is a fresh draft: no number, nothing of the old issue.
-    const issued = (await call(token, 'POST', `/documents/${home.id}/issue`)).json().document;
+    const issued = first;
     expect(issued.number).toBeTruthy();
     const copy = (await call(token, 'POST', `/documents/${issued.id}/copy`)).json().document;
     expect(copy).toMatchObject({ status: 'draft', number: null, paymentReference: null, saleId: null, orderReference: '7', lines: home.lines });

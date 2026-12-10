@@ -65,8 +65,8 @@ export const creditDocument = (id: string): Promise<{ document: PeppolDocument }
 export const setStatus = (id: string, status: 'sent' | 'paid' | 'issued'): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/status`, { status });
 export const sendDocument = (id: string): Promise<{ document: PeppolDocument; reference: string | null }> => sdk().http.post(`documents/${encodeURIComponent(id)}/send`);
 export const emailDocument = (id: string, to: string): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/email`, { to });
-export const fromSale = (saleId: string, customerId?: string): Promise<{ document: PeppolDocument; problems: PeppolProblem[] }> =>
-  sdk().http.post(`from-sale/${encodeURIComponent(saleId)}`, customerId ? { customerId } : {});
+/** `again`: make another invoice although one was issued for it already. */
+export const fromSale = (saleId: string, again = false): Promise<{ document: PeppolDocument; problems: PeppolProblem[] }> => sdk().http.post(`from-sale/${encodeURIComponent(saleId)}`, { again });
 type Drafted = Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>;
 /** What an invoice can be made from besides a till sale; empty lists where the module is off. */
 export interface InvoiceSource {
@@ -78,10 +78,12 @@ export interface InvoiceSource {
   customer: string;
   total: number;
   currency: string;
+  /** The invoice already made from it: its number, or "draft". */
+  invoiced: string | null;
 }
 export const loadSources = (): Promise<{ orders: InvoiceSource[]; commissions: InvoiceSource[] }> => sdk().http.get('sources');
-export const fromOrder = (id: string): Drafted => sdk().http.post(`from-order/${encodeURIComponent(id)}`);
-export const fromCommission = (id: string): Drafted => sdk().http.post(`from-commission/${encodeURIComponent(id)}`);
+export const fromOrder = (id: string, again = false): Drafted => sdk().http.post(`from-order/${encodeURIComponent(id)}`, { again });
+export const fromCommission = (id: string, again = false): Drafted => sdk().http.post(`from-commission/${encodeURIComponent(id)}`, { again });
 export const copyDocument = (id: string): Drafted => sdk().http.post(`documents/${encodeURIComponent(id)}/copy`);
 /** The invoice PDF (Factur-X: the invoice data travels inside it), as a file to show or save. */
 export async function documentPdf(id: string): Promise<{ filename: string; blob: Blob }> {

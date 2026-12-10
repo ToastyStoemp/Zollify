@@ -228,6 +228,20 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         saveDoc(db, accountId, doc);
         return { document: doc, problems: validatePeppol(doc, settings) };
       };
+      /**
+       * Before a sale, an order or a commission becomes an invoice: is there
+       * one already? A draft of it is opened again rather than made twice; an
+       * issued one stops the request, until the caller says `again` - a
+       * second invoice is sometimes right (the first was credited).
+       */
+      const earlier = (accountId: string, body: unknown, made: (d: PeppolDocument) => boolean): { code: number; body: object } | null => {
+        if ((body as { again?: boolean } | null)?.again) return null;
+        const docs = docsOf(db, accountId).filter((d) => d.kind === 'invoice' && made(d));
+        const draft = docs.find((d) => d.status === 'draft');
+        if (draft) return { code: 200, body: { document: draft, problems: validatePeppol(draft, settingsOf(db, accountId)) } };
+        return docs[0] ? { code: 409, body: { error: 'already_invoiced', message: `Already invoiced as ${docs[0].number}.`, documentId: docs[0].id, number: docs[0].number } } : null;
+      };
+      const from = (kind: 'order' | 'commission', id: string) => (d: PeppolDocument): boolean => d.source?.kind === kind && d.source.id === id;
       /** A price that includes VAT, as the net price an invoice line carries. */
       const netOf = (gross: number, rate: number): number => Math.round((gross / (1 + rate / 100)) * 10000) / 10000;
 
@@ -401,6 +415,14 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
           return { doc, xml };
         }).immediate();
         if (!issued) return reply.code(409).send({ error: 'issued', message: 'Already issued.' });
+        // A shipped wholesale order is now invoiced - the step its own screen offers next.
+        const source = issued.doc.source;
+        if (source?.kind === 'order' && issued.doc.kind === 'invoice' && hasTable('wholesale_orders')) {
+          const row = db.prepare('SELECT doc FROM wholesale_orders WHERE accountId = ? AND id = ?').get(accountId, source.id) as { doc: string } | undefined;
+          const order = row ? (JSON.parse(row.doc) as WholesaleOrder) : null;
+          if (order?.status === 'shipped')
+            db.prepare('UPDATE wholesale_orders SET status = ?, doc = ? WHERE accountId = ? AND id = ?').run('invoiced', JSON.stringify({ ...order, status: 'invoiced', updatedAt: Date.now() }), accountId, source.id);
+        }
         return { document: issued.doc };
       });
 
@@ -546,6 +568,8 @@ ${seller.name}
         const tx = (reduceTransactions(ops, reduceMerges(ops)) as Transaction[]).find((t) => t.id === req.params.saleId);
         if (!tx) return reply.code(404).send({ error: 'not_found', message: 'No such sale.' });
         if (tx.revertedAt || tx.revertedBy) return reply.code(409).send({ error: 'reverted', message: 'That sale was reverted.' });
+        const dup = earlier(accountId, req.body, (d) => d.saleId === tx.id);
+        if (dup) return reply.code(dup.code).send(dup.body);
         const settings = settingsOf(db, accountId);
         // Till prices include VAT; an invoice line carries the net price and the rate.
         const lines: PeppolLine[] = tx.items.map((i, n) => {
@@ -586,11 +610,17 @@ ${seller.name}
        */
       app.get('/sources', async (req) => {
         const accountId = who(req);
+        // What each was invoiced as: its number, or "draft" while it is one.
+        const invoices = docsOf(db, accountId).filter((d) => d.kind === 'invoice' && d.source);
+        const invoiced = (kind: 'order' | 'commission', id: string): string | null => {
+          const d = invoices.filter(from(kind, id));
+          return d.length ? (d.find((x) => x.number)?.number ?? 'draft') : null;
+        };
         const orders = hasTable('wholesale_orders')
           ? (db.prepare("SELECT doc FROM wholesale_orders WHERE accountId = ? AND status NOT IN ('draft', 'cancelled') ORDER BY createdAt DESC LIMIT 40").all(accountId) as { doc: string }[]).map((r) => {
               const o = JSON.parse(r.doc) as WholesaleOrder;
               const c = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ? AND id = ?').get(accountId, o.customerId) as { doc: string } | undefined;
-              return { id: o.id, number: o.number, status: o.status, customer: c ? (JSON.parse(c.doc) as TradeCustomer).company : '', total: Math.round(o.lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0) * 100) / 100, currency: o.currency };
+              return { id: o.id, number: o.number, status: o.status, customer: c ? (JSON.parse(c.doc) as TradeCustomer).company : '', total: Math.round(o.lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0) * 100) / 100, currency: o.currency, invoiced: invoiced('order', o.id) };
             })
           : [];
         const commissions = hasTable('commissions')
@@ -600,7 +630,7 @@ ${seller.name}
               .slice(0, 40)
               .map((c) => {
                 const person = c.customerId ? (db.prepare('SELECT name FROM commission_customers WHERE accountId = ? AND id = ?').get(accountId, c.customerId) as { name: string } | undefined) : undefined;
-                return { id: c.id, title: c.title, status: c.status, customer: person?.name ?? '', total: c.price, currency: c.currency };
+                return { id: c.id, title: c.title, status: c.status, customer: person?.name ?? '', total: c.price, currency: c.currency, invoiced: invoiced('commission', c.id) };
               })
           : [];
         return { orders, commissions };
@@ -616,6 +646,8 @@ ${seller.name}
         if (!row) return reply.code(404).send({ error: 'not_found', message: 'No such order.' });
         const order = JSON.parse(row.doc) as WholesaleOrder;
         if (order.status === 'cancelled') return reply.code(409).send({ error: 'cancelled', message: 'That order was cancelled.' });
+        const dup = earlier(accountId, req.body, from('order', order.id));
+        if (dup) return reply.code(dup.code).send(dup.body);
         const customer = db.prepare('SELECT doc FROM wholesale_customers WHERE accountId = ? AND id = ?').get(accountId, order.customerId) as { doc: string } | undefined;
         const buyer = customer ? partyFromTradeCustomer(JSON.parse(customer.doc) as TradeCustomer) : PeppolPartySchema.parse({ name: 'Customer' });
         const vat = defaultLineVat(settingsOf(db, accountId), buyer);
@@ -626,6 +658,7 @@ ${seller.name}
             lines: order.lines.map((l) => ({ description: [l.variantLabel ? `${l.title} (${l.variantLabel})` : l.title, l.sku].filter(Boolean).join(' - '), quantity: l.qty, unitCode: 'C62', unitPrice: l.unitPrice, ...vat })),
             note: '',
             orderReference: String(order.number),
+            source: { kind: 'order', id: order.id },
             ...(order.shippedAt ? { deliveryDate: localDay(order.shippedAt, PEPPOL_TZ) } : {}),
           }),
         );
@@ -640,6 +673,8 @@ ${seller.name}
         const row = hasTable('commissions') ? (db.prepare('SELECT doc FROM commissions WHERE accountId = ? AND id = ?').get(accountId, req.params.id) as { doc: string } | undefined) : undefined;
         if (!row) return reply.code(404).send({ error: 'not_found', message: 'No such commission.' });
         const c = JSON.parse(row.doc) as Commission;
+        const dup = earlier(accountId, req.body, from('commission', c.id));
+        if (dup) return reply.code(dup.code).send(dup.body);
         const customer = c.customerId ? (db.prepare('SELECT name, email FROM commission_customers WHERE accountId = ? AND id = ?').get(accountId, c.customerId) as { name: string; email: string } | undefined) : undefined;
         const settings = settingsOf(db, accountId);
         const buyer = PeppolPartySchema.parse({ name: customer?.name ?? 'Customer', email: customer?.email ?? '', country: settings.country });
@@ -650,6 +685,7 @@ ${seller.name}
             buyer,
             lines: [{ description: c.title, quantity: 1, unitCode: 'C62', unitPrice: netOf(c.price, vat.vatRate), ...vat }],
             note: '',
+            source: { kind: 'commission', id: c.id },
           }),
         );
       });

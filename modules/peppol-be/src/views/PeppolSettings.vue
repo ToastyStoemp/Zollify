@@ -79,6 +79,7 @@ async function removeAp(): Promise<void> {
     <PartyFields v-model="settings" :profile="fromProfile" />
     <div class="grid">
       <label v-if="country === 'DE'"><span>Steuernummer (if you have no USt-IdNr.)</span><input v-model="settings.taxNumber" type="text" placeholder="12/345/67890" /></label>
+      <label><span>Telephone (an XRechnung needs one)</span><input v-model="settings.phone" type="tel" placeholder="As on your Business profile" /></label>
       <label><span>IBAN</span><input v-model="settings.iban" type="text" :placeholder="country === 'DE' ? 'DE89 3704 0044 0532 0130 00' : 'BE68 5390 0754 7034'" /></label>
       <label><span>BIC (optional)</span><input v-model="settings.bic" type="text" /></label>
       <label><span>Invoice numbers start with</span><input v-model="settings.invoicePrefix" type="text" placeholder="INV" /></label>

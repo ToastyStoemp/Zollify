@@ -15,6 +15,11 @@ import type { TradeCustomer } from './wholesale';
 
 export const PEPPOL_CUSTOMIZATION_ID = 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0';
 export const PEPPOL_PROFILE_ID = 'urn:fdc:peppol.eu:2017:poacc:billing:01:1.0';
+/** XRechnung 3.0, the German CIUS of EN 16931: the same UBL under its own name, with a few fields made mandatory. */
+export const XRECHNUNG_CUSTOMIZATION_ID = 'urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0';
+/** The EN 16931 profile of Factur-X / ZUGFeRD: the invoice as UN/CEFACT CII, carried inside the PDF. */
+export const FACTURX_GUIDELINE_ID = 'urn:cen.eu:en16931:2017';
+export type UblProfile = 'peppol' | 'xrechnung';
 
 // ── Belgian numbers ─────────────────────────────────────────────────────────
 
@@ -95,7 +100,10 @@ export const PeppolPartySchema = z.object({
   /** Where the party receives Peppol documents: scheme and identifier, e.g. 0208 + 0123456789. */
   peppolScheme: z.string().trim().regex(/^\d{4}$/).default('0208'),
   peppolId: z.string().trim().max(60).default(''),
+  /** The language their invoice PDF is written in; blank follows the seller's country. */
+  language: z.enum(['', 'de', 'en', 'nl', 'fr']).default(''),
 });
+export type InvoiceLanguage = Exclude<PeppolParty['language'], ''>;
 export type PeppolParty = z.infer<typeof PeppolPartySchema>;
 
 /**
@@ -124,6 +132,8 @@ export function partyFromTradeCustomer(c: Pick<TradeCustomer, 'company' | 'email
 export const PeppolSettingsSchema = PeppolPartySchema.extend({
   /** German Steuernummer, for a seller without a USt-IdNr (§14 UStG asks for one of the two). */
   taxNumber: z.string().trim().max(30).default(''),
+  /** A number the buyer can call about an invoice - XRechnung asks for one. */
+  phone: z.string().trim().max(40).default(''),
   iban: z.string().trim().max(40).default(''),
   bic: z.string().trim().max(15).default(''),
   invoicePrefix: z.string().trim().max(12).regex(/^[\w-]*$/).default('INV'),
@@ -380,7 +390,7 @@ const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;',
 const amt = (n: number): string => r2(n).toFixed(2);
 const qty = (n: number): string => String(Math.round(n * 10000) / 10000);
 
-function party(p: PeppolParty, role: 'supplier' | 'customer', vatOverride?: string | null, taxNumber = ''): string {
+function party(p: PeppolParty, role: 'supplier' | 'customer', vatOverride?: string | null, taxNumber = '', phone = ''): string {
   const vat = vatOverride ?? (p.country === 'BE' ? (normaliseBelgianVat(p.vatNumber) ?? p.vatNumber) : p.vatNumber);
   const companyId = p.companyId ? (p.country === 'BE' ? enterpriseDigits(p.companyId) : p.companyId) : '';
   const tag = role === 'supplier' ? 'cac:AccountingSupplierParty' : 'cac:AccountingCustomerParty';
@@ -398,7 +408,7 @@ ${p.street ? `        <cbc:StreetName>${esc(p.street)}</cbc:StreetName>\n` : ''}
 ${vat ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(vat)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}${taxNumber ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(taxNumber)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>FC</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}      <cac:PartyLegalEntity>
         <cbc:RegistrationName>${esc(p.name)}</cbc:RegistrationName>
 ${companyId ? `        <cbc:CompanyID${p.country === 'BE' ? ' schemeID="0208"' : ''}>${esc(companyId)}</cbc:CompanyID>\n` : ''}      </cac:PartyLegalEntity>
-${p.email ? `      <cac:Contact><cbc:ElectronicMail>${esc(p.email)}</cbc:ElectronicMail></cac:Contact>\n` : ''}    </cac:Party>
+${p.email || phone ? `      <cac:Contact>${role === 'supplier' ? `<cbc:Name>${esc(p.name)}</cbc:Name>` : ''}${phone ? `<cbc:Telephone>${esc(phone)}</cbc:Telephone>` : ''}${p.email ? `<cbc:ElectronicMail>${esc(p.email)}</cbc:ElectronicMail>` : ''}</cac:Contact>\n` : ''}    </cac:Party>
   </${tag}>
 `;
 }
@@ -411,8 +421,28 @@ ${category === 'O' ? '' : `          <cbc:Percent>${qty(rate)}</cbc:Percent>\n`}
         </${tag}>`;
 }
 
-/** The document as Peppol BIS Billing 3.0 UBL: an Invoice (380) or a CreditNote (381). */
-export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings): string {
+/**
+ * What keeps an invoice from being an XRechnung, beyond what issuing already
+ * checked: the fields the German CIUS makes mandatory (BR-DE rules).
+ */
+export function xrechnungProblems(doc: PeppolDocumentInput, seller: PeppolSettings): PeppolProblem[] {
+  const out: PeppolProblem[] = [];
+  const add = (rule: string, message: string): void => void out.push({ rule, message });
+  const b = doc.buyer;
+  if (!doc.buyerReference) add('BR-DE-15', "The buyer's reference is missing - for a public authority its Leitweg-ID, otherwise the reference the buyer gave.");
+  if (!seller.phone || seller.phone.replace(/\D/g, '').length < 3) add('BR-DE-6', 'Your telephone number is missing (Settings).');
+  if (!seller.email) add('BR-DE-7', 'Your email address is missing (Settings).');
+  if (!seller.city || !seller.postalCode) add('BR-DE-3', 'Your postcode and city are missing (Settings).');
+  if (!b.city || !b.postalCode) add('BR-DE-8', "The buyer's postcode and city are missing.");
+  if (!b.peppolId && !b.email) add('BR-DE-31', "The buyer's email or Peppol address is missing - an XRechnung must say where the buyer receives it.");
+  return out;
+}
+
+/**
+ * The document as EN 16931 UBL: an Invoice (380) or a CreditNote (381), as
+ * Peppol BIS Billing 3.0 or - the same invoice under another name - XRechnung.
+ */
+export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings, profile: UblProfile = 'peppol'): string {
   const credit = doc.kind === 'credit';
   const root = credit ? 'CreditNote' : 'Invoice';
   const totals = peppolTotals(doc.lines);
@@ -456,17 +486,17 @@ export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings): string {
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <${root} xmlns="urn:oasis:names:specification:ubl:schema:xsd:${root}-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
-  <cbc:CustomizationID>${PEPPOL_CUSTOMIZATION_ID}</cbc:CustomizationID>
+  <cbc:CustomizationID>${profile === 'xrechnung' ? XRECHNUNG_CUSTOMIZATION_ID : PEPPOL_CUSTOMIZATION_ID}</cbc:CustomizationID>
   <cbc:ProfileID>${PEPPOL_PROFILE_ID}</cbc:ProfileID>
   <cbc:ID>${esc(doc.number ?? 'DRAFT')}</cbc:ID>
   <cbc:IssueDate>${doc.issueDate}</cbc:IssueDate>
 ${!credit && doc.dueDate ? `  <cbc:DueDate>${doc.dueDate}</cbc:DueDate>\n` : ''}  <cbc:${root}TypeCode>${credit ? '381' : '380'}</cbc:${root}TypeCode>
 ${note ? `  <cbc:Note>${esc(note)}</cbc:Note>\n` : ''}  <cbc:DocumentCurrencyCode>${cur}</cbc:DocumentCurrencyCode>
-${doc.buyerReference ? `  <cbc:BuyerReference>${esc(doc.buyerReference)}</cbc:BuyerReference>\n` : ''}${doc.orderReference ? `  <cac:OrderReference><cbc:ID>${esc(doc.orderReference)}</cbc:ID></cac:OrderReference>\n` : ''}${credit && doc.invoiceRef ? `  <cac:BillingReference>\n    <cac:InvoiceDocumentReference>\n      <cbc:ID>${esc(doc.invoiceRef.number)}</cbc:ID>\n      <cbc:IssueDate>${doc.invoiceRef.issueDate}</cbc:IssueDate>\n    </cac:InvoiceDocumentReference>\n  </cac:BillingReference>\n` : ''}${party(seller, 'supplier', sellerVat(seller), seller.taxNumber)}${party(doc.buyer, 'customer')}${
+${doc.buyerReference ? `  <cbc:BuyerReference>${esc(doc.buyerReference)}</cbc:BuyerReference>\n` : ''}${doc.orderReference ? `  <cac:OrderReference><cbc:ID>${esc(doc.orderReference)}</cbc:ID></cac:OrderReference>\n` : ''}${credit && doc.invoiceRef ? `  <cac:BillingReference>\n    <cac:InvoiceDocumentReference>\n      <cbc:ID>${esc(doc.invoiceRef.number)}</cbc:ID>\n      <cbc:IssueDate>${doc.invoiceRef.issueDate}</cbc:IssueDate>\n    </cac:InvoiceDocumentReference>\n  </cac:BillingReference>\n` : ''}${party(seller, 'supplier', sellerVat(seller), seller.taxNumber, seller.phone)}${party(doc.buyer, 'customer')}${
     deliveryDate
-      ? `  <cac:Delivery>\n    <cbc:ActualDeliveryDate>${deliveryDate}</cbc:ActualDeliveryDate>\n${intraEu ? `    <cac:DeliveryLocation>\n      <cac:Address>\n        <cac:Country><cbc:IdentificationCode>${esc(doc.buyer.country)}</cbc:IdentificationCode></cac:Country>\n      </cac:Address>\n    </cac:DeliveryLocation>\n` : ''}  </cac:Delivery>\n`
+      ? `  <cac:Delivery>\n    <cbc:ActualDeliveryDate>${deliveryDate}</cbc:ActualDeliveryDate>\n${intraEu ? `    <cac:DeliveryLocation>\n      <cac:Address>\n${doc.buyer.city ? `        <cbc:CityName>${esc(doc.buyer.city)}</cbc:CityName>\n` : ''}${doc.buyer.postalCode ? `        <cbc:PostalZone>${esc(doc.buyer.postalCode)}</cbc:PostalZone>\n` : ''}        <cac:Country><cbc:IdentificationCode>${esc(doc.buyer.country)}</cbc:IdentificationCode></cac:Country>\n      </cac:Address>\n    </cac:DeliveryLocation>\n` : ''}  </cac:Delivery>\n`
       : ''
-  }${seller.iban ? `  <cac:PaymentMeans>
+  }${!seller.iban && profile === 'xrechnung' ? `  <cac:PaymentMeans><cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>${doc.paymentReference ? `<cbc:PaymentID>${esc(doc.paymentReference)}</cbc:PaymentID>` : ''}</cac:PaymentMeans>\n` : ''}${seller.iban ? `  <cac:PaymentMeans>
     <cbc:PaymentMeansCode name="Credit transfer">30</cbc:PaymentMeansCode>
 ${doc.paymentReference ? `    <cbc:PaymentID>${esc(doc.paymentReference)}</cbc:PaymentID>\n` : ''}    <cac:PayeeFinancialAccount>
       <cbc:ID>${esc(seller.iban.replace(/\s+/g, '').toUpperCase())}</cbc:ID>
@@ -485,3 +515,95 @@ ${subtotals}  </cac:TaxTotal>
 ${lines}</${root}>
 `;
 }
+
+// ── CII (Factur-X / ZUGFeRD) ────────────────────────────────────────────────
+
+const d102 = (iso: string): string => `<udt:DateTimeString format="102">${iso.replace(/-/g, '')}</udt:DateTimeString>`;
+
+function ciiParty(tag: string, p: PeppolParty, vat: string | null, taxNumber = '', phone = ''): string {
+  const companyId = p.companyId ? (p.country === 'BE' ? enterpriseDigits(p.companyId) : p.companyId) : '';
+  const supplier = tag === 'ram:SellerTradeParty';
+  const uri = p.peppolId ? { scheme: p.peppolScheme, id: p.peppolScheme === '0208' ? enterpriseDigits(p.peppolId) : p.peppolId } : p.email ? { scheme: 'EM', id: p.email } : null;
+  return `      <${tag}>
+${supplier && !vat && !companyId && taxNumber ? `        <ram:ID>${esc(taxNumber)}</ram:ID>\n` : ''}        <ram:Name>${esc(p.name)}</ram:Name>
+${companyId ? `        <ram:SpecifiedLegalOrganization><ram:ID${p.country === 'BE' ? ' schemeID="0208"' : ''}>${esc(companyId)}</ram:ID></ram:SpecifiedLegalOrganization>\n` : ''}${
+    supplier && (phone || p.email)
+      ? `        <ram:DefinedTradeContact><ram:PersonName>${esc(p.name)}</ram:PersonName>${phone ? `<ram:TelephoneUniversalCommunication><ram:CompleteNumber>${esc(phone)}</ram:CompleteNumber></ram:TelephoneUniversalCommunication>` : ''}${p.email ? `<ram:EmailURIUniversalCommunication><ram:URIID>${esc(p.email)}</ram:URIID></ram:EmailURIUniversalCommunication>` : ''}</ram:DefinedTradeContact>\n`
+      : ''
+  }        <ram:PostalTradeAddress>${p.postalCode ? `<ram:PostcodeCode>${esc(p.postalCode)}</ram:PostcodeCode>` : ''}${p.street ? `<ram:LineOne>${esc(p.street)}</ram:LineOne>` : ''}${p.city ? `<ram:CityName>${esc(p.city)}</ram:CityName>` : ''}<ram:CountryID>${esc(p.country)}</ram:CountryID></ram:PostalTradeAddress>
+${uri ? `        <ram:URIUniversalCommunication><ram:URIID schemeID="${esc(uri.scheme)}">${esc(uri.id)}</ram:URIID></ram:URIUniversalCommunication>\n` : ''}${vat ? `        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${esc(vat)}</ram:ID></ram:SpecifiedTaxRegistration>\n` : ''}${taxNumber ? `        <ram:SpecifiedTaxRegistration><ram:ID schemeID="FC">${esc(taxNumber)}</ram:ID></ram:SpecifiedTaxRegistration>\n` : ''}      </${tag}>
+`;
+}
+
+/**
+ * The document as UN/CEFACT Cross Industry Invoice in the EN 16931 profile -
+ * the XML a Factur-X / ZUGFeRD PDF carries. The same figures as the UBL, in
+ * the other syntax the standard allows.
+ */
+export function invoiceCii(doc: PeppolDocument, seller: PeppolSettings): string {
+  const credit = doc.kind === 'credit';
+  const totals = peppolTotals(doc.lines);
+  const small = seller.smallBusinessExempt;
+  const notes = [doc.note, seller.defaultNote, small ? smallBusinessMention(seller.country) : ''].filter(Boolean);
+  const intraEu = doc.lines.some((l) => l.vatCategory === 'K');
+  const deliveryDate = doc.deliveryDate ?? (intraEu ? doc.issueDate : undefined);
+  const buyerVat = doc.buyer.country === 'BE' ? (normaliseBelgianVat(doc.buyer.vatNumber) ?? doc.buyer.vatNumber) : doc.buyer.vatNumber;
+  const reasonOf = (category: VatCategory): Reason | undefined => (category === 'E' ? { code: '', text: small ? smallBusinessMention(seller.country) : 'Exempt from VAT' } : REASONS[rulesOf(seller.country)][category]);
+
+  const lines = doc.lines
+    .map(
+      (l, i) => `    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>${i + 1}</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct><ram:Name>${esc(l.description.slice(0, 200))}</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement><ram:NetPriceProductTradePrice><ram:ChargeAmount>${l.unitPrice.toFixed(Math.max(2, (String(l.unitPrice).split('.')[1] ?? '').length))}</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="${esc(l.unitCode)}">${qty(l.quantity)}</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>${l.vatCategory}</ram:CategoryCode>${l.vatCategory === 'O' ? '' : `<ram:RateApplicablePercent>${qty(l.vatCategory === 'S' ? l.vatRate : 0)}</ram:RateApplicablePercent>`}</ram:ApplicableTradeTax>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>${amt(totals.lines[i]!)}</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>
+`,
+    )
+    .join('');
+
+  const taxes = totals.breakdown
+    .map((g) => {
+      const reason = g.category !== 'S' && g.category !== 'Z' ? reasonOf(g.category) : undefined;
+      return `      <ram:ApplicableTradeTax><ram:CalculatedAmount>${amt(g.tax)}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>${reason ? `<ram:ExemptionReason>${esc(reason.text)}</ram:ExemptionReason>` : ''}<ram:BasisAmount>${amt(g.taxable)}</ram:BasisAmount><ram:CategoryCode>${g.category}</ram:CategoryCode>${reason?.code ? `<ram:ExemptionReasonCode>${reason.code}</ram:ExemptionReasonCode>` : ''}${g.category === 'O' ? '' : `<ram:RateApplicablePercent>${qty(g.rate)}</ram:RateApplicablePercent>`}</ram:ApplicableTradeTax>
+`;
+    })
+    .join('');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100" xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100">
+  <rsm:ExchangedDocumentContext>
+    <ram:GuidelineSpecifiedDocumentContextParameter><ram:ID>${FACTURX_GUIDELINE_ID}</ram:ID></ram:GuidelineSpecifiedDocumentContextParameter>
+  </rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument>
+    <ram:ID>${esc(doc.number ?? 'DRAFT')}</ram:ID>
+    <ram:TypeCode>${credit ? '381' : '380'}</ram:TypeCode>
+    <ram:IssueDateTime>${d102(doc.issueDate)}</ram:IssueDateTime>
+${notes.map((n) => `    <ram:IncludedNote><ram:Content>${esc(n)}</ram:Content></ram:IncludedNote>\n`).join('')}  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+${lines}    <ram:ApplicableHeaderTradeAgreement>
+${doc.buyerReference ? `      <ram:BuyerReference>${esc(doc.buyerReference)}</ram:BuyerReference>\n` : ''}${ciiParty('ram:SellerTradeParty', seller, sellerVat(seller), seller.taxNumber, seller.phone)}${ciiParty('ram:BuyerTradeParty', doc.buyer, buyerVat || null)}${doc.orderReference ? `      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>${esc(doc.orderReference)}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>\n` : ''}    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeDelivery>
+${intraEu ? `      <ram:ShipToTradeParty><ram:PostalTradeAddress>${doc.buyer.postalCode ? `<ram:PostcodeCode>${esc(doc.buyer.postalCode)}</ram:PostcodeCode>` : ''}${doc.buyer.city ? `<ram:CityName>${esc(doc.buyer.city)}</ram:CityName>` : ''}<ram:CountryID>${esc(doc.buyer.country)}</ram:CountryID></ram:PostalTradeAddress></ram:ShipToTradeParty>\n` : ''}${deliveryDate ? `      <ram:ActualDeliverySupplyChainEvent><ram:OccurrenceDateTime>${d102(deliveryDate)}</ram:OccurrenceDateTime></ram:ActualDeliverySupplyChainEvent>\n` : ''}    </ram:ApplicableHeaderTradeDelivery>
+    <ram:ApplicableHeaderTradeSettlement>
+${doc.paymentReference ? `      <ram:PaymentReference>${esc(doc.paymentReference)}</ram:PaymentReference>\n` : ''}      <ram:InvoiceCurrencyCode>${esc(doc.currency)}</ram:InvoiceCurrencyCode>
+${seller.iban ? `      <ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>58</ram:TypeCode><ram:PayeePartyCreditorFinancialAccount><ram:IBANID>${esc(seller.iban.replace(/\s+/g, '').toUpperCase())}</ram:IBANID><ram:AccountName>${esc(seller.name)}</ram:AccountName></ram:PayeePartyCreditorFinancialAccount>${seller.bic ? `<ram:PayeeSpecifiedCreditorFinancialInstitution><ram:BICID>${esc(seller.bic)}</ram:BICID></ram:PayeeSpecifiedCreditorFinancialInstitution>` : ''}</ram:SpecifiedTradeSettlementPaymentMeans>\n` : ''}${taxes}${!credit && doc.dueDate ? `      <ram:SpecifiedTradePaymentTerms><ram:Description>Payable by ${doc.dueDate}</ram:Description><ram:DueDateDateTime>${d102(doc.dueDate)}</ram:DueDateDateTime></ram:SpecifiedTradePaymentTerms>\n` : ''}      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:LineTotalAmount>${amt(totals.lineExtension)}</ram:LineTotalAmount>
+        <ram:TaxBasisTotalAmount>${amt(totals.taxExclusive)}</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="${esc(doc.currency)}">${amt(totals.tax)}</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>${amt(totals.taxInclusive)}</ram:GrandTotalAmount>
+        <ram:DuePayableAmount>${amt(totals.payable)}</ram:DuePayableAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+${credit && doc.invoiceRef ? `      <ram:InvoiceReferencedDocument><ram:IssuerAssignedID>${esc(doc.invoiceRef.number)}</ram:IssuerAssignedID><ram:FormattedIssueDateTime><qdt:DateTimeString format="102">${doc.invoiceRef.issueDate.replace(/-/g, '')}</qdt:DateTimeString></ram:FormattedIssueDateTime></ram:InvoiceReferencedDocument>\n` : ''}    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>
+`;
+}
+
+/** Why a VAT category carries no VAT on this seller's invoices, for the printed invoice. */
+export const exemptionText = (category: VatCategory, seller: Pick<PeppolSettings, 'country' | 'smallBusinessExempt'>): string =>
+  category === 'E' ? (seller.smallBusinessExempt ? smallBusinessMention(seller.country) : '') : (REASONS[rulesOf(seller.country)][category]?.text ?? '');

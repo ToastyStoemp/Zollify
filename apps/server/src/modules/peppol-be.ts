@@ -16,6 +16,7 @@ import {
   peppolUbl,
   structuredReference,
   validatePeppol,
+  xrechnungProblems,
   type PeppolDocument,
   type PeppolLine,
   type PeppolParty,
@@ -25,6 +26,7 @@ import {
   type Transaction,
 } from '@zollify/shared';
 import { erased, makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule, withoutCredentials, exportFileName, keptAsBooks, type BooksRecords, dayToMs } from '@zollify/server-core';
+import { invoicePdf } from './invoice-pdf';
 import { ACCESS_POINTS, AccessPointSchema, sendViaAccessPoint, type AccessPointConfig } from './peppol-access-points';
 
 /** An invoice is dated by the seller's calendar, whatever the server's clock zone. Belgium and Germany keep the same time. */
@@ -350,6 +352,30 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         const xml = found.xml ?? peppolUbl(found.doc, settingsOf(db, who(req)));
         const name = (found.doc.number ?? 'draft').replace(/[^\w-]+/g, '-');
         return reply.header('content-type', 'application/xml; charset=utf-8').header('content-disposition', `attachment; filename="${name}.xml"`).send(xml);
+      });
+
+      /**
+       * The invoice as a PDF with the invoice data inside it (Factur-X /
+       * ZUGFeRD). Drawn from the seller as issued, so it always says what the
+       * issued invoice said; a draft is marked as one. Sent as base64: the
+       * module's HTTP client carries JSON and text.
+       */
+      app.get<{ Params: { id: string } }>('/documents/:id/pdf', async (req, reply) => {
+        const found = docOf(db, who(req), req.params.id);
+        if (!found) return reply.code(404).send({ error: 'not_found' });
+        const bytes = await invoicePdf(found.doc, found.doc.seller ?? settingsOf(db, who(req)));
+        return { filename: `${(found.doc.number ?? 'draft').replace(/[^\w-]+/g, '-')}.pdf`, pdf: Buffer.from(bytes).toString('base64') };
+      });
+
+      /** The invoice as an XRechnung (UBL), or what it lacks to be one. */
+      app.get<{ Params: { id: string } }>('/documents/:id/xrechnung', async (req, reply) => {
+        const found = docOf(db, who(req), req.params.id);
+        if (!found) return reply.code(404).send({ error: 'not_found' });
+        const seller = found.doc.seller ?? settingsOf(db, who(req));
+        const problems = xrechnungProblems(found.doc, seller);
+        if (problems.length) return reply.code(422).send({ error: 'invalid', message: 'This invoice cannot be an XRechnung as it is.', problems });
+        const name = (found.doc.number ?? 'draft').replace(/[^\w-]+/g, '-');
+        return reply.header('content-type', 'application/xml; charset=utf-8').header('content-disposition', `attachment; filename="${name}-xrechnung.xml"`).send(peppolUbl(found.doc, seller, 'xrechnung'));
       });
 
       /** A draft credit note correcting an issued invoice, with its lines to adjust. */

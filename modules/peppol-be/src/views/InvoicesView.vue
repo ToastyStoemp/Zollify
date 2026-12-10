@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { PeppolPartySchema, blocking, fmtPrice, localIsoDay, vatRatesFor, type PeppolDocument, type PeppolDocumentInput, type PeppolProblem, type PeppolSettings } from '@zollify/shared';
 import { Icon, ModalShell } from '@zollify/ui';
 import {
   createDocument,
   creditDocument,
   deleteDocument,
+  documentPdf,
   documentXml,
+  documentXrechnung,
   errorText,
   fromSale,
   issueDocument,
@@ -166,6 +168,61 @@ async function download(): Promise<void> {
   const xml = await documentXml(d.id);
   await sdk().ui.saveFile(`${(d.number ?? 'draft').replace(/[^\w-]+/g, '-')}.xml`, xml, 'application/xml');
 }
+// ── PDF: beside the form, or as a file ──────────────────────────────────────
+/** An object URL of the open document's PDF while the preview is shown. */
+const preview = ref<string | null>(null);
+function closePreview(): void {
+  if (preview.value) URL.revokeObjectURL(preview.value);
+  preview.value = null;
+}
+/** A desk browser shows a PDF in the page; a phone or the Android app does not, and has no room beside the form. */
+const canPreviewInPage = (): boolean => window.matchMedia('(min-width: 900px)').matches && (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled !== false;
+async function loadPreview(id: string): Promise<void> {
+  const { blob } = await documentPdf(id);
+  const old = preview.value;
+  preview.value = URL.createObjectURL(blob);
+  if (old) URL.revokeObjectURL(old);
+}
+async function togglePreview(input: PeppolDocumentInput): Promise<void> {
+  if (preview.value) return closePreview();
+  // A draft is saved first, so the preview is of what is in the form now.
+  const d = open.value!.doc.status === 'draft' ? await save(input) : open.value!.doc;
+  if (!d) return;
+  try {
+    if (canPreviewInPage()) await loadPreview(d.id);
+    else await savePdf();
+  } catch (err) {
+    sdk().ui.toast(errorText(err, 'Could not make the PDF.'), { kind: 'error' });
+  }
+}
+async function savePdf(): Promise<void> {
+  try {
+    const { filename, blob } = await documentPdf(open.value!.doc.id);
+    await sdk().ui.saveFile(filename, blob, 'application/pdf');
+  } catch (err) {
+    sdk().ui.toast(errorText(err, 'Could not make the PDF.'), { kind: 'error' });
+  }
+}
+async function saveXrechnung(): Promise<void> {
+  const d = open.value!.doc;
+  try {
+    await sdk().ui.saveFile(`${d.number ?? 'draft'}-xrechnung.xml`, await documentXrechnung(d.id), 'application/xml');
+  } catch (err) {
+    const missing = problemsOf(err).map((p) => p.message);
+    sdk().ui.toast(missing.length ? `Not an XRechnung yet: ${missing.join(' ')}` : errorText(err, 'Could not make the XRechnung.'), { kind: 'error', timeoutMs: 12000 });
+  }
+}
+// The preview belongs to the open document: gone when it closes or another opens, redrawn when it is saved.
+watch(
+  () => [open.value?.doc.id, open.value?.doc.updatedAt] as const,
+  ([id, at], [oldId, oldAt]) => {
+    if (!preview.value) return;
+    if (!id || id !== oldId) closePreview();
+    else if (at !== oldAt) void loadPreview(id).catch(closePreview);
+  },
+);
+onBeforeUnmount(closePreview);
+
 async function status(s: 'sent' | 'paid' | 'issued'): Promise<void> {
   const r = await setStatus(open.value!.doc.id, s);
   open.value = { doc: r.document, problems: [] };
@@ -246,7 +303,11 @@ const showCustomers = ref(false);
       @remove="remove"
       @credit="credit"
       @send="send"
+      :preview="preview"
       @download="download"
+      @preview="togglePreview"
+      @pdf="savePdf"
+      @xrechnung="saveXrechnung"
       @status="status"
       @save-customer="saveAsCustomer"
     />

@@ -6,7 +6,9 @@ import {
   isStructuredReference,
   PeppolDocumentInputSchema,
   blocking,
+  invoiceCii,
   normaliseBelgianVat,
+  xrechnungProblems,
   partyFromTradeCustomer,
   resolvePeppolSettings,
   peppolTotals,
@@ -41,7 +43,7 @@ const doc: PeppolDocument = {
   issueDate: '2026-10-06',
   dueDate: '2026-11-05',
   currency: 'EUR',
-  buyer: { name: 'Café <Lumière> & Co', vatNumber: `BE${BUYER_KBO}`, companyId: BUYER_KBO, street: 'Meir 2', city: 'Antwerp', postalCode: '2000', country: 'BE', email: '', peppolScheme: '0208', peppolId: BUYER_KBO },
+  buyer: { name: 'Café <Lumière> & Co', vatNumber: `BE${BUYER_KBO}`, companyId: BUYER_KBO, street: 'Meir 2', city: 'Antwerp', postalCode: '2000', country: 'BE', email: '', peppolScheme: '0208', peppolId: BUYER_KBO, language: '' },
   buyerReference: 'PO-77',
   orderReference: '',
   lines: [
@@ -142,7 +144,7 @@ describe('UBL', () => {
 
 describe('a German seller', () => {
   const german = PeppolSettingsSchema.parse({ name: 'Atelier Fuchs', taxNumber: '12/345/67890', street: 'Torstr. 1', city: 'Berlin', postalCode: '10115', country: 'DE', iban: 'DE89 3704 0044 0532 0130 00', smallBusinessExempt: true });
-  const consumer = { name: 'Erika Muster', vatNumber: '', companyId: '', street: '', city: '', postalCode: '', country: 'DE', email: 'erika@example.test', peppolScheme: '9930', peppolId: '' };
+  const consumer = { name: 'Erika Muster', vatNumber: '', companyId: '', street: '', city: '', postalCode: '', country: 'DE', email: 'erika@example.test', peppolScheme: '9930', peppolId: '', language: '' as const };
   const sale: PeppolDocument = { ...doc, buyer: consumer, buyerReference: '', deliveryDate: '2026-10-06', paymentReference: doc.number, lines: [{ description: 'Fox print', quantity: 1, unitCode: 'C62', unitPrice: 40, vatCategory: 'E', vatRate: 0 }] };
 
   it('invoices a consumer without Peppol, by §14 and §19 UStG', () => {
@@ -210,5 +212,44 @@ describe('a wholesale customer as a buyer', () => {
       peppolId: '',
     });
     expect(partyFromTradeCustomer({ company: 'Winkel', email: '', vatNumber: '', enterpriseNumber: BUYER_KBO, address: '', country: 'BE' })).toMatchObject({ peppolScheme: '0208', peppolId: BUYER_KBO });
+  });
+});
+
+describe('the other formats of the same invoice', () => {
+  const german = PeppolSettingsSchema.parse({ name: 'Atelier Fuchs', vatNumber: 'DE123456789', street: 'Torstr. 1', city: 'Berlin', postalCode: '10115', country: 'DE', email: 'hallo@fuchs.test', phone: '+49 30 1234567', iban: 'DE89 3704 0044 0532 0130 00' });
+  const shop = { ...doc.buyer, name: 'Laden GmbH', vatNumber: 'DE987654321', companyId: '', street: 'Hauptstr. 5', city: 'Köln', postalCode: '50667', country: 'DE', email: 'rechnung@laden.test', peppolScheme: '9930', peppolId: '' };
+  const inv: PeppolDocument = { ...doc, buyer: shop, deliveryDate: '2026-10-06', paymentReference: doc.number, lines: [{ description: 'Fox print <A4>', quantity: 2, unitCode: 'C62', unitPrice: 100, vatCategory: 'S', vatRate: 19 }] };
+
+  it('writes an XRechnung: the same UBL under its own name, with the seller contact', () => {
+    expect(xrechnungProblems(inv, german)).toEqual([]);
+    expect(xrechnungProblems({ ...inv, buyerReference: '' }, { ...german, phone: '' }).map((p) => p.rule)).toEqual(['BR-DE-15', 'BR-DE-6']);
+    const xml = peppolUbl(inv, german, 'xrechnung');
+    expect(xml).toContain('<cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</cbc:CustomizationID>');
+    expect(xml).toContain('<cac:Contact><cbc:Name>Atelier Fuchs</cbc:Name><cbc:Telephone>+49 30 1234567</cbc:Telephone><cbc:ElectronicMail>hallo@fuchs.test</cbc:ElectronicMail></cac:Contact>');
+    expect(xml).toContain('<cbc:EndpointID schemeID="EM">rechnung@laden.test</cbc:EndpointID>');
+    // Goods to another EU country: where they went has a city and postcode (BR-DE-10, BR-DE-11).
+    const eu = peppolUbl({ ...inv, buyer: { ...shop, country: 'NL', vatNumber: 'NL123456789B01' }, lines: [{ ...inv.lines[0]!, vatCategory: 'K', vatRate: 0 }] }, german, 'xrechnung');
+    expect(eu).toMatch(/<cac:DeliveryLocation>\s*<cac:Address>\s*<cbc:CityName>Köln<\/cbc:CityName>\s*<cbc:PostalZone>50667<\/cbc:PostalZone>/);
+    // Without a bank account an XRechnung still names a means of payment (BR-DE-1).
+    expect(peppolUbl(inv, { ...german, iban: '' }, 'xrechnung')).toContain('<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>');
+    expect(peppolUbl(inv, { ...german, iban: '' })).not.toContain('PaymentMeans');
+  });
+
+  it('writes the CII a Factur-X PDF carries, with the same totals as the UBL', () => {
+    const xml = invoiceCii(inv, german);
+    expect(xml).toContain('<ram:ID>urn:cen.eu:en16931:2017</ram:ID>');
+    expect(xml).toContain('<ram:TypeCode>380</ram:TypeCode>');
+    expect(xml).toContain('<udt:DateTimeString format="102">20261006</udt:DateTimeString>');
+    expect(xml).toContain('Fox print &lt;A4&gt;');
+    expect(xml).toContain('<ram:ID schemeID="VA">DE123456789</ram:ID>');
+    expect(xml).toContain('<ram:CalculatedAmount>38.00</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode><ram:BasisAmount>200.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>19</ram:RateApplicablePercent>');
+    expect(xml).toContain('<ram:DuePayableAmount>238.00</ram:DuePayableAmount>');
+    expect(xml).toContain('<ram:IBANID>DE89370400440532013000</ram:IBANID>');
+    // The parts of the transaction come in the order the schema fixes.
+    const order = ['IncludedSupplyChainTradeLineItem', 'ApplicableHeaderTradeAgreement', 'ApplicableHeaderTradeDelivery', 'ApplicableHeaderTradeSettlement'].map((t) => xml.indexOf(`<ram:${t}>`));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const creditNote = invoiceCii({ ...inv, kind: 'credit', invoiceRef: { number: 'INV-2026-0001', issueDate: '2026-10-06' } }, german);
+    expect(creditNote).toContain('<ram:TypeCode>381</ram:TypeCode>');
+    expect(creditNote).toContain('<ram:IssuerAssignedID>INV-2026-0001</ram:IssuerAssignedID>');
   });
 });

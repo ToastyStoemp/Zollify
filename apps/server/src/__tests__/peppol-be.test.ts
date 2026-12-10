@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -239,6 +239,20 @@ describe('a German business', () => {
     expect(onPeppol.problems.every((p: { level?: string }) => p.level === 'warning')).toBe(true);
     expect((await call(token, 'POST', `/documents/${onPeppol.document.id}/issue`)).statusCode).toBe(200);
     expect((await call(token, 'POST', `/documents/${onPeppol.document.id}/send`)).json().error).toBe('no_peppol_address');
+    // The PDF carries the invoice as XML inside it (Factur-X), with the seller as issued.
+    const pdf = (await call(token, 'GET', `/documents/${doc.id}/pdf`)).json();
+    expect(pdf.filename).toBe('INV-2026-0001.pdf');
+    const bytes = Buffer.from(pdf.pdf, 'base64');
+    expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+    const raw = bytes.toString('latin1');
+    for (const part of ['factur-x.xml', '/AFRelationship /Alternative', '/OutputIntents', '<pdfaid:part>3</pdfaid:part>', 'urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#']) expect(raw).toContain(part);
+    // Twice the same invoice is twice the same file.
+    expect((await call(token, 'GET', `/documents/${doc.id}/pdf`)).json().pdf).toBe(pdf.pdf);
+    if (process.env.INVOICE_PDF_OUT) writeFileSync(process.env.INVOICE_PDF_OUT, bytes);
+    // An XRechnung needs what this invoice to a consumer lacks.
+    const xr = await call(token, 'GET', `/documents/${doc.id}/xrechnung`);
+    expect(xr.statusCode).toBe(422);
+    expect(xr.json().problems.map((p: { rule: string }) => p.rule)).toContain('BR-DE-15');
     // No wholesale module on this server: nothing to copy.
     expect((await call(token, 'GET', '/wholesale-customers')).json()).toEqual({ customers: [] });
   });

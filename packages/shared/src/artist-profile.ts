@@ -116,6 +116,7 @@ export function resolvePeppolSettings(stored: Partial<PeppolSettings> | null | u
     merged.taxNumber = merged.vatNumber;
     merged.vatNumber = '';
   }
+  if (!merged.phone) merged.phone = (artist?.phone ?? '').trim();
   if (!merged.peppolScheme) merged.peppolScheme = merged.country === 'DE' ? '9930' : '0208';
   const parsed = PeppolSettingsSchema.safeParse(merged);
   return parsed.success ? parsed.data : PeppolSettingsSchema.parse({});

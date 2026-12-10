@@ -48,6 +48,8 @@ const form = ref<PeppolDocumentInput>(JSON.parse(JSON.stringify({
   saleId: props.doc.saleId,
 })) as PeppolDocumentInput);
 const totals = computed(() => peppolTotals(form.value.lines));
+/** The form as it is sent: an emptied number box holds '', which is no number - it counts as 0 so the draft still saves. */
+const input = (): PeppolDocumentInput => ({ ...form.value, lines: form.value.lines.map((l) => ({ ...l, quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0, vatRate: Number(l.vatRate) || 0 })) });
 const money = (n: number): string => fmtPrice(n, form.value.currency);
 
 /** The seller country's rates, offered in the rate box; any other rate can be typed (a consumer abroad under the One-Stop-Shop). */
@@ -83,7 +85,7 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
         <template v-if="doc.paymentReference"> · payment reference {{ doc.paymentReference }}</template>
       </p>
       <ul v-if="draft && problems.length" class="problems" role="alert">
-        <li v-for="p in problems" :key="p.rule + p.message"><code>{{ p.rule }}</code> {{ p.message }}</li>
+        <li v-for="p in problems" :key="p.rule + p.message" :class="{ soft: p.level === 'warning' }"><code>{{ p.level === 'warning' ? 'Note' : p.rule }}</code> {{ p.message }}</li>
       </ul>
       <p v-if="doc.kind === 'credit' && form.invoiceRef" class="hint">Corrects invoice {{ form.invoiceRef.number }} of {{ form.invoiceRef.issueDate }}. Enter what is credited - all of it, or the part that changes.</p>
 
@@ -143,8 +145,8 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
           <button v-if="doc.createdAt" type="button" class="quiet danger" @click="emit('remove')">Discard draft</button>
           <span class="grow" />
           <button type="button" @click="emit('download')">Preview XML</button>
-          <button type="button" :disabled="busy" @click="emit('save', form)">Save draft</button>
-          <button type="button" class="primary" :disabled="busy" @click="emit('issue', form)">Issue</button>
+          <button type="button" :disabled="busy" @click="emit('save', input())">Save draft</button>
+          <button type="button" class="primary" :disabled="busy" @click="emit('issue', input())">Issue</button>
         </template>
         <template v-else>
           <button v-if="doc.kind === 'invoice'" type="button" class="quiet" @click="emit('credit')">Credit note</button>
@@ -168,6 +170,7 @@ h3 { margin: .3rem 0 0; font-size: .9rem; }
 .hint, .state { margin: 0; color: var(--zfy-muted, #5a6472); font-size: .84rem; }
 .state { font-weight: 600; color: var(--zfy-accent-ink, #0a5a4a); }
 .problems { margin: 0; padding: .5rem .7rem .5rem 1.6rem; border-radius: 8px; background: var(--zfy-signal-soft, #f6e5df); font-size: .82rem; display: flex; flex-direction: column; gap: .2rem; }
+.problems .soft { color: var(--zfy-muted, #5a6472); }
 .problems code { font-size: .72rem; color: var(--zfy-muted, #5a6472); }
 .pick select { width: 100%; }
 .lines { display: flex; flex-direction: column; gap: .35rem; }

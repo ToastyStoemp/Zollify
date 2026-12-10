@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { PeppolPartySchema, fmtPrice, localIsoDay, vatRatesFor, type PeppolDocument, type PeppolDocumentInput, type PeppolProblem, type PeppolSettings } from '@zollify/shared';
+import { PeppolPartySchema, blocking, fmtPrice, localIsoDay, vatRatesFor, type PeppolDocument, type PeppolDocumentInput, type PeppolProblem, type PeppolSettings } from '@zollify/shared';
 import { Icon, ModalShell } from '@zollify/ui';
 import {
   createDocument,
@@ -116,7 +116,7 @@ async function save(input: PeppolDocumentInput): Promise<PeppolDocument | null> 
 async function issue(input: PeppolDocumentInput): Promise<void> {
   const saved = await save(input);
   if (!saved) return;
-  if (open.value!.problems.length) return void sdk().ui.toast('Fix the points listed first.', { kind: 'error' });
+  if (blocking(open.value!.problems).length) return void sdk().ui.toast('Fix the points listed first.', { kind: 'error' });
   if (!(await sdk().ui.confirm('Issuing takes the next number and freezes the document - corrections are made with a credit note.', 'Issue now?'))) return;
   busy.value = true;
   try {

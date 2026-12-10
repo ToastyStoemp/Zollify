@@ -233,6 +233,12 @@ describe('a German business', () => {
     expect((await call(token, 'POST', `/documents/${doc.id}/send`)).json().error).toBe('no_peppol_address');
     // The credit note is a new draft and takes its own seller when issued.
     expect((await call(token, 'POST', `/documents/${doc.id}/credit`)).json().document.seller).toBeUndefined();
+    // A half-filled draft saves; a buyer on Peppol does not stop a German invoice, it only cannot be sent there.
+    expect((await call(token, 'POST', '/documents', { issueDate: '2026-10-06', deliveryDate: '', buyer: { name: '' }, lines: [{ description: '', quantity: 1, unitPrice: 0 }] })).statusCode).toBe(201);
+    const onPeppol = (await call(token, 'POST', '/documents', { ...body, buyer: { name: 'Laden GmbH', country: 'DE', peppolScheme: '9930', peppolId: 'DE123456789' } })).json();
+    expect(onPeppol.problems.every((p: { level?: string }) => p.level === 'warning')).toBe(true);
+    expect((await call(token, 'POST', `/documents/${onPeppol.document.id}/issue`)).statusCode).toBe(200);
+    expect((await call(token, 'POST', `/documents/${onPeppol.document.id}/send`)).json().error).toBe('no_peppol_address');
     // No wholesale module on this server: nothing to copy.
     expect((await call(token, 'GET', '/wholesale-customers')).json()).toEqual({ customers: [] });
   });

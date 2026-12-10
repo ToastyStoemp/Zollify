@@ -4,6 +4,8 @@ import {
   isBelgianEnterpriseNumber,
   isIban,
   isStructuredReference,
+  PeppolDocumentInputSchema,
+  blocking,
   normaliseBelgianVat,
   partyFromTradeCustomer,
   resolvePeppolSettings,
@@ -151,8 +153,13 @@ describe('a German seller', () => {
     expect(rules({ ...sale, lines: [{ ...sale.lines[0]!, vatCategory: 'S', vatRate: 19 }] })).toContain('DE-19');
     // Above 250 EUR the buyer's address is needed.
     expect(rules({ ...sale, lines: [{ ...sale.lines[0]!, unitPrice: 300 }] })).toContain('DE-14-BUYER');
-    // A buyer with a Peppol address brings the Peppol rules back.
-    expect(rules({ ...sale, buyer: { ...consumer, peppolId: 'DE123456789' } })).toEqual(expect.arrayContaining(['PEPPOL-EN16931-R020', 'PEPPOL-EN16931-R003']));
+    // A buyer with a Peppol address brings the Peppol rules back, as warnings: the invoice can still go as a file.
+    const peppolBuyer = validatePeppol({ ...sale, buyer: { ...consumer, peppolId: 'DE123456789' } }, german);
+    expect(peppolBuyer.map((p) => p.rule)).toEqual(['PEPPOL-EN16931-R020', 'PEPPOL-EN16931-R003']);
+    expect(blocking(peppolBuyer)).toEqual([]);
+    // No bank account is needed; a wrong one is still caught.
+    expect(rules(sale, { ...german, iban: '' })).toEqual([]);
+    expect(rules(sale, { ...german, iban: 'DE00 0000' })).toContain('BR-50');
   });
 
   it('writes the Steuernummer, the §19 mention and an email address where there is no Peppol one', () => {
@@ -181,6 +188,14 @@ describe('a German seller', () => {
     const base = { companyName: 'Atelier Fuchs', countryOfOrigin: 'Germany' };
     expect(resolvePeppolSettings({}, { ...base, vatId: '12/345/67890' })).toMatchObject({ country: 'DE', vatNumber: '', taxNumber: '12/345/67890', peppolScheme: '9930' });
     expect(resolvePeppolSettings({}, { ...base, vatId: 'DE 123456789' })).toMatchObject({ vatNumber: 'DE123456789', taxNumber: '' });
+  });
+});
+
+describe('a half-filled draft', () => {
+  it('saves as it is, and is held back only when issued', () => {
+    const half = PeppolDocumentInputSchema.parse({ issueDate: '2026-10-06', dueDate: '', deliveryDate: '', buyer: { name: '', country: '' }, lines: [{ description: '', quantity: 0, unitPrice: 0 }] });
+    expect(half).toMatchObject({ dueDate: undefined, deliveryDate: undefined });
+    expect(validatePeppol(half, seller).map((p) => p.rule)).toEqual(expect.arrayContaining(['BR-07', 'BR-11', 'BR-25', 'BR-22']));
   });
 });
 

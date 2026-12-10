@@ -8,6 +8,7 @@ import {
   emptyPeppolSettings,
   localDay,
   PeppolStoredSettingsSchema,
+  blocking,
   partyFromTradeCustomer,
   peppolSellerFromProfile,
   peppolTotals,
@@ -316,7 +317,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         if (!found) return reply.code(404).send({ error: 'not_found' });
         if (found.doc.status !== 'draft') return reply.code(409).send({ error: 'issued', message: 'Already issued.' });
         const settings = settingsOf(db, accountId);
-        const problems = validatePeppol(found.doc, settings);
+        const problems = blocking(validatePeppol(found.doc, settings));
         if (problems.length) return reply.code(422).send({ error: 'invalid', message: 'Fix these first.', problems });
 
         const issued = db.transaction((): { doc: PeppolDocument; xml: string } | null => {
@@ -395,6 +396,9 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         if (!found) return reply.code(404).send({ error: 'not_found' });
         if (found.doc.status === 'draft' || !found.xml) return reply.code(409).send({ error: 'draft', message: 'Issue it first.' });
         if (!found.doc.buyer.peppolId) return reply.code(400).send({ error: 'no_peppol_address', message: 'This buyer has no Peppol address - send them the invoice file instead.' });
+        // The frozen UBL names the seller's Peppol address as it was when issued; without one it cannot travel.
+        if (found.doc.seller && !found.doc.seller.peppolId)
+          return reply.code(400).send({ error: 'no_peppol_address', message: 'This invoice was issued without a Peppol address of your own, so it cannot go over Peppol - send the file instead.' });
         const ap = accessPointOf(accountId);
         if (!ap) return reply.code(400).send({ error: 'no_access_point', message: 'Set up a Peppol access point in the settings, or download the XML and upload it to yours.' });
         const result = await sendViaAccessPoint(ap, found.doc, found.xml);

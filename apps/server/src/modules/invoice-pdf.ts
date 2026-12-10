@@ -111,7 +111,7 @@ const xmlEsc = (s: string): string => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;'
 function xmp(title: string, author: string, iso: string): string {
   const prop = (name: string, description: string): string =>
     `<rdf:li rdf:parseType="Resource"><pdfaProperty:name>${name}</pdfaProperty:name><pdfaProperty:valueType>Text</pdfaProperty:valueType><pdfaProperty:category>external</pdfaProperty:category><pdfaProperty:description>${description}</pdfaProperty:description></rdf:li>`;
-  return `<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
+  return `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
 <rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>3</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description>
@@ -156,7 +156,7 @@ export async function invoicePdf(doc: PeppolDocument, seller: PeppolSettings): P
   const bold = await pdf.embedFont(fonts().bold, { subset: true });
   const known = new Set(regular.getCharacterSet());
   // A character the font lacks (an emoji in a product name) would be drawn as the "missing" glyph, which PDF/A forbids.
-  const clean = (s: string): string => [...s.replace(/[  ]/g, ' ').replace(/\s+/g, ' ')].map((c) => (known.has(c.codePointAt(0)!) ? c : '?')).join('');
+  const clean = (s: string): string => [...s.replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ')].map((c) => (known.has(c.codePointAt(0)!) ? c : '?')).join('');
   const money = (n: number): string => clean(new Intl.NumberFormat(t.locale, { style: 'currency', currency: doc.currency }).format(n));
   const num = (n: number): string => clean(new Intl.NumberFormat(t.locale, { maximumFractionDigits: 4 }).format(n));
   const day = (iso: string): string => clean(new Intl.DateTimeFormat(t.locale, { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${iso}T12:00:00Z`)));

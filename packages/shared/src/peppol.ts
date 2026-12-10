@@ -170,6 +170,22 @@ export const VAT_CATEGORY_LABELS: Record<VatCategory, string> = {
  */
 export const vatRatesFor = (country: string): number[] => (country === 'DE' ? [19, 7] : country === 'BE' ? [21, 12, 6] : []);
 
+/**
+ * The VAT a line starts with for this buyer, before anyone looks at it: none
+ * for a small business, an intra-EU supply for a business in another EU
+ * country, an export outside the EU, otherwise the seller's standard rate.
+ * A starting point - the seller checks the draft.
+ */
+export function defaultLineVat(seller: Pick<PeppolSettings, 'country' | 'smallBusinessExempt'>, buyer: Pick<PeppolParty, 'country' | 'vatNumber'>): { vatCategory: VatCategory; vatRate: number } {
+  if (seller.smallBusinessExempt) return { vatCategory: 'E', vatRate: 0 };
+  if (buyer.country && buyer.country !== seller.country) {
+    if (!EU_COUNTRIES.includes(buyer.country)) return { vatCategory: 'G', vatRate: 0 };
+    if (buyer.vatNumber) return { vatCategory: 'K', vatRate: 0 };
+  }
+  const rate = vatRatesFor(seller.country)[0] ?? 0;
+  return rate ? { vatCategory: 'S', vatRate: rate } : { vatCategory: 'Z', vatRate: 0 };
+}
+
 type Reason = { code: string; text: string };
 /** Why a line carries no VAT, as the invoice must say - in the words of the seller's country. */
 const REASONS: Record<'BE' | 'DE', Partial<Record<VatCategory, Reason>>> = {

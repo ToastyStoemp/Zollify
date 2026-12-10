@@ -65,6 +65,22 @@ export const setStatus = (id: string, status: 'sent' | 'paid' | 'issued'): Promi
 export const sendDocument = (id: string): Promise<{ document: PeppolDocument; reference: string | null }> => sdk().http.post(`documents/${encodeURIComponent(id)}/send`);
 export const fromSale = (saleId: string, customerId?: string): Promise<{ document: PeppolDocument; problems: PeppolProblem[] }> =>
   sdk().http.post(`from-sale/${encodeURIComponent(saleId)}`, customerId ? { customerId } : {});
+type Drafted = Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>;
+/** What an invoice can be made from besides a till sale; empty lists where the module is off. */
+export interface InvoiceSource {
+  id: string;
+  /** An order's number, or a commission's title. */
+  number?: number;
+  title?: string;
+  status: string;
+  customer: string;
+  total: number;
+  currency: string;
+}
+export const loadSources = (): Promise<{ orders: InvoiceSource[]; commissions: InvoiceSource[] }> => sdk().http.get('sources');
+export const fromOrder = (id: string): Drafted => sdk().http.post(`from-order/${encodeURIComponent(id)}`);
+export const fromCommission = (id: string): Drafted => sdk().http.post(`from-commission/${encodeURIComponent(id)}`);
+export const copyDocument = (id: string): Drafted => sdk().http.post(`documents/${encodeURIComponent(id)}/copy`);
 /** The invoice PDF (Factur-X: the invoice data travels inside it), as a file to show or save. */
 export async function documentPdf(id: string): Promise<{ filename: string; blob: Blob }> {
   const r = await sdk().http.get<{ filename: string; pdf: string }>(`documents/${encodeURIComponent(id)}/pdf`);

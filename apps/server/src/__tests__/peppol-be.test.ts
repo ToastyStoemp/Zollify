@@ -253,7 +253,67 @@ describe('a German business', () => {
     const xr = await call(token, 'GET', `/documents/${doc.id}/xrechnung`);
     expect(xr.statusCode).toBe(422);
     expect(xr.json().problems.map((p: { rule: string }) => p.rule)).toContain('BR-DE-15');
+    // Nothing to invoice from while the other modules are not on this server.
+    expect((await call(token, 'GET', '/sources')).json()).toEqual({ orders: [], commissions: [] });
+    expect((await call(token, 'POST', '/from-order/o1')).statusCode).toBe(404);
     // No wholesale module on this server: nothing to copy.
     expect((await call(token, 'GET', '/wholesale-customers')).json()).toEqual({ customers: [] });
+  });
+});
+
+describe('an invoice from something else', () => {
+  it('drafts from a wholesale order, a commission and an earlier invoice', async () => {
+    const invite = await app.inject({ method: 'POST', url: '/api/invites', headers: auth(owner), payload: { newAccount: true } });
+    const reg = (await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: 'quellen@peppol.test', password: PASSWORD, inviteCode: invite.json().code } })).json();
+    const token: string = reg.accessToken;
+    const accountId: string = reg.user.accountId;
+    const db = app.zollify.db;
+    setEnabled(db, accountId, 'peppol-be', true);
+    await app.inject({ method: 'PUT', url: '/api/account/profile', headers: auth(token), payload: { artist: { companyName: 'Atelier Fuchs', street: 'Torstr. 1', postCodeCity: '10115 Berlin', countryOfOrigin: 'Germany', vatId: 'DE123456789' } } });
+
+    // The other modules' tables, as those modules make them.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS wholesale_customers (accountId TEXT NOT NULL, id TEXT NOT NULL, doc TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (accountId, id));
+      CREATE TABLE IF NOT EXISTS wholesale_orders (accountId TEXT NOT NULL, id TEXT NOT NULL, number INTEGER NOT NULL, status TEXT NOT NULL, doc TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (accountId, id));
+      CREATE TABLE IF NOT EXISTS commissions (accountId TEXT NOT NULL, id TEXT NOT NULL, doc TEXT NOT NULL, token TEXT NOT NULL UNIQUE, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY (accountId, id));
+      CREATE TABLE IF NOT EXISTS commission_customers (accountId TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL, phoneDigits TEXT NOT NULL, keepFrom INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY (accountId, id));
+    `);
+    const shop = (id: string, country: string, vatNumber: string) =>
+      db.prepare('INSERT INTO wholesale_customers VALUES (?, ?, ?, 1)').run(accountId, id, JSON.stringify({ id, company: `Laden ${id}`, email: 'a@laden.test', vatNumber, enterpriseNumber: '', address: 'Hauptstr. 5\n50667 Köln', country, archived: false }));
+    const order = (id: string, number: number, customerId: string, status: string) =>
+      db.prepare('INSERT INTO wholesale_orders VALUES (?, ?, ?, ?, ?, ?)').run(accountId, id, number, status, JSON.stringify({ id, number, status, customerId, currency: 'EUR', note: '', lines: [{ productId: 'p', variantId: null, title: 'Print', variantLabel: 'A4', sku: 'FX-1', qty: 10, unitPrice: 8 }], shippedAt: Date.UTC(2026, 9, 6, 10) }), number);
+    shop('de', 'DE', 'DE987654321');
+    shop('nl', 'NL', 'NL123456789B01');
+    order('o1', 7, 'de', 'shipped');
+    order('o2', 8, 'nl', 'confirmed');
+    order('o3', 9, 'de', 'cancelled');
+    db.prepare('INSERT INTO commission_customers VALUES (?, ?, ?, ?, ?, ?, 0, 1, 1)').run(accountId, 'k1', 'Erika Muster', 'erika@muster.test', '', '');
+    db.prepare('INSERT INTO commissions VALUES (?, ?, ?, ?, 1, 1)').run(accountId, 'c1', JSON.stringify({ id: 'c1', title: 'Portrait', currency: 'EUR', price: 119, status: 'ready', customerId: 'k1' }), 'tok-c1');
+
+    const sources = (await call(token, 'GET', '/sources')).json();
+    expect(sources.orders.map((o: { number: number }) => o.number)).toEqual([8, 7]);
+    expect(sources.orders[1]).toMatchObject({ customer: 'Laden de', total: 80 });
+    expect(sources.commissions).toEqual([{ id: 'c1', title: 'Portrait', status: 'ready', customer: 'Erika Muster', total: 119, currency: 'EUR' }]);
+
+    // Trade prices are net: the home customer gets the standard rate on top.
+    const home = (await call(token, 'POST', '/from-order/o1')).json().document;
+    expect(home).toMatchObject({ status: 'draft', orderReference: '7', deliveryDate: '2026-10-06', buyer: { name: 'Laden de', city: 'Köln', vatNumber: 'DE987654321' } });
+    expect(home.lines).toEqual([{ description: 'Print (A4) - FX-1', quantity: 10, unitCode: 'C62', unitPrice: 8, vatCategory: 'S', vatRate: 19 }]);
+    // A business in another EU country: an intra-EU supply, no VAT.
+    expect((await call(token, 'POST', '/from-order/o2')).json().document.lines[0]).toMatchObject({ vatCategory: 'K', vatRate: 0 });
+    expect((await call(token, 'POST', '/from-order/o3')).statusCode).toBe(409);
+
+    // A commission's price includes VAT: 119 is 100 net.
+    const piece = (await call(token, 'POST', '/from-commission/c1')).json().document;
+    expect(piece.buyer).toMatchObject({ name: 'Erika Muster', email: 'erika@muster.test', country: 'DE' });
+    expect(piece.lines).toEqual([{ description: 'Portrait', quantity: 1, unitCode: 'C62', unitPrice: 100, vatCategory: 'S', vatRate: 19 }]);
+
+    // A copy of an issued invoice is a fresh draft: no number, nothing of the old issue.
+    const issued = (await call(token, 'POST', `/documents/${home.id}/issue`)).json().document;
+    expect(issued.number).toBeTruthy();
+    const copy = (await call(token, 'POST', `/documents/${issued.id}/copy`)).json().document;
+    expect(copy).toMatchObject({ status: 'draft', number: null, paymentReference: null, saleId: null, orderReference: '7', lines: home.lines });
+    expect(copy.id).not.toBe(issued.id);
+    expect(copy.seller).toBeUndefined();
   });
 });

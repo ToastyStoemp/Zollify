@@ -14,7 +14,8 @@ const pay = (id: string, at: number, amount: number): Txn => ({ id, at, type: 'P
 
 describe('the voucher block on a report', () => {
   it('states number, date, period, net, VAT and total the German way', () => {
-    expect(voucherLines({ number: 'C12_P', date: day(6), start: day(5), end: day(6), grossByRate: new Map([[19, 1428]]) })).toEqual([
+    expect(voucherLines({ income: true, number: 'C12_P', date: day(6), start: day(5), end: day(6), grossByRate: new Map([[19, 1428]]) })).toEqual([
+      ['Belegart', 'Einnahme'],
       ['Rechnungsnummer', 'C12_P'],
       ['Rechnungsdatum', '06.12.2026'],
       ['Leistungszeitraum', '05.12.2026 - 06.12.2026'],
@@ -25,8 +26,8 @@ describe('the voucher block on a report', () => {
   });
 
   it('leaves VAT out where none is charged, and names the untaxed part beside a taxed one', () => {
-    expect(voucherLines({ number: 'F', date: day(1), start: day(1), end: day(1), grossByRate: new Map([[0, 12.5]]) }).map(([l]) => l)).toEqual(['Rechnungsnummer', 'Rechnungsdatum', 'Leistungszeitraum', 'Gesamtbetrag']);
-    const mixed = voucherLines({ number: 'M', date: day(1), start: day(1), end: day(1), grossByRate: new Map([[0, 100], [19, 119]]) });
+    expect(voucherLines({ income: false, number: 'F', date: day(1), start: day(1), end: day(1), grossByRate: new Map([[0, 12.5]]) }).map(([l]) => l)).toEqual(['Belegart', 'Rechnungsnummer', 'Rechnungsdatum', 'Leistungszeitraum', 'Gesamtbetrag']);
+    const mixed = voucherLines({ income: true, number: 'M', date: day(1), start: day(1), end: day(1), grossByRate: new Map([[0, 100], [19, 119]]) });
     expect(mixed).toContainEqual(['Ohne Umsatzsteuer', '100,00 EUR']);
     expect(mixed.at(-1)).toEqual(['Gesamtbetrag', '219,00 EUR']);
   });

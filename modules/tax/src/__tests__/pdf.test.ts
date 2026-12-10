@@ -21,7 +21,7 @@ describe('the voucher block on a report', () => {
       ['Leistungszeitraum', '05.12.2026 - 06.12.2026'],
       ['Nettobetrag 19 %', '1.200,00 EUR'],
       ['Umsatzsteuer 19 %', '228,00 EUR'],
-      ['Gesamtbetrag', '+1.428,00 EUR'],
+      ['Gesamtbetrag', '1.428,00 EUR'],
     ]);
   });
 
@@ -29,7 +29,7 @@ describe('the voucher block on a report', () => {
     expect(voucherLines({ income: false, number: 'F', date: day(1), start: day(1), end: day(1), grossByRate: new Map([[0, 12.5]]) }).map(([l]) => l)).toEqual(['Belegart', 'Rechnungsnummer', 'Rechnungsdatum', 'Leistungszeitraum', 'Gesamtbetrag']);
     const mixed = voucherLines({ income: true, number: 'M', date: day(1), start: day(1), end: day(1), grossByRate: new Map([[0, 100], [19, 119]]) });
     expect(mixed).toContainEqual(['Ohne Umsatzsteuer', '100,00 EUR']);
-    expect(mixed.at(-1)).toEqual(['Gesamtbetrag', '+219,00 EUR']);
+    expect(mixed.at(-1)).toEqual(['Gesamtbetrag', '219,00 EUR']);
   });
 
   it('renders a cluster report', async () => {

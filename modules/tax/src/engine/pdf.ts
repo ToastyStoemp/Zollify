@@ -66,8 +66,7 @@ export function voucherLines(v: { income: boolean; number: string; date: number;
       out.push([`Nettobetrag ${rate} %`, eur(net)], [`Umsatzsteuer ${rate} %`, eur(round2(gross - net))]);
     } else if (taxed) out.push(['Ohne Umsatzsteuer', eur(gross)]);
   }
-  // Income carries a plus sign on its total, so the direction of the money is on the page as well as in the words.
-  out.push(['Gesamtbetrag', (v.income ? '+' : '') + eur(round2(groups.reduce((s, [, gross]) => s + gross, 0)))]);
+  out.push(['Gesamtbetrag', eur(round2(groups.reduce((s, [, gross]) => s + gross, 0)))]);
   return out;
 }
 
@@ -231,7 +230,7 @@ export async function clusterPdf(c: Cluster, mode: ReportMode): Promise<PdfFile>
     didDrawPage: footer(doc, isPay ? `${docId}  |  ${dateRange}` : `${docId}  |  ${c.device}  |  ${dateRange}`),
   });
 
-  totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', isPay ? '+' + eur(grandTotal) : eur(c.totalFee));
+  totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', eur(isPay ? grandTotal : c.totalFee));
   return { bytes: new Uint8Array(doc.output('arraybuffer')), filename: `${safe(docId)}.pdf` };
 }
 
@@ -344,7 +343,7 @@ export async function monthPdf(key: string, all: Cluster[], mode: ReportMode): P
     didDrawPage: footer(doc, `${docId}  |  ${monthLabel}`),
   });
 
-  totalBar(doc, accent, `${isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES'} FOR ${monthLabel}`, isPay ? '+' + eur(totalPay + totalCash) : eur(totalFee));
+  totalBar(doc, accent, `${isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES'} FOR ${monthLabel}`, eur(isPay ? totalPay + totalCash : totalFee));
   return { bytes: new Uint8Array(doc.output('arraybuffer')), filename: `${safe(docId)}.pdf` };
 }
 

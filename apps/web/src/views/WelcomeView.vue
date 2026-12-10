@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { EMPTY_PROFILE_LINKS, EU_COUNTRIES as EU_COUNTRIES_FOR_SME, countryCodeOf, emptyProfile, fmtDayRange, guessFromDevice, type PoolListing, isStore, sellsAt, type ArtistDetails, type ProfileLinks, type SalesEvent, type SellsAt } from '@zollify/shared';
-import { allProducts, authFetch, currentAccount, isNative, setActiveEvent, updateProfile, upsertSalesEvent, visibleEvents } from '@zollify/platform';
-import { CountryPicker, DateRangePicker, QrCode } from '@zollify/ui';
+import { EMPTY_PROFILE_LINKS, EU_COUNTRIES as EU_COUNTRIES_FOR_SME, countryCodeOf, emptyProfile, fmtDayRange, guessFromDevice, localIsoDay, type PoolListing, isStore, sellsAt, type ArtistDetails, type ProfileLinks, type SalesEvent, type SellsAt } from '@zollify/shared';
+import { allProducts, authFetch, currentAccount, isNative, localMode, setActiveEvent, updateProfile, upsertSalesEvent, visibleEvents } from '@zollify/platform';
+import { LOCAL_MODULES, LOCAL_MODULE_INFO, localEnabledModules, setLocalEnabledModules } from '../lib/local-gating';
+import { CountryPicker, DateRangePicker, QrCode, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 import ArtistForm from '../components/ArtistForm.vue';
 import StoreSetupWizard from '../components/StoreSetupWizard.vue';
 import { contributions, loadEnabledModules, unloadModule } from '../boot';
@@ -147,6 +148,7 @@ const runsStores = computed(() => runs.value !== 'events');
 // has, so re-running setup shows the real state. Applied with the modules (the pool lives in Public events).
 const shareEvents = ref(false);
 onMounted(async () => {
+  if (localMode.value) return;
   try {
     const cur = (await authFetch('/m/public-events/pool/settings')) as { share?: boolean };
     if (typeof cur.share === 'boolean') shareEvents.value = cur.share;
@@ -236,7 +238,8 @@ async function saveEvent(): Promise<void> {
   try {
     // A convention weeks away is upcoming, not selling now: the first event used to open
     // the till at once, so a Dane's shop sales were filed against a Stockholm con in November.
-    const today = new Date().toISOString().slice(0, 10);
+    // The seller's own day, not UTC's: late in the evening west of Greenwich UTC is already tomorrow.
+    const today = localIsoDay();
     const onNow = !eventForm.value.dateStart || eventForm.value.dateStart <= today;
     const base = { venue: { country: eventForm.value.country || artist.value.countryOfOrigin || undefined, city: eventForm.value.city.trim() || undefined }, currency: currency.value.trim().toUpperCase() || 'CHF', status: (onNow ? 'active' : 'planned') as SalesEvent['status'], updatedAt: Date.now() };
     const event: SalesEvent = { ...base, id: crypto.randomUUID(), name, dateStart: eventForm.value.dateStart || undefined, dateEnd: eventForm.value.dateEnd || undefined };
@@ -254,9 +257,15 @@ async function saveEvent(): Promise<void> {
 const modules = ref<AvailableModule[]>([]);
 const wanted = ref<Set<string>>(new Set());
 
+/** On this phone only: the modules that work without a server, from the app itself (lib/local-gating.ts). */
+function localAvailable(): { modules: AvailableModule[] } {
+  const on = new Set(localEnabledModules(account.value?.accountId ?? ''));
+  return { modules: LOCAL_MODULES.map((id) => ({ moduleId: id, version: 'bundled', ...LOCAL_MODULE_INFO[id]!, enabled: on.has(id) })) };
+}
+
 onMounted(async () => {
   try {
-    const res = (await authFetch('/modules/available')) as { modules: AvailableModule[] };
+    const res = localMode.value ? localAvailable() : ((await authFetch('/modules/available')) as { modules: AvailableModule[] });
     // Recommended first, the till at the very top: the order a new booth
     // should read them in, not the alphabet.
     modules.value = [...res.modules].sort(
@@ -332,7 +341,7 @@ async function addFromPool(l: PoolListing): Promise<void> {
     // Only so the pool stops offering it; the event is added either way.
     await authFetch(`/m/public-events/pool/listings/${encodeURIComponent(l.id)}/adopt`, { method: 'POST', body: JSON.stringify({ eventId: event.id }) }).catch(() => undefined);
     // Only an event already running becomes the till; a planned one waits for its dates.
-    if (!poolAdded.value.length && l.dateStart <= new Date().toISOString().slice(0, 10)) await setActiveEvent(event.id);
+    if (!poolAdded.value.length && l.dateStart <= localIsoDay()) await setActiveEvent(event.id);
     poolAdded.value = [...poolAdded.value, l.name];
     poolResults.value = poolResults.value.filter((x) => x.id !== l.id);
   } catch (err) {
@@ -442,8 +451,10 @@ async function saveModules(): Promise<void> {
   error.value = null;
   try {
     const changed = modules.value.filter((m) => m.enabled !== wanted.value.has(m.moduleId));
+    // On this phone only the phone keeps the list; the server is not there to ask.
+    if (localMode.value) setLocalEnabledModules(account.value?.accountId ?? '', modules.value.filter((m) => wanted.value.has(m.moduleId)).map((m) => m.moduleId));
     for (const mod of changed) {
-      await authFetch('/modules/toggle', {
+      if (!localMode.value) await authFetch('/modules/toggle', {
         method: 'POST',
         body: JSON.stringify({ moduleId: mod.moduleId, enabled: !mod.enabled }),
       });
@@ -480,7 +491,8 @@ const smeNotSet = computed(() => scheme.value === 'sme' && !(account.value?.prof
 /** The Android app this server hands out, for card readers and the till on a tablet. Null when none is published, or already in it. */
 const androidApp = ref<{ url: string } | null>(null);
 onMounted(async () => {
-  if (isNative()) return;
+  // On this phone only nothing is asked of a server, this page's own included.
+  if (isNative() || localMode.value) return;
   try {
     const res = await fetch('/api/updates/latest');
     if (!res.ok) return;
@@ -639,11 +651,14 @@ async function finish(to: { name: string; query?: Record<string, string> } = { n
         Zollify is built from modules. Turn on the ones that fit your business - anything you leave off
         stays out of the way and can be switched on later under Modules.
       </p>
+      <p v-if="localMode" class="lede small">On this phone only, the modules that keep data on a server are not listed - they need a sync account (Settings → Sync account lists them).</p>
 
-      <section v-for="g in moduleGroups" :key="g.title" class="mgroup">
+      <!-- Every group is a collapsible; only the folded one has a button to open it. -->
+      <ZCollapsible v-for="g in moduleGroups" :key="g.title" :open="!('folded' in g) || showOther" @update:open="showOther = $event">
+      <section class="mgroup">
         <h2 v-if="!('folded' in g)">{{ g.title }}</h2>
-        <button v-else type="button" class="quiet fold" :aria-expanded="showOther" @click="showOther = !showOther">{{ showOther ? 'Hide' : 'Show' }} {{ g.items.length }} more - other countries, events or stores</button>
-        <ul v-if="!('folded' in g) || showOther" class="modules">
+        <ZCollapsibleTrigger v-else><button type="button" class="quiet fold">{{ showOther ? 'Hide' : 'Show' }} {{ g.items.length }} more - other countries, events or stores</button></ZCollapsibleTrigger>
+        <ZCollapsibleContent><ul class="modules">
           <li v-for="item in g.items" :key="item.id">
             <template v-if="item.mod">
               <label>
@@ -678,8 +693,9 @@ async function finish(to: { name: string; query?: Record<string, string> } = { n
               </div>
             </div>
           </li>
-        </ul>
+        </ul></ZCollapsibleContent>
       </section>
+      </ZCollapsible>
       <p v-if="!modules.length" class="empty">No modules are published on this server yet.</p>
 
       <footer class="actions">
@@ -738,7 +754,7 @@ async function finish(to: { name: string; query?: Record<string, string> } = { n
           <a :href="androidApp.url" class="btn" download>Download</a>
           <QrCode :value="androidApp.url" :size="120" label="Android app download QR code" class="qr" />
         </li>
-        <li>
+        <li v-if="!localMode">
           <strong>Invite helpers</strong>
           <span>{{ runsStores ? "Give staff the till without handing over the whole account - they ring up sales, you see the totals." : "Give someone the till for one event without handing over the whole account." }}</span>
           <button type="button" :disabled="busy" @click="finish({ name: 'settings', query: { panel: 'core.team' } })">Open Team</button>

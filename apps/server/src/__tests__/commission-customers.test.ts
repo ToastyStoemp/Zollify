@@ -101,6 +101,183 @@ beforeAll(async () => {
   });
 });
 
+/** A helper tied to one event, the way an owner invites one for a weekend. */
+async function helperToken(email: string): Promise<string> {
+  const invite = await app.inject({ method: 'POST', url: '/api/invites', headers: auth(owner), payload: { allowedEventIds: ['shop'] } });
+  const reg = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, password: PASSWORD, inviteCode: invite.json().code } });
+  expect(reg.json().user.allowedEventIds).toEqual(['shop']);
+  return reg.json().accessToken;
+}
+
+describe('a helper tied to an event', () => {
+  it('cannot read the customer book: no list, no search, no record, no edit', async () => {
+    const helper = await helperToken('helper-book@example.test');
+    const made = await make({ customer: { name: 'Cleo Maasdam', email: 'cleo.maasdam@example.test', phone: '+41 79 551 00 19' }, forceNewCustomer: true });
+    for (const [method, url, payload] of [
+      ['GET', '/customers'],
+      ['GET', '/customers/search?q=cleo'],
+      ['GET', `/customers/${made.customerId}`],
+      ['PUT', `/customers/${made.customerId}`, { name: 'X', email: 'x@example.test', phone: '' }],
+    ] as const) {
+      const res = await call(helper, method, url, payload as Record<string, unknown> | undefined);
+      expect(res.statusCode, `${method} ${url}`).toBe(403);
+      expect(res.body).not.toContain('cleo.maasdam@example.test');
+      expect(res.body).not.toContain('551 00 19');
+    }
+    // Staff of the shop still can: that is everyday work.
+    expect((await call(staff, 'GET', '/customers/search?q=cleo')).json().customers).toHaveLength(1);
+    expect((await call(staff, 'GET', `/customers/${made.customerId}`)).statusCode).toBe(200);
+  });
+
+  it('sees a commission to hand it over - the name, what is owed - without the email or phone', async () => {
+    const helper = await helperToken('helper-view@example.test');
+    const made = await make({ customer: { name: 'Hanne Quist', email: 'hanne.quist@example.test', phone: '+41 79 661 00 29' }, forceNewCustomer: true });
+    const one = await call(helper, 'GET', `/commissions/${made.id}`);
+    expect(one.statusCode).toBe(200);
+    expect(one.json()).toMatchObject({ customerName: 'Hanne Quist', email: '', phone: '', balance: 100 });
+    const list = await call(helper, 'GET', '/commissions');
+    expect(list.body).not.toContain('hanne.quist@example.test');
+    expect(list.body).not.toContain('661 00 29');
+    expect((list.json().commissions as { id: string; customerName: string }[]).find((c) => c.id === made.id)?.customerName).toBe('Hanne Quist');
+    // The same commission for staff of the shop, unchanged.
+    expect((await call(staff, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ email: 'hanne.quist@example.test', phone: '+41 79 661 00 29' });
+    // Moving it on answers with the commission too.
+    const moved = await call(helper, 'POST', `/commissions/${made.id}/updates`, { status: 'accepted', message: '' });
+    expect(moved.body).not.toContain('hanne.quist@example.test');
+  });
+
+  it('can take a commission for a customer they type in, but cannot pick one or learn who a number belongs to', async () => {
+    const helper = await helperToken('helper-make@example.test');
+    const existing = await make({ customer: { name: 'Ilse Roos', email: 'ilse.roos@example.test', phone: '+41 79 771 00 39' }, forceNewCustomer: true });
+
+    expect((await call(helper, 'POST', '/commissions', { ...PIECE, customerId: existing.customerId })).statusCode).toBe(403);
+
+    const probe = await call(helper, 'POST', '/commissions', { ...PIECE, customer: { name: 'Someone', email: '', phone: '+41 79 771 00 39' } });
+    expect(probe.statusCode).toBe(409);
+    expect(probe.json().matches).toEqual([]);
+    expect(probe.body).not.toContain('Ilse');
+    expect(probe.body).not.toContain('ilse.roos@example.test');
+
+    const taken = await call(helper, 'POST', '/commissions', { ...PIECE, customer: { name: 'Joop Smit', email: 'joop.smit@example.test', phone: '' }, forceNewCustomer: true });
+    expect(taken.statusCode).toBe(201);
+    expect(taken.json()).toMatchObject({ customerName: 'Joop Smit', email: '', phone: '' });
+  });
+});
+
+describe('what the admins let helpers see', () => {
+  /** Sets the store's helper access the way the settings screen does: the whole settings back, one field changed. */
+  async function letHelpersSee(level: 'none' | 'name' | 'contact', by = owner) {
+    const current = (await call(by, 'GET', '/settings')).json();
+    return call(by, 'PUT', '/settings', { ...current, helperAccess: level });
+  }
+  const auditOf = () => app.zollify.db.prepare("SELECT detail FROM audit_log WHERE accountId = ? AND action = 'commission.helper_access_changed' ORDER BY id").all(accountId) as { detail: string }[];
+  /** Every route a helper reaches commissions through, with what each should never carry. */
+  const commissionRoutes = (id: string): [string, string, Record<string, unknown>?][] => [
+    ['GET', '/commissions'],
+    ['GET', `/commissions/${id}`],
+    ['POST', '/commissions', { ...PIECE, customer: { name: 'Typed In', email: '', phone: '' }, forceNewCustomer: true }],
+    ['PUT', `/commissions/${id}`, { ...PIECE, title: 'Heron, larger' }],
+    ['POST', `/commissions/${id}/updates`, { message: 'Nearly there' }],
+    ['POST', `/commissions/${id}/email-link`],
+    ['GET', '/request-page'],
+  ];
+
+  it('is the name only until an admin says otherwise', async () => {
+    expect((await call(owner, 'GET', '/settings')).json().helperAccess).toBe('name');
+  });
+
+  it('none: a helper cannot open commissions at all, and is told why; the settings still answer', async () => {
+    const helper = await helperToken('helper-none@example.test');
+    const made = await make({ customer: { name: 'Nora Vliet', email: 'nora.vliet@example.test', phone: '+41 79 881 00 49' }, forceNewCustomer: true });
+    expect((await letHelpersSee('none')).statusCode).toBe(200);
+    try {
+      // The pictures route is the customer side's (commissions-customer.ts): a 403 there, not a 404, shows the one hook covers it.
+      // The list stays open for the till's commission sheet (below); every other route is closed.
+      for (const [method, url, payload] of [...commissionRoutes(made.id).slice(1), ['GET', `/commissions/${made.id}/pictures/none`], ['GET', '/customers'], ['GET', '/customers/search?q=nora']] as const) {
+        const res = await call(helper, method as 'GET', url, payload as Record<string, unknown> | undefined);
+        expect(res.statusCode, `${method} ${url}`).toBe(403);
+        expect(res.body).not.toContain('Nora');
+        expect(res.body).not.toContain('nora.vliet@example.test');
+      }
+      expect((await call(helper, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ error: 'helpers_closed' });
+      // The till can still take a payment: the list answers, with nothing about the customer.
+      const tillList = await call(helper, 'GET', '/commissions');
+      expect(tillList.statusCode).toBe(200);
+      expect(tillList.body).not.toContain('Nora');
+      expect(tillList.body).not.toContain('nora.vliet@example.test');
+      expect(tillList.body).not.toContain('881 00 49');
+      // What was written about the piece or the customer stays out too: the description, the notes.
+      expect(tillList.body).not.toContain('daughter Lea');
+      expect(tillList.body).not.toContain('allergic');
+      const seen = (tillList.json().commissions as { id: string; title: string; price: number; publicPath: string; customerName: string }[]).find((c) => c.id === made.id);
+      expect(seen).toMatchObject({ title: PIECE.title, price: PIECE.price, customerName: '' });
+      expect(seen?.publicPath).toBeTruthy();
+      expect((await call(helper, 'GET', '/settings')).json().helperAccess).toBe('none');
+      // Staff of the shop are not helpers: nothing changes for them.
+      expect((await call(staff, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Nora Vliet', email: 'nora.vliet@example.test' });
+    } finally {
+      await letHelpersSee('name');
+    }
+  });
+
+  it('name: the name on the commissions a helper opens, never the email or phone', async () => {
+    const helper = await helperToken('helper-name@example.test');
+    const made = await make({ customer: { name: 'Pia Hart', email: 'pia.hart@example.test', phone: '+41 79 991 00 59' }, forceNewCustomer: true });
+    for (const [method, url, payload] of commissionRoutes(made.id).slice(0, 5)) {
+      const res = await call(helper, method as 'GET', url, payload);
+      expect(res.statusCode, `${method} ${url}`).toBeLessThan(300);
+      expect(res.body, `${method} ${url}`).not.toContain('pia.hart@example.test');
+      expect(res.body, `${method} ${url}`).not.toContain('991 00 59');
+    }
+    expect((await call(helper, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Pia Hart', email: '', phone: '' });
+  });
+
+  it('contact: name, email and phone on the commissions, still never the customer book', async () => {
+    const helper = await helperToken('helper-contact@example.test');
+    const made = await make({ customer: { name: 'Rui Sol', email: 'rui.sol@example.test', phone: '+41 79 101 00 69' }, forceNewCustomer: true });
+    const other = await make({ customer: { name: 'Sanne Bos', email: 'sanne.bos@example.test', phone: '+41 79 202 00 79' }, forceNewCustomer: true });
+    expect((await letHelpersSee('contact')).statusCode).toBe(200);
+    try {
+      expect((await call(helper, 'GET', `/commissions/${made.id}`)).json()).toMatchObject({ customerName: 'Rui Sol', email: 'rui.sol@example.test', phone: '+41 79 101 00 69' });
+      const list = (await call(helper, 'GET', '/commissions')).json().commissions as { id: string; email: string }[];
+      expect(list.find((c) => c.id === made.id)?.email).toBe('rui.sol@example.test');
+      // The book stays closed: no list, no search, no record, no edit, no picking, no matches offered, no erasure.
+      for (const [method, url, payload] of [
+        ['GET', '/customers'],
+        ['GET', '/customers/search?q=sanne'],
+        ['GET', `/customers/${other.customerId}`],
+        ['PUT', `/customers/${other.customerId}`, { name: 'X', email: 'x@example.test', phone: '' }],
+        ['POST', `/customers/${other.customerId}/erase`],
+        ['POST', '/customers/erase-closed'],
+        ['POST', '/commissions', { ...PIECE, customerId: other.customerId }],
+      ] as const) {
+        const res = await call(helper, method, url, payload as Record<string, unknown> | undefined);
+        expect(res.statusCode, `${method} ${url}`).toBe(403);
+        expect(res.body).not.toContain('sanne.bos@example.test');
+      }
+      const probe = await call(helper, 'POST', '/commissions', { ...PIECE, customer: { name: 'Someone', email: '', phone: '+41 79 202 00 79' } });
+      expect(probe.statusCode).toBe(409);
+      expect(probe.json().matches).toEqual([]);
+      // The account export is an admin's.
+      expect((await app.inject({ method: 'GET', url: '/api/account/export', headers: auth(helper) })).statusCode).toBe(403);
+    } finally {
+      await letHelpersSee('name');
+    }
+  });
+
+  it('is set by an admin only, refuses a level it does not know, and every change is on the audit trail', async () => {
+    const before = auditOf().length;
+    const current = (await call(owner, 'GET', '/settings')).json();
+    expect((await call(staff, 'PUT', '/settings', { ...current, helperAccess: 'contact' })).statusCode).toBe(403);
+    expect((await call(owner, 'PUT', '/settings', { ...current, helperAccess: 'everything' })).statusCode).toBe(400);
+    expect((await letHelpersSee('contact')).statusCode).toBe(200);
+    // Saving other settings without changing it writes no entry.
+    expect((await letHelpersSee('contact')).statusCode).toBe(200);
+    expect((await letHelpersSee('name')).statusCode).toBe(200);
+    expect(auditOf().slice(before).map((r) => r.detail)).toEqual(['name -> contact', 'contact -> name']);
+  });
+});
+
 afterAll(async () => {
   await app.close();
   rmSync(dataDir, { recursive: true, force: true });

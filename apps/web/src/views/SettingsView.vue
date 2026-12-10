@@ -1,109 +1,15 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { currentAccount } from '@zollify/platform';
-import { roleAtLeast, type Role } from '@zollify/sdk';
+import { currentAccount, localMode } from '@zollify/platform';
+import { LOCAL_PANEL_FOR, NEEDS_SYNC_ACCOUNT, SERVER_ONLY_PANELS } from '../lib/local-gating';
+import { roleAtLeast } from '@zollify/sdk';
 import { contributions } from '../boot';
 import { Icon } from '@zollify/ui';
+import { CORE_PANELS as corePanels, GROUPS, groupOf, type Panel } from '../lib/settings-panels';
 import { openProblemErrors } from '../lib/problems';
 
-interface Panel {
-  id: string;
-  label: string;
-  group: string;
-  minRole?: Role;
-  component: () => Promise<Component | { default: Component }>;
-}
-
 const account = currentAccount;
-
-/**
- * Core's own panels, listed before module contributions.
- *
- * Core is not a module, so it has nothing to register through the SDK - but its
- * settings belong in the same index, not a separate screen.
- */
-const corePanels: Omit<Panel, 'group'>[] = [
-  {
-    id: 'core.profile',
-    label: 'Business profile',
-    minRole: 'admin',
-    component: () => import('./ProfileSettings.vue'),
-  },
-  {
-    id: 'core.vat',
-    label: 'VAT',
-    minRole: 'admin',
-    component: () => import('./VatSettings.vue'),
-  },
-  {
-    id: 'core.data',
-    label: 'Backup & restore',
-    // The export holds every sale with its amount, and restore overwrites the
-    // business - not for staff, who may not even see the day's totals.
-    minRole: 'admin',
-    component: () => import('./DataSettings.vue'),
-  },
-  {
-    id: 'core.security',
-    label: 'Account & security',
-    component: () => import('./SecuritySettings.vue'),
-  },
-  {
-    id: 'core.team',
-    label: 'Team',
-    minRole: 'admin',
-    component: () => import('./TeamSettings.vue'),
-  },
-  {
-    id: 'core.webhooks',
-    label: 'Webhooks',
-    minRole: 'admin',
-    component: () => import('./WebhooksSettings.vue'),
-  },
-  {
-    id: 'core.problems',
-    label: 'Problems',
-    minRole: 'admin',
-    component: () => import('./ProblemsSettings.vue'),
-  },
-  {
-    id: 'core.modules',
-    label: 'Modules',
-    minRole: 'admin',
-    component: () => import('./ModulesView.vue'),
-  },
-  {
-    id: 'core.admin',
-    label: 'Server admin',
-    minRole: 'owner',
-    component: () => import('./AdminSettings.vue'),
-  },
-  {
-    id: 'core.device',
-    label: 'This device',
-    component: () => import('./DeviceSettings.vue'),
-  },
-];
-
-/**
- * Settings in the groups a seller looks for them in, not core-versus-module.
- * A module panel lands by its module; one this list does not know goes under
- * More, so a new module never disappears.
- */
-const GROUPS = ['Business', 'Selling', 'Books & paperwork', 'Connections', 'Data & devices', 'Advanced', 'More'];
-const GROUP_OF: [RegExp, string][] = [
-  [/^core\.(profile|team|security)$/, 'Business'],
-  // The Photoshop plugin is a Price cards extra for designers, not a selling setting.
-  [/^price-cards\.plugin$/, 'Advanced'],
-  [/^core\.vat$|^pos\.|^public-events\.|^label-printer\.|^price-cards\./, 'Selling'],
-  [/^(customs-[a-z]+|peppol-be|economic|tax|tax-deadlines|consignment|costs)\./, 'Books & paperwork'],
-  [/^core\.webhooks$/, 'Advanced'],
-  [/^shopify-sync\./, 'Connections'],
-  [/^core\.(data|device)$/, 'Data & devices'],
-  [/^core\.(problems|modules|admin)$/, 'Advanced'],
-];
-const groupOf = (id: string): string => GROUP_OF.find(([re]) => re.test(id))?.[1] ?? 'More';
 
 /** Below the sidebar breakpoint (900, see styles.css): the list and a panel are two screens, not two columns. */
 const phoneQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 900px)') : null;
@@ -118,7 +24,7 @@ const panels = computed<Panel[]>(() => {
   const role = account.value?.role;
   if (!role) return [];
 
-  const core = corePanels.filter((p) => !p.minRole || roleAtLeast(role, p.minRole)).map((p) => ({ ...p, group: groupOf(p.id) }));
+  const core = (localMode.value ? localPanels() : corePanels).filter((p) => !p.minRole || roleAtLeast(role, p.minRole)).map((p) => ({ ...p, group: groupOf(p.id) }));
   const fromModules: Panel[] = contributions.settingsFor(role).map((p) => ({
     id: p.id,
     label: p.label,
@@ -128,6 +34,29 @@ const panels = computed<Panel[]>(() => {
 
   return [...core, ...fromModules];
 });
+
+/**
+ * On this phone only (lib/local-gating.ts): a panel with a phone-only stand-in
+ * is swapped for it, one that needs a server stays listed but says so when
+ * opened, and "Sync account" says what one adds.
+ */
+const NEEDS_SYNC = (): Promise<Component | { default: Component }> => import('./NeedsSyncAccount.vue');
+const LOCAL_STAND_INS: Record<string, Omit<Panel, 'group'>> = {
+  'core.phone': { id: 'core.phone', label: 'This phone & app lock', component: () => import('./LocalPhoneSettings.vue') },
+};
+function localPanels(): Omit<Panel, 'group'>[] {
+  const list = corePanels.flatMap((p): Omit<Panel, 'group'>[] => {
+    const standIn = LOCAL_PANEL_FOR[p.id];
+    if (standIn) return [LOCAL_STAND_INS[standIn]!];
+    if (p.id in SERVER_ONLY_PANELS) return [{ ...p, component: NEEDS_SYNC, needsSync: true }];
+    return [p];
+  });
+  return [
+    ...list,
+    { id: 'core.sync-account', label: 'Sync account', component: NEEDS_SYNC },
+    { id: 'core.move', label: 'Move to a sync account', component: () => import('./MoveToServer.vue'), minRole: 'owner' },
+  ];
+}
 
 const route = useRoute();
 const router = useRouter();
@@ -185,7 +114,8 @@ const groups = computed(() => [
             :aria-current="panel.id === selected ? 'page' : undefined"
             @click="select(panel.id)"
           >
-            {{ panel.label }}<i v-if="panel.id === 'core.problems' && openProblemErrors" class="pdot" aria-label="has open errors"></i>
+            {{ panel.label }}<i v-if="panel.id === 'core.problems' && openProblemErrors && !localMode" class="pdot" aria-label="has open errors"></i>
+            <small v-if="panel.needsSync" class="needs-sync">{{ NEEDS_SYNC_ACCOUNT }}</small>
           </button>
         </template>
       </nav>
@@ -206,6 +136,7 @@ nav { display: flex; flex-direction: column; gap: .2rem; }
 .group:first-child { margin-top: 0; }
 nav button { text-align: left; border-color: transparent; background: transparent; justify-content: flex-start; }
 nav .pdot { display: inline-block; width: .45rem; height: .45rem; margin-left: .4rem; border-radius: 50%; background: var(--zfy-danger, #c6512f); vertical-align: middle; }
+nav .needs-sync { display: block; font-size: .72rem; font-weight: 400; color: var(--zfy-muted, #5a6472); }
 nav button.active { background: var(--zfy-accent-soft, #deeee9); color: var(--zfy-accent-ink, #0a5a4a); font-weight: 600; }
 /* Each panel is a different component (SecuritySettings, ProfileSettings, …)
    loaded into .panel via <component :is>, so this can't reach its own root

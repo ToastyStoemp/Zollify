@@ -86,6 +86,20 @@ export function saleLineLinks(tx: Pick<shared.Transaction, 'items' | 'revertedAt
   });
 }
 
+/**
+ * The same, with the pages the lines' own modules name right now. A sale holds
+ * no customer's link (a tracking page's address is a secret, and a sale is
+ * never erased): the module behind a line's `ref` is asked when the receipt is
+ * made. Links stored on older sales are still read.
+ */
+export async function liveSaleLineLinks(tx: Pick<shared.Transaction, 'items' | 'revertedAt'>): Promise<{ label: string; url: string }[]> {
+  if (tx.revertedAt) return [];
+  const ask = sdk().till?.lineDetails;
+  const details = ask ? await ask(tx.items).catch(() => []) : [];
+  const items = tx.items.map((item, i) => (item.link || !details[i]?.link ? item : { ...item, link: details[i]!.link }));
+  return saleLineLinks({ items, revertedAt: tx.revertedAt });
+}
+
 /** The same links as printable QR codes (base64 PNG); a code that fails to render is left out. */
 export async function lineLinkQrs(links: { label: string; url: string }[]): Promise<{ label: string; qrB64: string }[]> {
   const raster = (ui as Record<string, unknown>).qrPngBase64 as ((value: string) => Promise<string>) | undefined;

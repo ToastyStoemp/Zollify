@@ -214,6 +214,26 @@ describe('recording sales', () => {
     expect(split.payments[1]?.settled?.amount).toBe(21.43);
   });
 
+  it('keeps which rate a card was charged at, on the card legs only', async () => {
+    const none = tx.saleToTransaction(sale({ currency: 'CHF', total: 30, payment: { provider: 'manual', approved: true, method: 'card', rateSource: 'none' } }), 'dev');
+    expect(none.payments[0]?.rateSource).toBe('none');
+
+    const split = tx.saleToTransaction(
+      sale({
+        currency: 'CHF',
+        total: 30,
+        payment: { provider: 'split', approved: true, method: 'split', rateSource: 'market', legs: [{ kind: 'cash', amount: 10 }, { kind: 'card', amount: 20 }] },
+      }),
+      'dev',
+    );
+    expect(split.payments[0]).not.toHaveProperty('rateSource');
+    expect(split.payments[1]?.rateSource).toBe('market');
+
+    // Anything but the two known values is dropped.
+    const odd = tx.saleToTransaction(sale({ payment: { provider: 'manual', approved: true, method: 'card', rateSource: 'guess' as never } }), 'dev');
+    expect(odd.payments[0]).not.toHaveProperty('rateSource');
+  });
+
   it('leaves the conversion fields off an unconverted sale', async () => {
     await tx.recordSale(sale({ saleId: 'home', currency: 'CHF', baseCurrency: 'CHF' }));
 

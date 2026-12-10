@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { checkPickedFile, type DeviceSummary } from '@zollify/shared';
 import { allProviders, defaultProviderId, onActiveProviderChanged } from '../payments/registry';
+import { serverOnlyHere } from '../payments/server-only';
 import type { PaymentProvider, PaymentProviderId } from '../payments/provider';
 import { SUMUP_KEY_SETTING } from '../payments/sumup';
 import { loadSumupCloudStatus, type SumupCloudStatus } from '../payments/sumup-cloud';
@@ -9,7 +10,8 @@ import { REMOTE_CARBON_DEVICE_KEY } from '../payments/mypos-carbon-remote';
 import { SMARTPOS_TERMINAL_SETTING, loadSmartposStatus, loadSmartposTerminals, removeSmartposApp, saveSmartposApp, type SmartposStatus, type SmartposTerminal } from '../payments/nexi-smartpos';
 import { getSetting, setSetting } from '../lib/settings';
 import { CARD_IN_BASE_KEY, loadCardFx, loadTestMode, setTestMode, shellTestMode, testMode } from '../cart';
-import { sdk } from '../runtime';
+import { NEEDS_SYNC_ACCOUNT, localOnly, sdk } from '../runtime';
+import { usePolling } from '../composables/usePolling';
 import SumupSoloPairing from './SumupSoloPairing.vue';
 import Go2Connection from './Go2Connection.vue';
 
@@ -28,16 +30,52 @@ interface Status {
 const statuses = ref<Record<string, Status>>({});
 const active = ref<string>('manual');
 const providers = allProviders();
-let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-async function refreshStatuses(): Promise<void> {
-  for (const p of providers) {
-    const available = await p.isAvailable();
-    const status = available ? await p.getStatus().catch((e) => ({ connected: false, detail: String(e) })) : { connected: false, detail: 'Not available on this device' };
-    statuses.value[p.id] = { ...status, available };
-  }
+async function providerStatus(p: PaymentProvider): Promise<Status> {
+  // On this phone only: a terminal run through the server is not asked about at all.
+  if (serverOnlyHere(p.id)) return { available: false, connected: false, detail: `${NEEDS_SYNC_ACCOUNT} - it works through the server` };
+  const available = await p.isAvailable();
+  const status = available ? await p.getStatus().catch((e) => ({ connected: false, detail: String(e) })) : { connected: false, detail: 'Not available on this device' };
+  return { ...status, available };
+}
+async function refreshProvider(p: PaymentProvider): Promise<void> {
+  statuses.value[p.id] = await providerStatus(p);
+}
+async function refreshSumupCloud(): Promise<void> {
   sumupCloud.value = active.value === 'sumup-cloud' ? await loadSumupCloudStatus().catch(() => null) : null;
 }
+/** Every provider, once: on opening and after anything on this page that changes one. */
+async function refreshAll(): Promise<void> {
+  for (const p of providers) await refreshProvider(p);
+  await refreshSumupCloud();
+}
+/**
+ * The 5 s check: only the provider this till uses. The others only change
+ * through this page, which refreshes them itself; asking every one of them
+ * each time (several over the network) kept a slow phone busy for nothing.
+ */
+async function refreshActive(): Promise<void> {
+  const p = providers.find((x) => x.id === active.value);
+  if (p && statuses.value[p.id]?.available !== false) await refreshProvider(p);
+  await refreshSumupCloud();
+}
+
+// One refresh at a time: on a slow connection a check can take longer than
+// the 5 s between them, and they must not pile up.
+let queue: Promise<void> = Promise.resolve();
+function serially(task: () => Promise<void>): Promise<void> {
+  const run = queue.then(task);
+  queue = run.catch(() => undefined);
+  return run;
+}
+/** A full refresh asked for while one is waiting its turn is the same one. */
+let fullRefresh: Promise<void> | null = null;
+function refreshStatuses(): Promise<void> {
+  fullRefresh ??= serially(() => ((fullRefresh = null), refreshAll()));
+  return fullRefresh;
+}
+// Paused while the app is in the background, and stopped when this page closes.
+const polling = usePolling(() => serially(refreshActive), 5000);
 const sumupCloud = ref<SumupCloudStatus | null>(null);
 
 const sumupKey = ref('');
@@ -54,7 +92,7 @@ const newMethod = ref('');
 
 onMounted(async () => {
   void refreshStatuses();
-  pollTimer = setInterval(() => void refreshStatuses(), 5000);
+  polling.start();
   active.value = (await sdk().config.get<string>('activeProvider')) ?? defaultProviderId();
   customMethods.value = (await sdk().config.get<string[]>('customMethods')) ?? [];
   cardInBase.value = (await getSetting<boolean>(CARD_IN_BASE_KEY)) ?? false;
@@ -148,7 +186,6 @@ async function copyRedirect(): Promise<void> {
   await navigator.clipboard.writeText(smartpos.value?.redirectUrl ?? '').catch(() => undefined);
   sdk().ui.toast('Copied.', { kind: 'info' });
 }
-onUnmounted(() => clearInterval(pollTimer));
 
 async function select(id: PaymentProviderId): Promise<void> {
   active.value = id;
@@ -298,7 +335,7 @@ async function removeMethod(name: string): Promise<void> {
           <div v-if="hasKey && !editingKey" class="row"><code>{{ maskedKey }}</code><button type="button" class="quiet" @click="editingKey = true">Change</button></div>
           <input v-else v-model="sumupKey" type="password" autocomplete="off" placeholder="Only for a build with its own app id" @change="saveKey" />
         </label>
-        <p class="hint">Only needed when this app was built with its own app id. Leave empty to use this server's key.</p>
+        <p class="hint">{{ localOnly() ? 'On this phone only there is no server to give a key: enter the affiliate key from your SumUp developer account here, unless this app already has one built in.' : "Only needed when this app was built with its own app id. Leave empty to use this server's key." }}</p>
       </details>
     </template>
 

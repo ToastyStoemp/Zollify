@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { bumpMetric } from './db';
 import { deviceTrusted, issueDeviceTrust, issueTokens, sha256, touchDevice, type UserRow } from './auth';
 import { lookupGeo, parseDevice } from './session-info';
+import { audit } from './audit-log';
 
 /**
  * Sign in with Google. Google refuses OAuth inside an embedded WebView, so
@@ -36,7 +37,16 @@ import { lookupGeo, parseDevice } from './session-info';
 
 export const GOOGLE_PASSWORD = '!google'; // never a valid argon2 hash: argon2.verify rejects it
 
-const LINK_TTL_MS = 10 * 60_000;
+/** Whole sign-in, Google's own pages and the confirmation included - as short as sign-in by QR. */
+const LINK_TTL_MS = 5 * 60_000;
+/**
+ * Ties a waiting sign-in to one browser. Set where the browser half begins,
+ * checked when Google sends the person back and when they confirm, so a
+ * Google answer or a confirmation from any other browser counts for nothing.
+ * Lax, not Strict: it has to survive the redirect back from Google.
+ */
+const BROWSER_COOKIE = 'zfy_g';
+const COOKIE_PATH = '/api/auth/google';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
@@ -45,6 +55,7 @@ const BeginBody = z.object({
   deviceName: z.string().max(128).optional(),
   flavor: z.string().max(32).optional(),
 });
+const ConfirmBody = z.object({ id: z.string().uuid(), c: z.string().min(32).max(128), answer: z.enum(['yes', 'no']) });
 const PollBody = z.object({
   id: z.string().uuid(),
   pollSecret: z.string().min(32).max(128),
@@ -60,6 +71,8 @@ interface LinkRow {
   pollHash: string;
   stateHash: string;
   status: 'pending' | 'verified' | 'failed' | 'consumed';
+  browserHash: string | null;
+  confirmHash: string | null;
   googleSub: string | null;
   email: string | null;
   failure: string | null;
@@ -83,7 +96,7 @@ export interface GoogleAuthDeps {
 export const googleConfigured = (): boolean => !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 
 /** PUBLIC_ORIGIN when set; else what Fastify derives, which honours forwarded headers only from a trusted proxy. */
-function publicOrigin(req: FastifyRequest): string {
+export function publicOrigin(req: FastifyRequest): string {
   if (process.env.PUBLIC_ORIGIN) return process.env.PUBLIC_ORIGIN.trim().replace(/\/+$/, '');
   return `${req.protocol}://${req.host}`;
 }
@@ -115,11 +128,44 @@ export function readIdToken(idToken: string, clientId: string, now = Date.now())
   return { ok: true, sub: claims.sub, email: claims.email.toLowerCase() };
 }
 
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const PAGE_STYLE =
+  'body{font-family:system-ui,sans-serif;background:#0f1419;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0;padding:1rem}main{max-width:24rem;text-align:center}h1{font-size:1.25rem}p{color:#9aa4b2}' +
+  'dl{text-align:left;background:#161d26;border:1px solid #2a3442;border-radius:.6rem;padding:.75rem 1rem;margin:1rem 0}dt{color:#9aa4b2;font-size:.8rem}dd{margin:0 0 .5rem;font-weight:600;word-break:break-word}' +
+  '.warn{color:#f0b429;font-weight:600}form{display:grid;gap:.6rem}button{font:inherit;padding:.8rem 1rem;border-radius:.6rem;border:1px solid #2a3442;background:#161d26;color:#e6edf3;cursor:pointer}button.yes{background:#2f6feb;border-color:#2f6feb;color:#fff}';
+
+/** Whether the device being signed in is the browser itself (the web app), not an app waiting behind a browser. */
+const isWebFlavor = (flavor: string | null | undefined): boolean => !flavor || flavor === 'web';
+
+/**
+ * The step that stops "open this link" from signing a stranger's device in.
+ * Whoever went through Google sees which device is waiting - what it is,
+ * where it asked from, when - and that it is ANOTHER device, and must say
+ * yes. Nothing is approved by arriving here.
+ */
+function confirmPage(row: LinkRow, email: string, confirmSecret: string, now: number): string {
+  const minutes = Math.max(0, Math.round((now - row.createdAt) / 60_000));
+  const where = [row.geo, row.ip].filter(Boolean).join(' - ') || 'unknown';
+  const fields: [string, string][] = [
+    ['Device asking', [row.deviceName, row.device].filter(Boolean).join(' - ') || 'unknown device'],
+    ['Asked from', where],
+    ['Asked', minutes < 1 ? 'less than a minute ago' : `${minutes} minute${minutes === 1 ? '' : 's'} ago`],
+    ['Would be signed in as', email],
+  ];
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Zollify - sign in another device?</title>
+<style>${PAGE_STYLE}</style></head>
+<body><main><h1>Sign in another device?</h1>
+<p class="warn">You are about to sign in ANOTHER device to your Zollify account - not this browser.</p>
+<dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+<p>Say yes only if that is the device in your hand and you started this yourself in the Zollify app. If someone sent you a link, say no: they would get into your account.</p>
+<form method="post" action="${COOKIE_PATH}/confirm"><input type="hidden" name="id" value="${esc(row.id)}"><input type="hidden" name="c" value="${esc(confirmSecret)}">
+<button class="yes" name="answer" value="yes">Yes, sign that device in</button><button name="answer" value="no">No, this was not me</button></form></main></body></html>`;
+}
+
 /** What the browser shows once Google has sent the person back - the app, not this page, finishes the sign-in. */
 function donePage(ok: boolean, message: string): string {
-  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Zollify</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f1419;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0;padding:1rem}main{max-width:22rem;text-align:center}h1{font-size:1.25rem}p{color:#9aa4b2}</style></head>
+<style>${PAGE_STYLE}</style></head>
 <body><main><h1>${ok ? 'Signed in with Google' : 'Could not sign in with Google'}</h1><p>${esc(message)}</p></main></body></html>`;
 }
 
@@ -129,6 +175,20 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
     db.prepare('DELETE FROM google_links WHERE expiresAt < ?').run(Date.now());
   };
   const notConfigured = (reply: FastifyReply) => reply.code(404).send({ error: 'Sign in with Google is not set up on this server.' });
+  const expired = (reply: FastifyReply) => reply.code(410).type('text/html').send(donePage(false, 'This sign-in has expired. Go back to Zollify and try again.'));
+  const otherBrowser = (reply: FastifyReply) =>
+    reply.code(410).type('text/html').send(donePage(false, 'This sign-in was started in another browser or on another device. If someone sent you this link, do not continue. Otherwise go back to Zollify and start again there.'));
+
+  /** Ties the waiting sign-in to this browser: a secret only it holds, as a cookie. */
+  const bindBrowser = (req: FastifyRequest, reply: FastifyReply, id: string): void => {
+    const secret = randomBytes(32).toString('base64url');
+    db.prepare('UPDATE google_links SET browserHash = ? WHERE id = ?').run(sha256(secret), id);
+    void reply.setCookie(BROWSER_COOKIE, secret, { httpOnly: true, secure: req.protocol === 'https', sameSite: 'lax', path: COOKIE_PATH, maxAge: LINK_TTL_MS / 1000 });
+  };
+  const sameBrowser = (req: FastifyRequest, row: Pick<LinkRow, 'browserHash'>): boolean => {
+    const cookie = req.cookies?.[BROWSER_COOKIE];
+    return !!cookie && !!row.browserHash && sha256(cookie) === row.browserHash;
+  };
 
   /** Which sign-in methods the login screen may offer, besides a password. */
   app.get('/api/auth/providers', async () => ({ google: googleConfigured() }));
@@ -146,6 +206,10 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
       `INSERT INTO google_links (id, pollHash, stateHash, status, deviceId, deviceName, flavor, ip, device, geo, createdAt, expiresAt)
        VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(id, sha256(pollSecret), sha256(startSecret), parsed.data.deviceId || null, parsed.data.deviceName || null, parsed.data.flavor || null, req.ip, parseDevice(req.headers['user-agent']), await lookupGeo(req.ip), now, now + LINK_TTL_MS);
+    // The web app is itself the browser that goes to Google: tied to it from the first request,
+    // so its start address is useless in anyone else's browser. An app cannot be (its browser
+    // is another program), which is what the confirmation after Google is for.
+    if (isWebFlavor(parsed.data.flavor)) bindBrowser(req, reply, id);
     const url = `${publicOrigin(req)}/api/auth/google/start?id=${encodeURIComponent(id)}&s=${encodeURIComponent(startSecret)}`;
     return { id, pollSecret, url, expiresAt: now + LINK_TTL_MS };
   });
@@ -154,8 +218,13 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
   app.get<{ Querystring: { id?: string; s?: string } }>('/api/auth/google/start', async (req, reply) => {
     if (!googleConfigured()) return notConfigured(reply);
     const { id = '', s = '' } = req.query;
-    const row = db.prepare("SELECT id FROM google_links WHERE id = ? AND stateHash = ? AND status = 'pending' AND expiresAt > ?").get(id, sha256(s), Date.now());
-    if (!row) return reply.code(410).type('text/html').send(donePage(false, 'This sign-in has expired. Go back to Zollify and try again.'));
+    const row = db.prepare("SELECT id, flavor, browserHash FROM google_links WHERE id = ? AND stateHash = ? AND status = 'pending' AND expiresAt > ?").get(id, sha256(s), Date.now()) as
+      | Pick<LinkRow, 'id' | 'flavor' | 'browserHash'>
+      | undefined;
+    if (!row) return expired(reply);
+    if (isWebFlavor(row.flavor)) {
+      if (!sameBrowser(req, row)) return otherBrowser(reply);
+    } else bindBrowser(req, reply, row.id);
     const params = new URLSearchParams({
       client_id: process.env.GOOGLE_CLIENT_ID!,
       redirect_uri: `${publicOrigin(req)}/api/auth/google/callback`,
@@ -171,7 +240,9 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
     if (!googleConfigured()) return notConfigured(reply);
     const [id = '', s = ''] = String(req.query.state ?? '').split('.');
     const row = db.prepare("SELECT * FROM google_links WHERE id = ? AND stateHash = ? AND status = 'pending' AND expiresAt > ?").get(id, sha256(s), Date.now()) as LinkRow | undefined;
-    if (!row) return reply.code(410).type('text/html').send(donePage(false, 'This sign-in has expired. Go back to Zollify and try again.'));
+    if (!row) return expired(reply);
+    // The OAuth state only counts in the browser that was sent to Google with it, and only once.
+    if (!sameBrowser(req, row) || row.confirmHash) return otherBrowser(reply);
 
     const fail = (message: string) => {
       db.prepare("UPDATE google_links SET status = 'failed', failure = ? WHERE id = ?").run(message, id);
@@ -209,8 +280,40 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
     }
     const who = readIdToken(idToken, process.env.GOOGLE_CLIENT_ID!);
     if (!who.ok) return fail(who.error);
-    db.prepare("UPDATE google_links SET status = 'verified', googleSub = ?, email = ? WHERE id = ? AND status = 'pending'").run(who.sub, who.email, id);
-    return finish(true, '');
+    if (isWebFlavor(row.flavor)) {
+      // The browser being signed in is the one that just proved who it is: nothing to confirm.
+      db.prepare("UPDATE google_links SET status = 'verified', googleSub = ?, email = ? WHERE id = ? AND status = 'pending'").run(who.sub, who.email, id);
+      return finish(true, '');
+    }
+    // An app is waiting somewhere - maybe in this person's hand, maybe in a stranger's who sent
+    // them the link. Google's answer is kept, and nothing is approved until they say yes below.
+    const confirmSecret = randomBytes(32).toString('base64url');
+    db.prepare("UPDATE google_links SET googleSub = ?, email = ?, confirmHash = ? WHERE id = ? AND status = 'pending'").run(who.sub, who.email, sha256(confirmSecret), id);
+    return reply.type('text/html').header('cache-control', 'no-store').send(confirmPage(row, who.email, confirmSecret, Date.now()));
+  });
+
+  // The confirmation is a plain HTML form (the page runs no script), so this one route reads a
+  // form body. In a scope of its own: no other route starts accepting forms because of it.
+  void app.register(async (scope) => {
+    scope.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, Object.fromEntries(new URLSearchParams(String(body)))));
+    scope.post('/api/auth/google/confirm', deps.rateLimit, async (req, reply) => {
+      if (!googleConfigured()) return notConfigured(reply);
+      const parsed = ConfirmBody.safeParse(req.body);
+      if (!parsed.success) return expired(reply);
+      const { id, c, answer } = parsed.data;
+      const row = db.prepare("SELECT * FROM google_links WHERE id = ? AND confirmHash = ? AND status = 'pending' AND expiresAt > ?").get(id, sha256(c), Date.now()) as LinkRow | undefined;
+      if (!row || !row.googleSub) return expired(reply);
+      if (!sameBrowser(req, row)) return otherBrowser(reply);
+      void reply.clearCookie(BROWSER_COOKIE, { path: COOKIE_PATH });
+      if (answer !== 'yes') {
+        db.prepare("UPDATE google_links SET status = 'failed', failure = ?, confirmHash = NULL WHERE id = ? AND status = 'pending'").run('The sign-in was refused in the browser.', id);
+        return reply.type('text/html').send(donePage(false, 'Nothing was signed in. You can close this page.'));
+      }
+      // Single use: the confirmation is spent with the yes.
+      const done = db.prepare("UPDATE google_links SET status = 'verified', confirmHash = NULL WHERE id = ? AND status = 'pending' AND confirmHash = ?").run(id, sha256(c));
+      if (done.changes !== 1) return expired(reply);
+      return reply.type('text/html').send(donePage(true, 'Go back to the Zollify app to finish.'));
+    });
   });
 
   app.post('/api/auth/google/poll', POLL_LIMIT, async (req, reply) => {
@@ -224,6 +327,7 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
       db.prepare('DELETE FROM google_links WHERE id = ?').run(row.id);
       return reply.code(403).send({ status: 'failed', error: row.failure ?? 'Google sign-in failed.' });
     }
+    // Still pending while the person has been through Google but has not said yes to this device.
     if (row.status === 'pending') return { status: 'pending', expiresAt: row.expiresAt };
 
     // Verified: Google vouched for an email. Known by Google id, else by that
@@ -235,7 +339,10 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
       if (deps.has2fa(user) && !deviceTrusted(db, user.id, row.deviceId ?? undefined, p.trustToken)) {
         const second = deps.secondFactor(user, p.code);
         if (second === 'missing') return { status: 'needs2fa', email: row.email };
-        if (second === 'invalid') return reply.code(401).send({ status: 'needs2fa', email: row.email, error: 'Invalid authenticator code.' });
+        if (second === 'invalid') {
+          audit(db, req, 'signin.failed', { accountId: user.accountId, actorId: user.id, detail: 'google, 2fa' });
+          return reply.code(401).send({ status: 'needs2fa', email: row.email, error: 'Invalid authenticator code.' });
+        }
       }
       if (deps.has2fa(user) && p.rememberDevice && row.deviceId) deviceTrustToken = issueDeviceTrust(db, user.id, row.deviceId);
     } else {
@@ -252,6 +359,7 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, db: Database.Data
     db.prepare('UPDATE users SET lastLoginAt = ?, googleSub = COALESCE(googleSub, ?) WHERE id = ?').run(now, row.googleSub, user.id);
     touchDevice(db, user.accountId, user.id, row.deviceId ?? undefined, row.deviceName ?? undefined, row.device ?? undefined, row.flavor);
     bumpMetric(db, user.accountId, 'logins');
+    audit(db, req, 'signin.ok', { accountId: user.accountId, actorId: user.id, detail: 'google' });
     const tokens = await issueTokens(app, db, user, { deviceId: row.deviceId, deviceName: row.deviceName, flavor: row.flavor, ip: row.ip, device: row.device, geo: row.geo });
     return { status: 'approved', ...tokens, ...(deviceTrustToken ? { deviceTrustToken } : {}) };
   });

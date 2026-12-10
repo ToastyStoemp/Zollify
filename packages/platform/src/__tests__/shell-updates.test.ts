@@ -27,7 +27,7 @@ const reload = vi.fn(async () => {});
   isPluginAvailable: () => true,
   Plugins: { CapacitorUpdater: { current: async () => ({ bundle: { id: 'x', version: current }, native: false }), download, next, notifyAppReady: async () => ({}), reload, getNextBundle: async () => queued } },
 };
-globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ version: '1.1.0', url: '/api/shell/1.1.0/bundle.zip', integrity: 'abc', sizeBytes: 900_000 }))) as typeof fetch;
+globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ version: '1.1.0', url: '/api/shell/1.1.0/bundle.zip', integrity: 'ab'.repeat(32), sizeBytes: 900_000 }))) as typeof fetch;
 
 beforeEach(() => {
   vi.resetModules();
@@ -90,5 +90,26 @@ describe('background content updates', () => {
     const { reloadShellNow } = await import('../shell-updates');
     await expect(reloadShellNow()).rejects.toThrow(/no longer queued/);
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('never a step back', () => {
+  it('offers only content newer than what runs', async () => {
+    const { contentIsNewer } = await import('../shell-updates');
+    expect(contentIsNewer('6.3.2-aaaaaaa', '6.1.1-bbbbbbb')).toBe(true);
+    expect(contentIsNewer('6.3.2-aaaaaaa', '6.3.2-aaaaaaa')).toBe(false);
+    // A freshly installed APK ahead of the server's content: not an update.
+    expect(contentIsNewer('6.3.2-aaaaaaa', '6.3.3-ccccccc')).toBe(false);
+    expect(contentIsNewer('6.3.2-aaaaaaa', '7.0.0-ddddddd')).toBe(false);
+    // Unreadable stamps (builds from before the scheme): different still counts.
+    expect(contentIsNewer('6.3.2-aaaaaaa', '8be6ea7-dirty')).toBe(true);
+  });
+
+  it('does not offer older server content to a newer app', async () => {
+    current = '1.2.0';
+    const { checkShellUpdate, checkAndQueueShellUpdate } = await import('../shell-updates');
+    expect((await checkShellUpdate())?.available).toBe(false);
+    expect(await checkAndQueueShellUpdate()).toBeNull();
+    expect(download).not.toHaveBeenCalled();
   });
 });

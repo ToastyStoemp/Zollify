@@ -3,7 +3,9 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   applyLogin,
+  cleartextPermitted,
   configureApiBase,
+  normaliseServerUrl,
   deviceFlavor,
   getServerUrl,
   isNative,
@@ -12,19 +14,10 @@ import {
   deviceId,
   deviceName,
   getApiBase,
-  loadCatalog,
-  loadDiscounts,
-  loadInventory,
-  loadSellLockSettings,
-  loadSalesEvents,
-  loadTransactions,
-  startAutoSync,
-  startAutoEvents,
-  startTillLock,
-  startRealtime,
+  localShopOutsideApp,
 } from '@zollify/platform';
-import { QrCode } from '@zollify/ui';
-import { loadEnabledModules } from '../boot';
+import { QrCode, ZSegmented, errorText, type ChoiceOption } from '@zollify/ui';
+import { openSession } from '../boot';
 import GoogleMark from '../components/GoogleMark.vue';
 
 /**
@@ -36,20 +29,58 @@ const router = useRouter();
 const route = useRoute();
 
 const mode = ref<'login' | 'register'>('login');
+const MODES: ChoiceOption<'login' | 'register'>[] = [
+  { value: 'login', label: 'Sign in' },
+  { value: 'register', label: 'Create account' },
+];
+/** The other half of the form starts clean: the last error was about the half just left. */
+function switchMode(next: 'login' | 'register'): void {
+  mode.value = next;
+  error.value = null;
+}
 /** Android app only: which Zollify server this device talks to. */
 const native = isNative();
+/**
+ * A phone-only shop stored in this browser (a dev build, say). It runs only
+ * in the Android app, so it is not opened here, and nothing of it is touched.
+ */
+const strandedLocalShop = localShopOutsideApp();
 /** Pre-filled with the hosted server; still editable for anyone self-hosting. */
 const server = ref(getServerUrl() || 'https://zollify.app');
+/** A local http address waiting for the person to accept it unencrypted (see server-url.ts). */
+const insecureAsk = ref('');
+/** The unencrypted address they accepted, for this visit of the screen only. */
+const insecureAccepted = ref('');
+/** False on a release APK from 6.0, which cannot use plain http at all. */
+const cleartextOk = ref(true);
+if (native) void cleartextPermitted().then((ok) => (cleartextOk.value = ok));
 function pointAtServer(): boolean {
   if (!native) return true;
-  const url = server.value.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/\S+$/.test(url)) {
-    error.value = 'Enter the server address, like https://zollify.example.com';
+  insecureAsk.value = '';
+  const address = normaliseServerUrl(server.value);
+  if (!address.ok) {
+    error.value = address.error;
     return false;
   }
-  setServerUrl(url);
-  configureApiBase(`${url}/api`);
+  if (!address.encrypted) {
+    if (!cleartextOk.value) {
+      error.value = 'This app connects only over an encrypted connection. Set the server up with https, then enter its https:// address.';
+      return false;
+    }
+    if (insecureAccepted.value !== address.url) {
+      insecureAsk.value = address.url;
+      error.value = null;
+      return false;
+    }
+  }
+  server.value = address.url;
+  setServerUrl(address.url);
+  configureApiBase(`${address.url}/api`);
   return true;
+}
+function acceptInsecure(): void {
+  insecureAccepted.value = insecureAsk.value;
+  if (pointAtServer()) void Promise.all([checkFirstRun(), loadProviders()]);
 }
 const email = ref('');
 const password = ref('');
@@ -118,22 +149,14 @@ async function afterLogin(body: unknown): Promise<void> {
       /* no storage */
     }
   }
-  // Whatever this device already has locally - instant, no network.
-  await Promise.all([loadCatalog(), loadSalesEvents(), loadTransactions(), loadDiscounts(), loadInventory(), loadSellLockSettings().catch(() => undefined)]);
   const next = typeof route.query.next === 'string' ? route.query.next : '/home';
-  // Signed in now: go in straight away. Modules download and data syncs in
-  // the background, with a progress card while a first sync runs - rather
-  // than holding the user on "Signing in…" for all of it.
-  const setup = (async () => {
-    // Same order as a cold boot: modules mount before the first pull reloads the stores they read.
-    await loadEnabledModules(router).catch((err) => console.error('[zollify] module boot failed', err));
-    startAutoSync();
-    startRealtime();
-    startAutoEvents();
-    startTillLock({ unlocked: true });
-  })();
+  // Signed in now: go in straight away, on whatever this device already has
+  // locally. Modules download and data syncs in the background, with a
+  // progress card while a first sync runs - rather than holding the user on
+  // "Signing in…" for all of it. Same steps, same order as a cold start.
+  const { ready } = await openSession({ modules: 'server-first', unlocked: true });
   // A module screen (e.g. the till) only exists once its module is loaded.
-  if (next.startsWith('/m/')) await setup;
+  if (next.startsWith('/m/')) await ready;
   await router.replace(next);
 }
 
@@ -235,6 +258,25 @@ async function startQr(): Promise<void> {
   }
 }
 
+/**
+ * Finishes a sign-in a poll saw approved, and says whether the app started.
+ * The polls run from a timer, so nothing awaits them: a failure thrown from
+ * here was an unhandled rejection - polling had stopped, the screen kept
+ * waiting, and nothing said why.
+ */
+async function enterAfterPoll(body: unknown): Promise<boolean> {
+  busy.value = true;
+  try {
+    await afterLogin(body);
+    return true;
+  } catch (err) {
+    error.value = errorText(err, 'Signed in, but the app could not start. Try again.');
+    return false;
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function pollQr(): Promise<void> {
   const current = link;
   if (!current) return;
@@ -257,12 +299,8 @@ async function pollQr(): Promise<void> {
 
   if (res.ok && body.status === 'approved') {
     stopQr();
-    busy.value = true;
-    try {
-      await afterLogin(body);
-    } finally {
-      busy.value = false;
-    }
+    // Back to the sign-in form, which shows the error and offers the QR again.
+    if (!(await enterAfterPoll(body))) qrMode.value = false;
     return;
   }
   if (res.ok && body.status === 'pending') {
@@ -383,12 +421,8 @@ async function pollGoogle(extra: Record<string, unknown> = {}): Promise<void> {
   const body = (await res.json().catch(() => ({}))) as { status?: string; email?: string; error?: string };
   if (res.ok && body.status === 'approved') {
     stopGoogle();
-    busy.value = true;
-    try {
-      await afterLogin(body);
-    } finally {
-      busy.value = false;
-    }
+    // 'failed' is the state with the "Try again with Google" button.
+    if (!(await enterAfterPoll(body))) googleState.value = 'failed';
     return;
   }
   if (body.status === 'pending') {
@@ -518,13 +552,22 @@ async function register(): Promise<void> {
     </form>
     <form v-else class="panel" @submit.prevent="mode === 'login' ? login() : register()">
       <h1><img src="/favicon.svg" alt="" class="mark" />Zollify<span>.</span></h1>
+      <p v-if="strandedLocalShop" class="stranded" role="note">
+        This browser holds a shop that was set up with "Use on this phone only". Such a shop runs only in the Zollify Android app, so it is not opened here.
+        Its data stays in this browser, untouched. Sign in to a sync account below, or open the shop in the Android app.
+      </p>
       <p v-if="firstRun" class="hint setup">First run - the account you create now owns this server.</p>
-      <div v-if="!firstRun" class="seg" role="tablist">
-        <button type="button" role="tab" :aria-selected="mode === 'login'" :class="{ on: mode === 'login' }" @click="mode = 'login'; error = null">Sign in</button>
-        <button type="button" role="tab" :aria-selected="mode === 'register'" :class="{ on: mode === 'register' }" @click="mode = 'register'; error = null">Create account</button>
-      </div>
+      <!-- One form whose fields are shared; the choice only changes what it does, so it is a choice, not tabs. -->
+      <ZSegmented v-if="!firstRun" :model-value="mode" :options="MODES" label="Sign in or create an account" @update:model-value="switchMode" />
 
       <label v-if="native"><span>Server</span><input v-model="server" type="url" inputmode="url" autocomplete="url" placeholder="https://zollify.example.com" required @change="pointAtServer() && (checkFirstRun(), loadProviders())" /></label>
+      <div v-if="native && insecureAsk" class="insecure" role="alert">
+        <p><strong>This connection is not encrypted.</strong> Your password, sales and customer details would travel as plain text that anyone on this network can read. Only for a server on your own private network.</p>
+        <div class="insecure-actions">
+          <button type="button" class="danger" @click="acceptInsecure">Connect without encryption</button>
+          <button type="button" class="quiet" @click="insecureAsk = ''">Cancel</button>
+        </div>
+      </div>
       <label><span>Email</span><input v-model="email" type="email" autocomplete="username" autofocus required /></label>
       <label><span>Password</span><input v-model="password" type="password" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" :minlength="mode === 'register' ? 8 : undefined" required /></label>
 
@@ -534,6 +577,7 @@ async function register(): Promise<void> {
           <label class="inline"><input v-model="remember" type="checkbox" /> <span>Remember this device</span></label>
         </template>
         <button type="submit" class="primary" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+        <router-link :to="{ name: 'reset-password' }" class="forgot">Forgot password?</router-link>
         <button type="button" class="quiet" :disabled="busy" @click="startQr">Sign in with another device</button>
         <button v-if="providers.google" type="button" class="google" :disabled="busy" @click="startGoogle"><GoogleMark /> Continue with Google</button>
       </template>
@@ -545,6 +589,14 @@ async function register(): Promise<void> {
         <button v-if="providers.google && !firstRun" type="button" class="google" :disabled="busy" @click="startGoogle"><GoogleMark /> Sign up with Google</button>
       </template>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <!-- The third way in, in the Android app only: no account at all (views/LocalSetupView.vue says plainly what that means). -->
+      <template v-if="native">
+        <div class="or" aria-hidden="true"><span>or</span></div>
+        <router-link :to="{ name: 'local-setup' }" class="local-choice">
+          <strong>Use on this phone only</strong>
+          <small>No account and no server - nothing leaves this phone</small>
+        </router-link>
+      </template>
     </form>
   </div>
 </template>
@@ -553,23 +605,34 @@ async function register(): Promise<void> {
 .login {
   display: grid; place-items: center; padding: 1rem;
   /* Centred in the viewport, clear of the status and gesture bars in the app. */
+  min-height: 100vh;
   min-height: 100dvh;
   padding-top: calc(1rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
   padding-bottom: calc(1rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
+.insecure { border: 1px solid #c2410c; background: rgba(194, 65, 12, .1); background: color-mix(in srgb, #c2410c 10%, transparent); border-radius: 10px; padding: .6rem .75rem; font-size: .9rem; }
+.insecure p { margin: 0 0 .5rem; }
+.insecure-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .panel { display: flex; flex-direction: column; gap: .75rem; width: 100%; max-width: 21rem; background: var(--zfy-surface, #fff); padding: 1.5rem; border-radius: 14px; border: 1px solid var(--zfy-line, #d6dde4); }
 h1 { margin: 0; font-size: 1.5rem; letter-spacing: -.02em; display: flex; align-items: center; gap: .5rem; }
 h1 .mark { width: 2rem; height: 2rem; border-radius: 8px; }
 h1 span { color: var(--zfy-accent, #0e7c66); }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
 label.inline { flex-direction: row; align-items: center; gap: .4rem; }
+.forgot { align-self: center; font-size: .82rem; color: var(--zfy-muted, #5a6472); }
 .hint { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .78rem; }
 .setup { color: var(--zfy-accent-ink, #0a5a4a); font-size: .85rem; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; font-size: .875rem; }
+.stranded { margin: 0; padding: .6rem .7rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 8px; font-size: .85rem; }
 .google { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; border: 1px solid var(--zfy-line, #d6dde4); background: var(--zfy-surface, #fff); color: inherit; border-radius: 8px; font-weight: 500; }
 .google:hover { background: var(--zfy-surface-2, #e9edf1); }
+.or { display: flex; align-items: center; gap: .6rem; color: var(--zfy-faint, #8a94a2); font-size: .78rem; }
+.or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--zfy-line, #d6dde4); }
+.local-choice { display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: .6rem; border: 1px dashed var(--zfy-line, #d6dde4); border-radius: 8px; color: inherit; text-decoration: none; }
+.local-choice small { color: var(--zfy-muted, #5a6472); font-size: .78rem; text-align: center; }
+.local-choice:hover { background: var(--zfy-surface-2, #e9edf1); }
 .seg { display: flex; }
-.seg button { flex: 1; }
+.seg :deep(button) { flex: 1; }
 .qr-panel { align-items: stretch; text-align: center; }
 .qr-panel h1 { justify-content: center; }
 .lede { margin: 0; font-size: .875rem; text-align: left; }

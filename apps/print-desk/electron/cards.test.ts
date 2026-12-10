@@ -38,6 +38,15 @@ describe('cardRows', () => {
       { id: 'note:0', kind: 'note', text: 'Waterproof vinyl' },
     ]);
   });
+  it('shows a deal on a tag for the tagged sizes only, whichever product they are of', () => {
+    const prints = [
+      product({ id: 'sky', title: 'Sky', type: 'Print', variants: [{ id: 'a4', name: 'A4', price: 25 }, { id: 'a3', name: 'A3', price: 40, tags: ['Large'] }] }),
+      product({ id: 'kyoto', title: 'Kyoto', type: 'Print', variants: [{ id: 'a4', name: 'A4', price: 25 }, { id: 'a3', name: 'A3', price: 40, tags: ['Large'] }] }),
+      product({ id: 'sushi', title: 'Sushi Bar', type: 'Print', tags: ['Large'], variants: [{ id: 'l', name: '20x45cm', price: 40 }] }),
+    ];
+    const rows = cardRows(def(['Print']), prints, [rule({ id: 'big', type: 'tiered', tags: ['Large'], tiers: [{ qty: 3, total: 105 }] })], today);
+    expect(rows.map((r) => (r.kind === 'line' ? `${r.label} ${r.price}` : r.kind))).toEqual(['A4 25', 'A3 / Sushi Bar 40', '3 × A3 / Sushi Bar 105']);
+  });
   it('adds a combo as a Bundle line at the cheapest member prices less the discount', () => {
     const rows = cardRows(def(['Bear']), products, discounts, today);
     expect(rows.map((r) => [r.id, r.kind === 'line' ? `${r.label} ${r.price}` : ''])).toEqual([

@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COUNTRIES } from '../countries';
 import { CURRENCIES } from '../currencies';
-import { currencyOf, dateLocaleOf, guessCountry, receiptDateTime } from '../locale-guess';
+import { currencyOf, dateLocaleOf, guessCountry, receiptDateTime, westernmostZoneOfCountry, zoneOfCountry } from '../locale-guess';
 
 describe('guessCountry', () => {
   it('goes by the time zone first, even with an English phone', () => {
@@ -49,5 +49,34 @@ describe('receipt dates', () => {
     expect(dateLocaleOf('')).toBe('en-GB');
     expect(dateLocaleOf('Atlantis')).toBe('en-GB');
     expect(receiptDateTime(at, undefined).date).toBe('18/10/2026');
+  });
+});
+
+describe('a country\'s time zone', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const summer = Date.UTC(2026, 6, 15, 12);
+  const winter = Date.UTC(2026, 0, 15, 12);
+
+  it('is known for a country that keeps one clock, half-hour offsets included', () => {
+    expect(zoneOfCountry('DE', summer)).toBe('Europe/Berlin');
+    expect(zoneOfCountry('DE', winter)).toBe('Europe/Berlin');
+    expect(zoneOfCountry('IN', summer)).toBe('Asia/Kolkata');
+    expect(zoneOfCountry('US', summer)).toBeUndefined();
+  });
+
+  it('is the westernmost one for a country over several', () => {
+    expect(westernmostZoneOfCountry('US', summer)).toBe('Pacific/Honolulu');
+    expect(westernmostZoneOfCountry('AU', winter)).toBe('Australia/Perth');
+  });
+
+  it('is still known on a WebView before Chrome 95, which cannot be asked for an offset by name', () => {
+    const Native = Intl.DateTimeFormat;
+    vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales?: string | string[], options?: Intl.DateTimeFormatOptions) {
+      if (options?.timeZoneName && !['short', 'long'].includes(options.timeZoneName)) throw new RangeError(`Value ${options.timeZoneName} out of range for Intl.DateTimeFormat options property timeZoneName`);
+      return new Native(locales, options);
+    } as unknown as typeof Intl.DateTimeFormat);
+    expect(zoneOfCountry('DE', summer)).toBe('Europe/Berlin');
+    expect(zoneOfCountry('IN', winter)).toBe('Asia/Kolkata');
+    expect(westernmostZoneOfCountry('US', winter)).toBe('Pacific/Honolulu');
   });
 });

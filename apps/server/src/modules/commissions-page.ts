@@ -1,4 +1,4 @@
-import { BRIEF_MAX_PICTURES, COMMISSION_PUBLIC_PATH, COMMISSION_STATUSES, COMMISSION_STATUS_LABEL, isWatchedStatus, type CommissionStatus, type PublicCommission } from '@zollify/shared';
+import { BRIEF_MAX_PICTURES, COMMISSION_PUBLIC_PATH, COMMISSION_STATUSES, COMMISSION_STATUS_LABEL, isWatchedStatus, type CommissionStatus, type PublicCommission, fmtPrice } from '@zollify/shared';
 
 /**
  * The customer's tracking page, rendered on the server as plain HTML. Every
@@ -37,7 +37,7 @@ export function fmtMoney(amount: number, currency: string): string {
   try {
     return new Intl.NumberFormat('en', { style: 'currency', currency }).format(amount);
   } catch {
-    return `${currency} ${amount.toFixed(2)}`;
+    return fmtPrice(amount, currency);
   }
 }
 

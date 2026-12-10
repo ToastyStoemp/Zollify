@@ -1,20 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue';
-import { LOYALTY_MEMBER_LINE_KEY, LOYALTY_MEMBER_REF_KIND, LOYALTY_REWARD_LINE_KEY, LOYALTY_REWARD_REF_KIND, fmtPrice, loyaltyUnit, memberCodeIn, rewardAmount, rewardLabel } from '@zollify/shared';
+import { LOYALTY_MEMBER_LINE_KEY, LOYALTY_REWARD_LINE_KEY, LOYALTY_REWARD_REF_KIND, fmtPrice, loyaltyUnit, memberCodeIn, rewardAmount, rewardLabel } from '@zollify/shared';
 import { api, errorText, type Lookup } from '../api';
+import { putOnSale, readCard } from '../card-read';
+import type { KnownCard } from '../lib/known-cards';
 import { sdk } from '../runtime';
 
 /**
  * Over the till: scan or type a customer's card, put the sale on it (a
  * zero-price line naming the member, so the synced sale earns), and use a
  * reward when they have one - a negative line worked out from what is in
- * the cart. Reading a card needs the server; a scanned QR in the till's own
- * search box does the attaching without opening this.
+ * the cart. A scanned QR in the till's own search box does the attaching
+ * without opening this. The server is asked for a moment only: with no
+ * answer, a card this till has read before can still take the sale (its
+ * stamps are counted when the sale syncs), while the balance and rewards
+ * say they need a connection instead of keeping the customer waiting.
  */
 const emit = defineEmits<{ close: [] }>();
 const input = ref<HTMLInputElement | null>(null);
 const code = ref('');
 const found = ref<Lookup | null>(null);
+/** No answer from the server, but this till knows the card: the sale can go on it, nothing more. */
+const remembered = ref<KnownCard | null>(null);
 const busy = ref(false);
 const error = ref<string | null>(null);
 const itemPrice = ref('');
@@ -48,14 +55,23 @@ async function look(): Promise<void> {
   if (!c) return void (error.value = 'That is not a card code - it reads LY-… on the card.');
   busy.value = true;
   error.value = null;
-  try {
-    found.value = await api.lookup(c);
-  } catch (err) {
-    found.value = null;
-    error.value = errorText(err, 'No card with that code - or no connection to check it.');
-  } finally {
-    busy.value = false;
-  }
+  found.value = null;
+  remembered.value = null;
+  const read = await readCard(c);
+  // A scan in the till's search took over meanwhile: that one's answer is the one shown there.
+  if (read.kind === 'superseded') return void (busy.value = false);
+  if (read.kind === 'live') found.value = read.found;
+  else if (read.kind === 'remembered') remembered.value = read.card;
+  else error.value = read.kind === 'no-card' ? read.message : 'No connection - this card has not been read on this till before, so it cannot be checked now. Carry on with the sale.';
+  busy.value = false;
+}
+
+/** The sale on a card known from before, with no connection: stamps follow when the sale syncs. */
+function attachRemembered(): void {
+  if (!remembered.value) return;
+  const label = remembered.value.firstName || 'Card';
+  if (!putOnSale('', { id: remembered.value.memberId, name: remembered.value.firstName, code: code.value.trim() })) return void (error.value = 'Open the till with an active event first.');
+  sdk().ui.toast(`${label} is on this sale.`, { kind: 'success' });
 }
 
 async function setBalance(): Promise<void> {
@@ -79,7 +95,7 @@ async function setBalance(): Promise<void> {
 function attach(): void {
   if (!found.value) return;
   const m = found.value.member;
-  const ok = sdk().till.addLine({ key: LOYALTY_MEMBER_LINE_KEY, name: `${found.value.settings.programme || 'Loyalty card'} · ${m.name || m.code.slice(-4)}`, qty: 1, unitPrice: 0, ref: { kind: LOYALTY_MEMBER_REF_KIND, id: m.id } });
+  const ok = putOnSale(found.value.settings.programme, m);
   if (!ok) return void (error.value = 'Open the till with an active event first.');
   sdk().ui.toast(`${m.name || 'The card'} is on this sale.`, { kind: 'success' });
 }
@@ -107,6 +123,12 @@ function useReward(): void {
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="onSale && !found" class="hint">{{ onSale.name }} is on this sale.</p>
+    <div v-if="remembered" class="member offline">
+      <strong>{{ remembered.firstName || 'Card holder' }}</strong>
+      <span class="muted">Known from an earlier scan on this till</span>
+      <p class="hint" role="status">No connection - the balance and rewards need one. The sale can still go on the card: its {{ unit(2) }} are counted when the till syncs.</p>
+      <button type="button" class="primary" :disabled="!!onSale" @click="attachRemembered">{{ onSale ? 'On this sale' : 'Put this sale on the card' }}</button>
+    </div>
 
     <template v-if="found && standing && settings">
       <div class="member">
@@ -132,7 +154,7 @@ function useReward(): void {
         </template>
       </div>
     </template>
-    <p v-else class="hint">The customer's card is the QR on their phone or the code under it. Scanning the QR into the till's search box puts the sale on the card too.</p>
+    <p v-else-if="!remembered" class="hint">The customer's card is the QR on their phone or the code under it. Scanning the QR into the till's search box puts the sale on the card too.</p>
   </div>
 </template>
 
@@ -143,6 +165,7 @@ function useReward(): void {
 .error { margin: 0; color: var(--zfy-danger, #c6512f); font-size: .9rem; }
 .hint, .muted { margin: 0; color: var(--zfy-muted, #5a6472); font-size: .85rem; }
 .member { display: flex; flex-direction: column; gap: .15rem; padding: .8rem 1rem; border: 1px solid var(--zfy-line, #d6dde4); border-radius: 12px; background: var(--zfy-surface, #fff); }
+.member.offline { border-style: dashed; gap: .4rem; }
 .big { margin: .2rem 0 0; font-size: 2rem; font-weight: 800; color: var(--zfy-accent-ink, #0a5a4a); line-height: 1.1; }
 .big small { font-size: 1rem; font-weight: 600; }
 .actions { display: flex; flex-direction: column; gap: .5rem; }

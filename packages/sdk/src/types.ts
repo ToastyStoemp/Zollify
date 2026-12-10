@@ -1,6 +1,6 @@
 import type { Component } from 'vue';
 import type Dexie from 'dexie';
-import type { AccountProfile, CardSettlement, DeviceSummary, DiscountRule, DisplayCart, EventStock, PaymentResultMessage, PaymentTriggerMessage, Product, SaleTax, SalesEvent, Transaction } from '@zollify/shared';
+import type { AccountProfile, CardRateSource, CardSettlement, DeviceSummary, DiscountRule, DisplayCart, EventStock, PaymentCancelMessage, PaymentResultMessage, PaymentTriggerMessage, Product, SaleTax, SalesEvent, Transaction } from '@zollify/shared';
 
 /**
  * Roles carried forward from ZollTool unchanged. A `member` with
@@ -31,6 +31,14 @@ export interface AccountSnapshot {
   allowedEventIds: string[] | null;
   /** Account-wide profile shared by every device: who the booth is. */
   profile: AccountProfile;
+  /** Leads the store (its lead admin, or the server owner in their own account): may wipe or delete it. Absent from older servers. */
+  lead?: boolean;
+  /**
+   * The account lives on this device only, with no sync server ("Use on this
+   * phone only"). Anything that needs a server (sdk.http, realtime, online
+   * receipts) fails or is hidden; say "Needs a sync account". Absent otherwise.
+   */
+  localOnly?: boolean;
 }
 
 // ── Shell contributions ─────────────────────────────────────────────────────
@@ -188,10 +196,129 @@ export interface TillLine {
   commissionPct?: number;
   ref?: { kind: string; id: string };
   /**
+   * Who the line is for, for the seller's eyes only: shown beside the name in
+   * the cart and never written into the sale, the receipt or the customer
+   * display. A sale is kept for years and cannot be erased, so a person is
+   * only ever the `ref` - see `till.describeLines`.
+   */
+  person?: string;
+  /**
    * Printed on the receipt as a QR code with `label` under it, and linked
    * from the online receipt - where the customer follows what they paid for.
    */
   link?: SaleLineLink;
+}
+
+/**
+ * What the module behind a sale line's `ref` can say about it right now. Read
+ * live and never stored with the sale: once the person is erased, or the page
+ * gone, there is simply nothing to say.
+ */
+export interface SaleLineDetail {
+  /** Who it was for - a member, a participant - for the seller's screen. */
+  person?: string;
+  /** A page for the customer (a commission to follow), for the receipt of the moment. Must not be kept. */
+  link?: SaleLineLink;
+}
+
+/** See `Sdk.beforeSignOut`: hands over what it can within `budgetMs`, then says what would be lost, or null. */
+export type SignOutGuard = (budgetMs: number) => Promise<string | null>;
+
+// ── Backups ─────────────────────────────────────────────────────────────────
+
+/**
+ * Where a module writes its part of a backup (see `Sdk.backup`). Rows are
+ * plain JSON - no Blob, Uint8Array, Date or class instance; anything binary
+ * goes through `file()`, which writes it as its own entry in the zip instead
+ * of base64 inside the JSON. Each call is a step the backup may stop at: it
+ * throws an AbortError when the backup was cancelled (a sale started, say) -
+ * let it through, do not catch it.
+ */
+export interface BackupWriter {
+  /** Adds rows to `table` (a name of the module's choosing). Call it again for the next chunk of the same table. */
+  rows(table: string, rows: unknown[]): Promise<void>;
+  /**
+   * Adds one binary file; resolves to the path it was stored under, which is
+   * what a row keeps to find it again (`BackupReader.file(path)`).
+   */
+  file(name: string, data: Blob | Uint8Array): Promise<string>;
+  /** Gives way between two pieces of the module's own work; throws an AbortError when the backup was cancelled. */
+  checkpoint(): Promise<void>;
+}
+
+/** A module's part of a backup, read back for a restore. */
+export interface BackupReader {
+  /** Every row the module wrote to `table`, in the order it wrote them; [] when there are none. */
+  rows<T = unknown>(table: string): T[];
+  /** A file the module wrote, by the path `BackupWriter.file` gave; null when it is not in the zip. */
+  file(path: string): Uint8Array | null;
+}
+
+export interface BackupRestoreContext {
+  /** The `version` of the module's part when the backup was made: never newer than the module's own (the shell skips those). */
+  version: number;
+  /**
+   * The backup was made in this account. False: it is another account's, and
+   * anything it holds that waits to be sent to the server (unsent expenses,
+   * names for bookings) must not be restored - it would land in this
+   * account's books, or nowhere. The shell lets the person restore another
+   * account's backup on purpose, as core does; queues stay behind.
+   */
+  sameAccount: boolean;
+  /** When the backup was made (ISO). */
+  exportedAt: string;
+}
+
+/** What a module's restore did, in numbers and, when something was held back, a sentence for the person. */
+export interface BackupRestoreResult {
+  restored: number;
+  /** Rows deliberately left out (another account's queue, say). */
+  skipped?: number;
+  note?: string;
+}
+
+/**
+ * A module's part of a backup. Only what exists on this device alone, and
+ * only what the person would want back on a new phone:
+ *   - never a secret: a token, a password, an API key (those live in the
+ *     secure store or must be entered again);
+ *   - never a copy of the server's data the module fetches again by itself
+ *     (an offline list of workshops or loyalty cards), unless the device's
+ *     copy is the only one;
+ *   - never device-only state that means nothing elsewhere (a paired
+ *     camera or Bluetooth printer, a folder permission).
+ * The shell includes nothing of a module's database or config on its own.
+ */
+export interface ModuleBackup {
+  /**
+   * The shape of this part. Raise it when `restore` would need to read rows
+   * differently; an older module that meets a newer part is not asked to
+   * restore it (the person is told to update), and a newer one gets the old
+   * version in `BackupRestoreContext.version` to read old rows by.
+   */
+  version: number;
+  export(out: BackupWriter): Promise<void>;
+  /**
+   * Writes a part back. Merge, never wipe: the restore is usually recovering
+   * a device, and what happened here since the backup must survive it.
+   */
+  restore(input: BackupReader, ctx: BackupRestoreContext): Promise<BackupRestoreResult>;
+}
+
+/** See `Sdk.backup`. */
+export interface ModuleBackupHook {
+  /** What the part holds, in a few words, for the restore preview: "quick expenses waiting to be sent". */
+  label: string;
+  /**
+   * Keys of this module's `sdk.config` to carry, by name: the shell copies
+   * them out and, on a restore, sets those of them not set on the device
+   * yet (config rows carry no time, so a value already here counts as the
+   * newer). A key not listed never goes, and a file cannot set one - so
+   * list settings only, never a key, a token or a copy of server data.
+   */
+  config?: readonly string[];
+  /** Loads the rest of the part (rows, files), as a dynamic import, so none of it is in the module's start-up code. */
+  load?(): Promise<ModuleBackup>;
 }
 
 /** A line a module put in the cart, as it stands now. */
@@ -262,11 +389,13 @@ export interface SaleEvent {
      */
     method?: 'cash' | 'card' | 'split' | 'free' | (string & {});
     /** How the total was made up when more than one way paid (a split). */
-    legs?: { kind: 'cash' | 'card'; amount: number; provider?: string; settled?: CardSettlement }[];
+    legs?: { kind: 'cash' | 'card'; amount: number; provider?: string; settled?: CardSettlement; rateSource?: CardRateSource }[];
     txRef?: string;
     cardBrand?: string;
     /** The card was charged in another currency than `currency` - see PaymentLeg.settled. */
     settled?: CardSettlement;
+    /** Which rate the card was charged at, when cards are charged in the base currency ('market' or 'none'). */
+    rateSource?: CardRateSource;
     /** Cash handed over, when the seller counted it; change follows from it. */
     cashReceived?: number;
   };
@@ -277,6 +406,13 @@ export interface CoreEvents {
   'catalog:changed': { productIds: string[] };
   'event:activated': { eventId: string | null };
   'sync:completed': { at: number; pulled: number; pushed: number };
+  /**
+   * Lines of sales this device holds were taken out for a person a module
+   * erased (a loyalty member, say - the server's redaction, on any device).
+   * The refs those lines had, so a module can drop what it keeps about that
+   * person on this device too.
+   */
+  'sale:lines-redacted': { refs: SaleLineRef[] };
   /**
    * Someone opened a notification under the bell. Announced after the shell
    * has navigated to its link, so a module whose screen was already open can
@@ -621,6 +757,23 @@ export interface Sdk {
   /** Current account and user. Returns a snapshot; use `onAccountChange` to react. */
   account(): AccountSnapshot | null;
   onAccountChange(handler: (account: AccountSnapshot | null) => void): Unsubscribe;
+  /**
+   * Called when someone signs this device out, before its data goes: hand
+   * the server what only this device still holds, within `budgetMs`, and
+   * resolve to what would be lost if that failed - in plain words, for the
+   * person signing out - or null when nothing would be. They may then wait
+   * instead. Not called when a removed device is wiped. One per module.
+   * Absent on older shells, so call it guarded.
+   */
+  beforeSignOut?(guard: SignOutGuard): Unsubscribe;
+
+  /**
+   * Adds this module's own data to every backup ("Export a backup" and the
+   * automatic ones) and restores it from them - see ModuleBackup for what
+   * belongs in one. A module that declares nothing is left out. One per
+   * module. Absent on older shells, so call it guarded.
+   */
+  backup?(hook: ModuleBackupHook): Unsubscribe;
 
   /**
    * A shared till: several people unlock this device with their own PIN.
@@ -655,8 +808,8 @@ export interface Sdk {
     deviceId(): Promise<string>;
     /** Every device that has signed in to this account - the possible targets. */
     devices(): Promise<DeviceSummary[]>;
-    sendPayment(msg: PaymentTriggerMessage | PaymentResultMessage): boolean;
-    onPayment(handler: (msg: PaymentTriggerMessage | PaymentResultMessage) => void): Unsubscribe;
+    sendPayment(msg: PaymentTriggerMessage | PaymentResultMessage | PaymentCancelMessage): boolean;
+    onPayment(handler: (msg: PaymentTriggerMessage | PaymentResultMessage | PaymentCancelMessage) => void): Unsubscribe;
   };
 
   /**
@@ -687,6 +840,14 @@ export interface Sdk {
     onLookup(handler: (code: string) => Promise<TillLookup | TillHandled | null>): Unsubscribe;
     /** The till's side: ask the modules about an unknown code. First answer wins. */
     lookup(code: string): Promise<TillLookup | TillHandled | null>;
+    /**
+     * A module that put lines with a `ref` on sales: say what each of its refs
+     * stands for now, keyed by `ref.id`. Called with this module's refs only.
+     * Leave out what is unknown or erased. Absent on older shells, so call it guarded.
+     */
+    describeLines?(handler: (refs: { kind: string; id: string }[]) => Promise<Record<string, SaleLineDetail>>): Unsubscribe;
+    /** The readers' side (History, a receipt): what the modules say about these lines, by index; null where nothing. Absent on older shells. */
+    lineDetails?(items: { ref?: SaleLineRef }[]): Promise<(SaleLineDetail | null)[]>;
     /** What the sale comes to right now, as charged; null when no till is open. Absent on older shells, so call it guarded. */
     total?(): TillTotal | null;
     /** The till's side: say what the sale comes to. Only one till listens at a time. */

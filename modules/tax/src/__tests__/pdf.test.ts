@@ -31,10 +31,10 @@ describe('the voucher block on a report', () => {
     expect(mixed.at(-1)).toEqual(['Gesamtbetrag', '219,00 EUR']);
   });
 
-  it('renders a cluster report', () => {
+  it('renders a cluster report', async () => {
     const payments = [pay('1', day(5), 1000), pay('2', day(6), 428)];
     const c = { uid: 'u', clusterID: 'C12', device: 'SumUp Solo', txns: payments, customName: 'Dokomi', country: 'Germany', cashAmount: 0, cashNote: '', isOnlineCluster: false, matchedEvent: null, bookedVoucherId: null, payments, fees: [], totalPay: 1428, totalFee: 0, net: 1428, start: day(5), end: day(6) } as Cluster;
-    const out = clusterPdf(c, 'payments');
+    const out = await clusterPdf(c, 'payments');
     expect(out.filename).toBe('C12_P.pdf');
     expect(out.bytes.length).toBeGreaterThan(1000);
     // To look at the result: REPORT_PDF_OUT=some/file.pdf npx vitest run pdf.test

@@ -1,6 +1,7 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+// Type-only: the libraries themselves load on first use - see host-libs.ts.
+import type { jsPDF } from 'jspdf';
 import { vatRateFor } from './clusters';
+import { loadPdfLibs } from './host-libs';
 import { monthKey, round2, type Cluster, type Txn } from './types';
 import { sdk } from '../runtime';
 import { domesticVat } from '../state';
@@ -15,6 +16,9 @@ import { domesticVat } from '../state';
  * it like any voucher. So each report opens with a plain voucher block in
  * German - number, date, period, net, VAT, total, black on white - and every
  * amount and date is written the German way (1.234,56 and 31.12.2026).
+ *
+ * Building one is async: the PDF libraries are fetched the first time a report
+ * is asked for, so callers show a busy state and catch a HostLibraryError.
  */
 
 type RGB = [number, number, number];
@@ -143,9 +147,14 @@ function footer(doc: jsPDF, left: string): () => void {
 }
 
 export type ReportMode = 'payments' | 'fees';
+export interface PdfFile {
+  bytes: Uint8Array;
+  filename: string;
+}
 
 /** A cluster's report. Returns the PDF bytes and its file name. */
-export function clusterPdf(c: Cluster, mode: ReportMode): { bytes: Uint8Array; filename: string } {
+export async function clusterPdf(c: Cluster, mode: ReportMode): Promise<PdfFile> {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const isPay = mode === 'payments';
   const accent: RGB = isPay ? [34, 139, 87] : [185, 55, 53];
@@ -215,9 +224,10 @@ export function clusterPdf(c: Cluster, mode: ReportMode): { bytes: Uint8Array; f
 }
 
 /** A month's report across its clusters. */
-export function monthPdf(key: string, all: Cluster[], mode: ReportMode): { bytes: Uint8Array; filename: string } | null {
+export async function monthPdf(key: string, all: Cluster[], mode: ReportMode): Promise<PdfFile | null> {
   const clusters = all.filter((c) => monthKey(c.start) === key);
   if (!clusters.length) return null;
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const isPay = mode === 'payments';
   const accent: RGB = isPay ? [34, 139, 87] : [185, 55, 53];

@@ -13,9 +13,25 @@ What the server guarantees, and the settings that matter for it. Regression test
 - **PIN guessing**: each guess is counted, and the lock set, in one database statement before the PIN is checked, so guesses sent in parallel cannot slip past the lockout.
 - **Sale attribution**: a sale is credited to a colleague only when the push comes from a till they are added to and the pusher really has a session on that till.
 - **2FA**: setting up a new authenticator while 2FA is on takes the current code. Recovery codes are single-use, also under races.
-- **Account deletion**: admins only. The server owner's own account can only be deleted by the server owner.
-- **First-run setup** ("first visitor becomes owner") never reopens once anyone has signed up.
+- **Account deletion and wiping a store's data**: only the store's lead admin (its longest-standing admin), with their password, never from a shared till. The server owner's own account only by the server owner. Other admins and staff get 403. Tests: `store-roles`.
+- **First-run setup** ("first visitor becomes the server owner") never reopens once anyone has signed up.
 - **Refresh tokens** go in the response body only for the native app (Capacitor origins). A script in the browser always gets the HttpOnly cookie instead.
+
+## People on an account
+
+Code: `packages/server-core/src/team-rules.ts`, `routes/team.ts`, `routes/password.ts`, `sessions.ts`, `audit-log.ts`. Tests: `team-remove`, `team-role`, `password`, `sign-out-everywhere`, `audit-log` in `packages/server-core/src/__tests__`, and `apps/server/src/__tests__/staff-removal.test.ts`.
+
+- **Server owner and lead admin.** Role `owner` is the server owner: the person who runs the server, made at first start (`OWNER_EMAIL`, or the very first sign-up) and never handed out by any route - role changes and invites offer admin and staff only, and every later sign-up is an admin or staff. It is the only role that opens `/api/admin/*` (accounts, settings, logs, feedback, sessions, deploys) across every account. A store is led by its longest-standing admin, its **lead admin**, who runs that store and its staff and nothing of the server: every `/api/admin` route answers them 403 (`store-roles` test reads the routes from the router).
+- **Who may manage whom.** Staff nobody. An admin: staff only. The lead admin (or the server owner in their own account): everyone in the store, and only they add an admin, by role change or invite. Nobody manages themselves through these routes, the last server owner (or last admin) cannot be removed or demoted, and none of it works from a shared till.
+- **Removing a person** (the Remove dialog says how many of their API tokens and unused invites stop working) ends, in one transaction, their login (password, 2FA, PIN, badge, Google link), sessions, trusted devices, till grants, waiting sign-ins and resets, their devices' push tokens, and the invites they made; API tokens they made are revoked. What happens to each table that names a user is declared next to the table (`user` in `account-data.ts`), and a test fails for a table that names a user without a decision. Their sales stay as written, with `soldBy` (user id and email); so do expenses they entered. Their tokens stop with the request and their sockets are closed.
+- **Role and event restriction** apply from the person's next request: nothing about them is cached in a token.
+- **Signing out everywhere** (yourself elsewhere, a colleague, the whole account) also ends access tokens already out and locks shared tills: each user has a session epoch that every token carries.
+- **Changing a password** takes the current one (and the authenticator code where 2FA is on), and signs every other device out.
+- **Forgot password.** By mail where the server can send it: the same answer whether or not the address is a login, a 256-bit secret in the link after the `#`, stored as a hash, single use, 45 minutes, three mails per address per hour, five requests per IP per ten minutes, with the registration proof-of-work. Without mail: an admin issues a one-time code for a colleague (130 bits, shown once, hashed, 30 minutes, with the person's email). Either way every session ends, nobody is signed in, 2FA stays on and trusted devices are forgotten, and the address is told. A server owner on a server without mail who forgets their password has no way back in from the app: set `SMTP_URL` and `MAIL_FROM` and use the mail.
+- **Passwords** are hashed with argon2id (64 MiB, 3 passes, 4 lanes, the library's defaults); at least 8 characters.
+- **Audit trail** (`audit_log`): sign-ins, people removed, roles, passwords, sessions, invites, API tokens, 2FA, devices, backups, wipes and erasures, with who did it and to whom. Ids, a truncated IP and a device summary; no secrets or bodies; the email of a removed person. Append-only (a trigger refuses updates), kept 18 months, erased with the account, kept on a wipe. Admins read their own account's (`GET /api/team/audit`).
+- **Sign in with Google.** The web app's sign-in is tied to its browser by a cookie. An app waits behind a separate browser, so whoever went through Google is shown which device is asking (what, from where, when) and that it is another device, and nothing is signed in until they say yes in that browser. Five minutes, single use.
+- **Sign in by QR.** Approving takes the token of the lookup that showed which device is asking, made out to the approver.
 
 ## Bots and abuse
 
@@ -41,6 +57,7 @@ A customer's name, email and phone are stored once per customer in `commission_c
 - **What erasing does.** Deletes the customer record (name, email, phone). On each of their commissions it deletes their reference pictures and notification devices, and clears the internal notes, the free-text details, the customer's own brief and the messages written for the customer (free text can name or describe a person, and none of it is needed for the books), blanks the customer link, and shows the neutral label "Customer removed". It keeps the title, price, deposit asked, currency, due date, status, the date and step of every timeline entry, the tracking link, and what was paid (derived from sales, which stay in the books). The title is kept as the commission's label in the books, so it should not carry a person's name; the form says it is shown to the customer.
 - **Manual erasure.** "Erase now" on a customer and "Erase all closed customers now" are admin only, ask for confirmation that lists what is deleted, are refused for a customer with an open commission, and are denied on a shared till.
 - **Existing data.** Commissions made before customer records are moved onto them at startup (same email in any case, else same phone digits, else one customer each), nothing is lost, and the move is idempotent. Migrated customers start their retention clock at the migration, so nothing is erased on the day of deploy; commissions closed long ago are erased once the retention period after the migration has run.
+- **Helpers.** A helper tied to events cannot read the customer book (list, search, record, edit: 403). They still see commissions, with the customer's name but no email or phone, and can take one for a customer they type in; the "already exists" answer does not say who a number belongs to.
 - **Search.** Name, email or phone, scoped to the caller's account in the query, at least two characters, at most 8 results, rate limited, and it returns contact fields only. A customer id from another account is treated as unknown.
 - **Duplicates.** A new customer whose email (any case) or phone digits match an existing one is offered back instead of created; staff choose to use the existing customer or add a new one anyway. Nothing is merged automatically.
 - **Email.** Messages to the customer go out only while the customer exists and has an address. The public tracking page never showed contact details and does not need the customer, so it keeps working after erasure (without the customer messages).
@@ -112,6 +129,16 @@ Quiet failures (a webhook that keeps failing, email that does not go out, a cras
 | `ZOLLIFY_EVENT_FILES_MAX` | Files one event may hold (default 20). |
 | `ZOLLIFY_MAX_BODY_MB` | Request body limit for routes that take no file, in MB (default 8). Routes that take a file set their own. |
 | `CAPTCHA_BITS`, `SIGNUP_CAPTCHA_BITS`, `RECEIPT_CAPTCHA_BITS` | Proof-of-work difficulty; registration never accepts less than `CAPTCHA_BITS`. |
+
+## On the Android device
+
+Credentials (refresh token, till grants, offline PIN checks) are kept by the
+Keystore-backed `SecureStore` plugin; nothing is backed up or transferred;
+release builds speak https only; sign-out removes the account's data once it
+is synced, and a device an admin removes wipes itself except for unsynced
+sales. The full table, residual risks and an operator checklist are in
+`SECURITY.md` ("Beyond the checklist: the Android device"); manual device tests
+in `docs/android-hardening-test-plan.md`.
 
 ## Known limits
 

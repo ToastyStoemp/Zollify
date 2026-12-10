@@ -7,7 +7,11 @@ import {
   SignupInputSchema,
   RENT_REF_KIND,
   SIGNUP_REF_KIND,
+  WORKSHOP_PLACE_REDACTED_LABEL,
+  WORKSHOP_SIGNUP_KEEP_DAYS,
   WorkshopInputSchema,
+  signupLineKey,
+  workshopPlaceLineName,
   localDay,
   placeSignup,
   promoteFromWaitlist,
@@ -23,12 +27,14 @@ import {
   type Signup,
   type StoreFeature,
   type Workshop,
+  fmtPrice,
 } from '@zollify/shared';
-import { issueChallenge, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext } from '@zollify/server-core';
+import { isEnabled, issueChallenge, redactSaleLines, verifyChallenge, type Mailer, type ModuleContext, type PublicModuleContext, type RedactionTarget } from '@zollify/server-core';
 import { accountName, consignorRow, consignorRows, parseDoc, replay } from './consignment';
 import { booksSettings } from './consignment-books';
 import { accountEmail, address, buildIcs, fmtWhen, get, icsSequence, list, put, remove, tellArtist } from './consignment-planner';
 import { POW_SOLVER_JS } from './pow-client';
+import { bookedSaleIds, catchUpAllTillPlaces, catchUpTillPlaces, tillPlaceOf } from './consignment-till-places';
 
 /**
  * A store's programme - the server half.
@@ -58,12 +64,18 @@ export function migrateProgramme(db: Database.Database): void {
       PRIMARY KEY (accountId, id)
     );
     CREATE INDEX IF NOT EXISTS idx_consignment_signups_workshop ON consignment_signups(accountId, workshopId);
+    -- When the retention rule for bookings came into force on this server (see sweepSignups).
+    CREATE TABLE IF NOT EXISTS consignment_signup_retention (
+      id    INTEGER PRIMARY KEY CHECK (id = 1),
+      since INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS consignment_public (
       accountId TEXT PRIMARY KEY,
       token     TEXT NOT NULL UNIQUE,
       createdAt INTEGER NOT NULL
     );
   `);
+  db.prepare('INSERT OR IGNORE INTO consignment_signup_retention (id, since) VALUES (1, ?)').run(Date.now());
 }
 
 // ── Storage ─────────────────────────────────────────────────────────────────
@@ -77,6 +89,11 @@ function signupsOf(db: Database.Database, accountId: string, workshopId: string)
   return (db.prepare('SELECT doc FROM consignment_signups WHERE accountId = ? AND workshopId = ? ORDER BY createdAt').all(accountId, workshopId) as { doc: string }[]).map(
     (r) => JSON.parse(r.doc) as Signup,
   );
+}
+
+function signupById(db: Database.Database, accountId: string, id: string): Signup | undefined {
+  const row = db.prepare('SELECT doc FROM consignment_signups WHERE accountId = ? AND id = ?').get(accountId, id) as { doc: string } | undefined;
+  return row ? (JSON.parse(row.doc) as Signup) : undefined;
 }
 
 /**
@@ -93,6 +110,64 @@ function withTillPayments(db: Database.Database, accountId: string, signups: Sig
     for (const item of tx.items) if (item.ref?.moduleId === 'consignment' && item.ref.kind === SIGNUP_REF_KIND) paid.add(item.ref.id);
   }
   return signups.map((s) => ({ ...s, paidAtTill: paid.has(s.id) }));
+}
+
+// ── Erasing bookings ────────────────────────────────────────────────────────
+
+/** How workshopPlaceLineName starts: a line already written without the participant is left as it is. */
+const PLACE_NEUTRAL_PREFIX = 'Workshop place - ';
+const DAY_MS = 24 * 3600 * 1000;
+/** How often bookings of long-past workshops are looked for. */
+const SIGNUP_SWEEP_MS = 24 * 3600 * 1000;
+
+/** A booking's lines on past sales, for the redaction: by the line's ref, or its product id on sales older than refs. */
+function placeLinesOf(s: Signup, workshopTitle: string | undefined): RedactionTarget {
+  return {
+    moduleId: 'consignment',
+    kind: SIGNUP_REF_KIND,
+    refId: s.id,
+    pid: `module:${signupLineKey(s.id)}`,
+    label: workshopTitle ? workshopPlaceLineName(workshopTitle) : WORKSHOP_PLACE_REDACTED_LABEL,
+    keepPrefix: PLACE_NEUTRAL_PREFIX,
+    personal: [s.name, s.email],
+  };
+}
+
+/**
+ * Erases bookings: the name, email and note go, and the participant's name
+ * comes off the lines of the sales that paid for the places - the sales stay,
+ * as the books need them (server-core redaction.ts). One transaction. `by` is
+ * the admin who asked; null when the retention rule did.
+ */
+function eraseSignups(db: Database.Database, accountId: string, signups: Signup[], workshopTitle: string | undefined, by: string | null, now = Date.now()): number {
+  if (!signups.length) return 0;
+  db.transaction(() => {
+    redactSaleLines(db, { accountId, what: 'workshop booking', by, targets: signups.map((s) => placeLinesOf(s, workshopTitle)) }, now);
+    const drop = db.prepare('DELETE FROM consignment_signups WHERE accountId = ? AND id = ?');
+    for (const s of signups) drop.run(accountId, s.id);
+  })();
+  return signups.length;
+}
+
+/**
+ * The retention rule: bookings of a workshop held more than
+ * WORKSHOP_SIGNUP_KEEP_DAYS ago, or of one that no longer exists, are erased.
+ * The period also runs from the day the rule arrived on this server, so
+ * deploying erases nothing: bookings kept for years get the same notice as
+ * new ones. Idempotent - an erased booking is gone. Returns how many were erased.
+ */
+export function sweepSignups(db: Database.Database, now = Date.now()): number {
+  const since = (db.prepare('SELECT since FROM consignment_signup_retention WHERE id = 1').get() as { since: number } | undefined)?.since ?? now;
+  if (now - since < WORKSHOP_SIGNUP_KEEP_DAYS * DAY_MS) return 0;
+  const cutoff = new Date(now - WORKSHOP_SIGNUP_KEEP_DAYS * DAY_MS).toISOString().slice(0, 10);
+  const held = db.prepare('SELECT DISTINCT accountId, workshopId FROM consignment_signups').all() as { accountId: string; workshopId: string }[];
+  let erased = 0;
+  for (const { accountId, workshopId } of held) {
+    const w = get<Workshop>(db, accountId, 'workshops', workshopId);
+    if (w && w.date >= cutoff) continue;
+    erased += eraseSignups(db, accountId, signupsOf(db, accountId, workshopId), w?.title, null, now);
+  }
+  return erased;
 }
 
 function saveSignup(db: Database.Database, accountId: string, s: Signup, tokenHash?: string): void {
@@ -156,7 +231,7 @@ async function tellParticipant(
   const where = address(store);
   const when = fmtWhen(w);
   const seats = `${s.seats} place${s.seats === 1 ? '' : 's'}`;
-  const price = w.price > 0 ? `${w.currency} ${w.price.toFixed(2)} per place, paid at the store.` : 'Free.';
+  const price = w.price > 0 ? `${fmtPrice(w.price, w.currency)} per place, paid at the store.` : 'Free.';
   const head: Record<Notice, string> = {
     booked: `You're booked: ${w.title}`,
     waitlist: `You're on the waitlist: ${w.title}`,
@@ -228,8 +303,19 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
   /** Staff see who is coming, not their contact details or notes. */
   const forStaff = <T extends { email?: string; note?: string }>(who: Who, s: T): T => (staff(who) ? { ...s, email: '', note: '' } : s);
 
+  // Bookings of long-past workshops are erased without anyone having to remember to.
+  app.addHook('onReady', async () => void sweepSignups(db));
+  // Places sold at the till whose booking a crash or a failed push follow-up left undone.
+  app.addHook('onReady', async () => void catchUpAllTillPlaces(ctx, (accountId) => isEnabled(db, accountId, 'consignment')));
+  /** Places sold at the till that are not booked yet, booked before anyone reads the bookings. */
+  const caughtUp = (accountId: string): void => void catchUpTillPlaces(ctx, accountId);
+  const signupSweep = setInterval(() => sweepSignups(db), SIGNUP_SWEEP_MS);
+  signupSweep.unref();
+  app.addHook('onClose', async () => clearInterval(signupSweep));
+
   app.get('/programme', async (req) => {
     const who = ctx.identity(req);
+    caughtUp(who.accountId);
     return {
       features: list<StoreFeature>(db, who.accountId, 'features').sort((a, b) => b.startDate.localeCompare(a.startDate)),
       workshops: list<Workshop>(db, who.accountId, 'workshops')
@@ -340,12 +426,37 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     return { workshop: withCounts(db, who.accountId, w), told };
   });
 
+  /**
+   * Deletes a workshop, and with it the bookings it holds - nothing of them is
+   * left behind without a workshop to belong to. One that is still to come and
+   * has people on it must be called off first, so they are told.
+   */
   app.delete<{ Params: { id: string } }>('/workshops/:id', async (req, reply) => {
     const who = ctx.identity(req);
-    if (signupsOf(db, who.accountId, req.params.id).length) {
-      return reply.code(409).send(bad('People have signed up - cancel the workshop instead, so they are told.'));
-    }
-    if (!remove(db, who.accountId, 'workshops', req.params.id)) return reply.code(404).send({ error: 'not_found' });
+    const w = get<Workshop>(db, who.accountId, 'workshops', req.params.id);
+    if (!w) return reply.code(404).send({ error: 'not_found' });
+    const signups = signupsOf(db, who.accountId, w.id);
+    const stillExpected = !w.cancelledAt && w.date >= today(db, who.accountId) && signups.some((s) => s.status !== 'cancelled');
+    if (stillExpected) return reply.code(409).send(bad('People have signed up - cancel the workshop instead, so they are told.'));
+    db.transaction(() => {
+      eraseSignups(db, who.accountId, signups, w.title, who.userId);
+      remove(db, who.accountId, 'workshops', w.id);
+    })();
+    return { ok: true, erased: signups.length };
+  });
+
+  /**
+   * Erases one booking for good: the participant's name, email and note, and
+   * their name on the sale that paid for it. Owners and admins only. Not a
+   * cancellation - nobody is told and nobody moves up from the waitlist
+   * because of it; cancel first when the place should go to someone else.
+   */
+  app.delete<{ Params: { id: string } }>('/signups/:id', async (req, reply) => {
+    const who = ctx.identity(req);
+    if (staff(who)) return reply.code(403).send({ error: 'forbidden', message: 'Only owners and admins can erase a booking.' });
+    const s = signupById(db, who.accountId, req.params.id);
+    if (!s) return reply.code(404).send({ error: 'not_found' });
+    eraseSignups(db, who.accountId, [s], get<Workshop>(db, who.accountId, 'workshops', s.workshopId)?.title, who.userId);
     return { ok: true };
   });
 
@@ -353,16 +464,20 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     const who = ctx.identity(req);
     const w = get<Workshop>(db, who.accountId, 'workshops', req.params.id);
     if (!w || !mayUseStore(who, w.storeId)) return reply.code(404).send({ error: 'not_found' });
+    caughtUp(who.accountId);
     return { signups: withTillPayments(db, who.accountId, signupsOf(db, who.accountId, req.params.id)).map((s) => forStaff(who, s)) };
   });
 
   /**
    * What the till at a store can take payment for: its workshops from a
-   * month back on, and who on them is booked but has not paid yet.
+   * month back on, and who on them is booked but has not paid yet. `booked`
+   * counts the places sold at the till that the server has booked - the
+   * sales in `counted` - so a till adds only its own not yet synced on top.
    */
   app.get<{ Querystring: { storeId?: string } }>('/till/workshops', async (req) => {
     const who = ctx.identity(req);
-    if (!mayUseStore(who, req.query.storeId)) return { workshops: [] };
+    if (!mayUseStore(who, req.query.storeId)) return { workshops: [], counted: [] };
+    caughtUp(who.accountId);
     const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
     const workshops = list<Workshop>(db, who.accountId, 'workshops')
       .filter((w) => w.storeId === req.query.storeId && !w.cancelledAt && w.date >= since)
@@ -373,9 +488,11 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
         return {
           ...w,
           booked: seatsTaken(signups),
+          waiting: seatsWaiting(signups),
           unpaid: signups.filter((s) => s.status === 'booked' && !s.paid && !s.paidAtTill).map((s) => forStaff(who, s)),
         };
       }),
+      counted: bookedSaleIds(db, who.accountId, workshops.map((w) => w.id)),
     };
   });
 
@@ -420,6 +537,7 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     if (!body.success) return reply.code(400).send(bad('A sign-up needs a name.'));
     // Staff take payment at the till, which marks the place paid; they cannot just say so.
     if (staff(who)) body.data.paid = false;
+    caughtUp(who.accountId);
     const token = newToken();
     const result = db.transaction(() => {
       const place = placeSignup(w, signupsOf(db, who.accountId, w.id), body.data.seats);
@@ -431,6 +549,67 @@ export function registerProgramme(app: FastifyInstance, ctx: ModuleContext): voi
     if (!result) return reply.code(409).send(bad('There are not enough places left.'));
     const emailed = await tellParticipant(ctx.mail, db, who.accountId, w, result, result.status === 'booked' ? 'booked' : 'waitlist', cancelUrl(originOf(req), token));
     return reply.code(201).send({ signup: forStaff(who, result), emailed });
+  });
+
+  /**
+   * Names for sale lines. A sale refers to a booking by id only, so the
+   * seller's screens ask here who a workshop place was for; an erased booking
+   * is simply not in the answer.
+   */
+  app.post('/signups/names', async (req, reply) => {
+    const who = ctx.identity(req);
+    const body = z.object({ ids: z.array(z.string().min(1).max(80)).max(500) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send(bad('Which bookings?'));
+    const names: Record<string, string> = {};
+    for (const id of body.data.ids) {
+      const s = signupById(db, who.accountId, id);
+      const w = s ? get<Workshop>(db, who.accountId, 'workshops', s.workshopId) : undefined;
+      if (s?.name && w && mayUseStore(who, w.storeId)) names[id] = s.name;
+    }
+    return { names };
+  });
+
+  /**
+   * Who a place sold at the till is for. The sale never carries a name (it
+   * is kept for years and cannot be erased), so the till sends it here once
+   * the sale has synced, for the booking only - which can be erased like any
+   * other. Only for a booking made from a till sale that has no name yet;
+   * the participant is emailed their booking and cancel link, as when the
+   * store books someone. `waiting`: the sale has not reached the server yet,
+   * ask again later. `done`: named now, or already. `gone`: the booking was
+   * erased or is not a till sale's - forget it.
+   */
+  app.post('/signups/details', async (req, reply) => {
+    const who = ctx.identity(req);
+    const Detail = z.object({ id: z.string().min(1).max(80), name: z.string().trim().min(1).max(100), email: z.union([z.literal(''), z.string().trim().toLowerCase().email().max(254)]).default('') });
+    const body = z.object({ details: z.array(Detail).max(100) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send(bad('Which bookings, and who for?'));
+    caughtUp(who.accountId);
+    const out = { done: [] as string[], waiting: [] as string[], gone: [] as string[] };
+    for (const d of body.data.details) {
+      const place = tillPlaceOf(db, who.accountId, d.id);
+      if (!place) {
+        out.waiting.push(d.id);
+        continue;
+      }
+      const s = signupById(db, who.accountId, d.id);
+      const w = s ? get<Workshop>(db, who.accountId, 'workshops', s.workshopId) : undefined;
+      if (!s || !w || s.source !== 'till' || !mayUseStore(who, w.storeId)) {
+        out.gone.push(d.id);
+        continue;
+      }
+      if (s.name) {
+        out.done.push(d.id);
+        continue;
+      }
+      const token = newToken();
+      const named: Signup = { ...s, name: d.name, email: d.email };
+      saveSignup(db, who.accountId, named);
+      db.prepare('UPDATE consignment_signups SET tokenHash = ? WHERE accountId = ? AND id = ?').run(sha256(token), who.accountId, s.id);
+      out.done.push(d.id);
+      if (named.status === 'booked' && !w.cancelledAt) await tellParticipant(ctx.mail, db, who.accountId, w, named, 'booked', cancelUrl(originOf(req), token));
+    }
+    return out;
   });
 
   app.put<{ Params: { id: string } }>('/signups/:id', async (req, reply) => {
@@ -540,6 +719,7 @@ export function registerProgrammePublic(app: FastifyInstance, ctx: PublicModuleC
   app.get<{ Params: { token: string } }>('/s/:token/data', async (req, reply) => {
     const accountId = live(req.params.token);
     if (!accountId) return reply.code(404).send({ error: 'not_found' });
+    catchUpTillPlaces(ctx, accountId);
     return publicProgramme(db, accountId);
   });
 
@@ -560,6 +740,8 @@ export function registerProgrammePublic(app: FastifyInstance, ctx: PublicModuleC
     if (input.data.website) return { status: 'booked', seats: input.data.seats };
 
     const { website: _w, ...fields } = input.data;
+    // Places sold at the till count before a seat is given out here.
+    catchUpTillPlaces(ctx, accountId);
     // One sign-up per address per workshop - a second one would double-book a seat.
     if (signupsOf(db, accountId, w.id).some((s) => s.email === fields.email && s.status !== 'cancelled')) {
       return reply.code(409).send({ error: 'duplicate', message: "You're already signed up with this email address - check your inbox for the details." });

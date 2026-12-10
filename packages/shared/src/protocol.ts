@@ -24,7 +24,31 @@ export const OpTypeSchema = z.enum([
   'tx.test.revert',
   'tx.test.end',
   'tx.test.clear',
+  /**
+   * Written by the server only, never accepted from a device: an erased
+   * customer's label taken off the lines of a sale (see server-core
+   * redaction.ts). Devices rewrite their own copy; a build that predates it
+   * skips it like any op type it does not know.
+   */
+  'tx.redact',
 ]);
+
+/** Op types only the server writes. A push carrying one has it refused, whoever sends it. */
+export const SERVER_ONLY_OP_TYPES: readonly string[] = ['tx.redact'];
+
+/**
+ * What `tx.redact` carries: the lines of one sale, by position. A named line
+ * always loses its `link`; it gets a new label only when `title` is given.
+ * A line whose label was not changed is sent without one, so the op never
+ * repeats a label that a later redaction may have to take out.
+ */
+export interface TxRedactPayload {
+  id: string;
+  eventId?: string;
+  redactionId: string;
+  at: number;
+  lines: { index: number; title?: string }[];
+}
 
 export const OpSchema = z.object({
   opId: z.string().min(16),
@@ -100,6 +124,14 @@ export interface PullResponse {
    * where the newest ops may all be its own and so never appear in a page.
    */
   caughtUp?: boolean;
+  /**
+   * How far through the log the server looked to build this page: every op up
+   * to this seq is either in `ops` or not for this caller (its own, or outside
+   * what a restricted user may read). The client moves its cursor here and
+   * keeps pulling until it reaches `latestSeq`, so a page that filtered down
+   * to nothing is not mistaken for the end of the log. Absent on older servers.
+   */
+  scannedTo?: number;
 }
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -244,6 +276,11 @@ export interface AuthUser {
   /** Event ids a restricted "helper" is limited to; null/absent = full access. */
   allowedEventIds?: string[] | null;
   profile?: AccountProfile;
+  /**
+   * Whether this person leads the store: its longest-standing admin, or the
+   * server owner in their own account. Only they may wipe or delete it.
+   */
+  lead?: boolean;
 }
 
 export interface TokenResponse {
@@ -369,6 +406,21 @@ export interface PaymentResultMessage {
   cardBrand?: string;
   authCode?: string;
   error?: string;
+}
+
+/**
+ * The register gave up on a payment it triggered (Cancel, retry, no answer in
+ * time). The Carbon may already be past the point of stopping, so this is a
+ * request, not a guarantee: the payment.result still comes back either way.
+ * A device or server that predates this message ignores it.
+ */
+export interface PaymentCancelMessage {
+  type: 'payment.cancel';
+  /** Stamped by the server from the sender's own deviceId. */
+  from?: string;
+  /** Target Carbon's deviceId. */
+  to: string;
+  requestId: string;
 }
 
 // ── Admin (owner-only) ───────────────────────────────────────────────────────

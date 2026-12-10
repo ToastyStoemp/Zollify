@@ -1,6 +1,7 @@
 import { getServerUrl, isNative } from './native';
-import { createShellUi } from './shell-ui';
+import { updateServer } from './local-mode';
 import { logDiagnostic } from './core/diagnostics';
+import { compareBuildVersions } from './update-plan';
 
 /**
  * Content-only self-update of the Android shell, through @capgo/capacitor-updater
@@ -33,6 +34,8 @@ interface CapacitorUpdaterPlugin {
   list(): Promise<{ bundles: (BundleInfo & { status?: string })[] }>;
   /** Applies whatever next() queued right now instead of waiting for the app's own next cold start. */
   reload(): Promise<void>;
+  /** Holds a queued bundle back until a condition is met; `kill`: until the app has been closed and started again. */
+  setMultiDelay?(opts: { delayConditions: { kind: 'background' | 'kill' | 'nativeVersion' | 'date'; value?: string }[] }): Promise<void>;
 }
 
 function updater(): CapacitorUpdaterPlugin | null {
@@ -137,9 +140,80 @@ function rememberQueued(version: string | null): void {
   }
 }
 
+/** The content version our note says is queued, or null. */
+export function queuedShellNote(): string | null {
+  return queuedVersion();
+}
+
+/** Forgets our note of a queued bundle (the plugin's own queue is left alone). */
+export function forgetQueuedShellNote(): void {
+  rememberQueued(null);
+}
+
+/**
+ * Keeps a queued content bundle from being applied while the APK installs.
+ * The plugin applies next() whenever the app goes to the background - and
+ * Android's installer dialog sends it there, so without this the screen would
+ * reload into the bundle in the middle of the install. Held until the app
+ * has been closed and started again; by then the new APK has started and the
+ * plugin has dropped the bundle (resetWhenUpdate, capacitor.config.ts).
+ * If the install is cancelled, the bundle simply waits for the next start.
+ */
+export async function holdQueuedShellUpdate(): Promise<boolean> {
+  const plugin = updater();
+  if (!plugin?.setMultiDelay) return false;
+  try {
+    const next = plugin.getNextBundle ? await plugin.getNextBundle() : queuedVersion() ? { id: '', version: queuedVersion() ?? '' } : null;
+    if (!next) return false;
+    await plugin.setMultiDelay({ delayConditions: [{ kind: 'kill' }] });
+    return true;
+  } catch (err) {
+    logDiagnostic(`content updates: could not hold the queued bundle before an app update: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+/**
+ * After the APK changed: our note of a queued bundle belongs to the old app,
+ * and a bundle still queued that is not newer than the new APK's own content
+ * must not be applied on top of it. The plugin already drops it
+ * (resetWhenUpdate, default true and set explicitly in capacitor.config.ts);
+ * this covers a plugin that did not. `isNewer` says whether a version is newer
+ * than the content the new APK carries.
+ */
+export async function dropQueuedShellUpdateAfterAppUpdate(isNewer: (version: string) => boolean): Promise<void> {
+  rememberQueued(null);
+  const plugin = updater();
+  if (!plugin?.getNextBundle) return;
+  try {
+    const next = await plugin.getNextBundle();
+    if (!next || isNewer(next.version)) return;
+    // Re-pointing the queue at what runs now is the plugin's way of "nothing queued": it skips a next() equal to the current bundle.
+    const current = await plugin.current();
+    await plugin.next({ id: current.bundle.id });
+    logDiagnostic(`content updates: dropped queued ${next.version} - the app update carries newer content`);
+  } catch (err) {
+    logDiagnostic(`content updates: could not check the queue after an app update: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Whether the server's content is an update for what runs here: only when it
+ * is newer, never a step back. A server can briefly offer older content than
+ * a freshly installed APK carries (its APKs published before its own image
+ * caught up), and "different" used to count as an update - a downgrade, put
+ * in place right after the install. Versions that cannot be read (builds
+ * from before the MAJOR.MINOR.PATCH stamp) fall back to "different".
+ */
+export function contentIsNewer(latest: string, running: string): boolean {
+  if (latest === running) return false;
+  const cmp = compareBuildVersions(latest, running);
+  return cmp === null ? true : cmp > 0;
+}
+
 export async function checkShellUpdate(): Promise<ShellUpdateCheck | null> {
   const plugin = updater();
-  const server = getServerUrl();
+  const server = updateServer(getServerUrl);
   if (!plugin || !server) return null;
   const current = await plugin.current();
   const res = await fetch(`${server}/api/shell/latest`);
@@ -148,7 +222,7 @@ export async function checkShellUpdate(): Promise<ShellUpdateCheck | null> {
   if (!latest.version) return null;
   // Running what was queued: the restart happened, nothing is pending any more.
   if (queuedVersion() === current.bundle.version) rememberQueued(null);
-  return { currentVersion: current.bundle.version, latestVersion: latest.version, available: latest.version !== current.bundle.version, url: latest.url, integrity: latest.integrity };
+  return { currentVersion: current.bundle.version, latestVersion: latest.version, available: contentIsNewer(latest.version, current.bundle.version), url: latest.url, integrity: latest.integrity };
 }
 
 /**
@@ -165,10 +239,30 @@ export async function checkShellUpdate(): Promise<ShellUpdateCheck | null> {
  * its own manifest.json - same algorithm the plugin's own
  * CryptoCipher.calcChecksum() uses, so no separate computation is needed here.
  */
+/**
+ * Why a content update must not be fetched, or null when it may. The plugin
+ * itself refuses a missing checksum and compares the one given (verified in
+ * @capgo/capacitor-updater's CapgoUpdater.java) - but the checksum comes
+ * from the same answer as the address, so it only means something over
+ * https, and the address must be a path on this device's own server rather
+ * than wherever an answer points.
+ */
+export function shellUpdateRefusal(check: Pick<ShellUpdateCheck, 'url' | 'integrity'>, server: string): string | null {
+  if (!server.startsWith('https://')) return 'content updates are fetched only over https';
+  if (!/^\/(?![/\\])/.test(check.url) || /[\s]/.test(check.url)) return 'the bundle address is not a path on this server';
+  if (!/^[0-9a-f]{64}$/i.test(check.integrity)) return 'the bundle has no valid checksum';
+  return null;
+}
+
 export async function queueShellUpdate(check: ShellUpdateCheck): Promise<void> {
   const plugin = updater();
-  const server = getServerUrl();
+  const server = updateServer(getServerUrl);
   if (!plugin || !server) return;
+  const refused = shellUpdateRefusal(check, server);
+  if (refused) {
+    logDiagnostic(`content update ${check.latestVersion} refused: ${refused}`);
+    throw new Error(`Update refused: ${refused}.`);
+  }
   const downloaded = await plugin.download({ url: `${server}${check.url}`, version: check.latestVersion, checksum: check.integrity });
   await plugin.next({ id: downloaded.id });
   rememberQueued(check.latestVersion);
@@ -255,18 +349,17 @@ export async function checkAndQueueShellUpdate(): Promise<string | null> {
 }
 
 /**
- * checkAndQueueShellUpdate() plus the user-facing toast, with a "Reload now"
- * action - shared by every trigger that should surface the same result: the
- * boot-time check and the WS shell.update doorbell (server sends this once
- * per connection, since the shell store only ever changes by redeploying the
- * whole server - see ws.ts). Both just call this; no separate toast wiring
- * per trigger.
+ * The background check on the WS shell.update doorbell (the server sends it
+ * once per connection, since the shell store only changes on a redeploy - see
+ * ws.ts) and at start: app first, then content (app-updates.ts), with the
+ * result on the update banner rather than a toast. Loaded on demand: the
+ * realtime client imports this file, and the coordinator imports sync.
  */
 export async function announceShellUpdate(): Promise<void> {
-  const queuedVersion = await checkAndQueueShellUpdate();
-  if (!queuedVersion) return;
-  createShellUi('shell').toast(`Update ${queuedVersion} downloaded - it'll be ready next time the app opens.`, {
-    timeoutMs: 0,
-    action: { label: 'Reload now', onClick: () => void reloadShellNow().catch((err) => createShellUi('shell').toast(err instanceof Error ? err.message : 'Could not reload.', { kind: 'error' })) },
-  });
+  try {
+    const { runUpdateCheck } = await import('./app-updates');
+    await runUpdateCheck();
+  } catch {
+    /* background convenience, never an error the user has to see */
+  }
 }

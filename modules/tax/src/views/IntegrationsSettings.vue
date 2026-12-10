@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue';
 import { api, type ConfigGroup } from '../api';
 import { refreshStatus } from '../state';
+import { ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 
 /**
  * Integration credentials, one group per provider. Secrets show "saved" once
@@ -101,7 +102,8 @@ const testResult = (id: string): { ok: boolean; detail: string } | null => {
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
-    <section v-for="g in groups" :key="g.id" :class="['group', { off: enabled[g.id] === false }]">
+    <ZCollapsible v-for="g in groups" :key="g.id" :open="openGroups.has(g.id)" @update:open="toggleOpen(g.id)">
+    <section :class="['group', { off: enabled[g.id] === false }]">
       <header class="ghead">
         <label class="switch">
           <input v-model="enabled[g.id]" type="checkbox" />
@@ -111,12 +113,12 @@ const testResult = (id: string): { ok: boolean; detail: string } | null => {
           <span v-if="tests[g.id] === 'busy'" class="hint">Testing…</span>
           <span v-else-if="testResult(g.id)" :class="['pill', testResult(g.id)!.ok ? 'good' : 'bad']">{{ testResult(g.id)!.detail }}</span>
           <button type="button" class="quiet" :disabled="dirty()" :title="dirty() ? 'Save first' : ''" @click="test(g.id)">Test connection</button>
-          <button type="button" class="quiet" :aria-expanded="openGroups.has(g.id)" @click="toggleOpen(g.id)">{{ openGroups.has(g.id) ? 'Hide' : 'Edit' }}</button>
+          <ZCollapsibleTrigger><button type="button" class="quiet">{{ openGroups.has(g.id) ? 'Hide' : 'Edit' }}</button></ZCollapsibleTrigger>
         </div>
       </header>
       <p class="hint">{{ g.hint }}</p>
 
-      <div v-if="openGroups.has(g.id)" class="fields">
+      <ZCollapsibleContent><div class="fields">
         <label v-for="f in g.fields" :key="f.key">
           <span>{{ f.label }}<em v-if="f.secret && isSet(f.key) && !clears.has(f.key)"> · saved</em></span>
           <select v-if="f.select" :value="edits[f.key] ?? plain(f.key)" @change="edits[f.key] = ($event.target as HTMLSelectElement).value">
@@ -129,8 +131,9 @@ const testResult = (id: string): { ok: boolean; detail: string } | null => {
           <input v-else :value="edits[f.key] ?? plain(f.key)" type="text" :placeholder="f.placeholder ?? ''" @input="edits[f.key] = ($event.target as HTMLInputElement).value" />
           <small v-if="f.hint">{{ f.hint }}</small>
         </label>
-      </div>
+      </div></ZCollapsibleContent>
     </section>
+    </ZCollapsible>
   </section>
 </template>
 

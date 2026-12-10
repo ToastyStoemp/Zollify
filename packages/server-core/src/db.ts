@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { REDACTION_MIGRATION } from './redaction';
 
 /**
  * SQLite via better-sqlite3 - synchronous, transactional, zero infra.
@@ -8,6 +9,8 @@ import { join } from 'node:path';
  *   DATA_DIR/zollify.db       the database
  *   DATA_DIR/images/<acct>/   full-size product images
  *   DATA_DIR/event-files/<acct>/   files attached to events
+ *   DATA_DIR/logs/<logId>.log      diagnostic logs devices uploaded
+ * What becomes of each when an account is deleted: account-data.ts and account-files.ts.
  */
 
 const MIGRATIONS: string[] = [
@@ -333,6 +336,112 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE devices ADD COLUMN pushToken TEXT;
   `,
+  // v23 - files an erasure still has to remove from disk: queued inside the
+  // transaction that erases the rows, removed once it has committed, so a crash
+  // in between is finished at the next start (see account-files.ts).
+  `
+  CREATE TABLE file_removals (
+    path     TEXT PRIMARY KEY,
+    queuedAt INTEGER NOT NULL
+  );
+  `,
+  // v24 - every complete export of an account's data: who made it and when, and a
+  // fingerprint of the bookkeeping records it held. Deleting an account or wiping
+  // its data checks this instead of believing the client (see account-retention.ts).
+  // completedAt stays NULL until the whole zip went out.
+  `
+  CREATE TABLE account_exports (
+    id             TEXT PRIMARY KEY,
+    accountId      TEXT NOT NULL REFERENCES accounts(id),
+    userId         TEXT NOT NULL,
+    createdAt      INTEGER NOT NULL,
+    completedAt    INTEGER,
+    manifestSha256 TEXT,
+    summary        TEXT,
+    books          TEXT
+  );
+  CREATE INDEX idx_account_exports ON account_exports(accountId, completedAt);
+  `,
+  // v25 - signing out everywhere and password resets. A user's session epoch
+  // is carried by every token; moving it on ends the tokens already out
+  // (sessions.ts). password_resets holds the one-time secrets of "forgot
+  // password", hashed, single-use and minutes-lived (password-reset.ts).
+  `
+  ALTER TABLE users ADD COLUMN sessionEpoch INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN passwordChangedAt INTEGER;
+  CREATE TABLE password_resets (
+    id        TEXT PRIMARY KEY,
+    userId    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tokenHash TEXT NOT NULL UNIQUE,
+    kind      TEXT NOT NULL CHECK (kind IN ('email','code')),
+    createdAt INTEGER NOT NULL,
+    expiresAt INTEGER NOT NULL
+  );
+  CREATE INDEX idx_password_resets_user ON password_resets(userId, kind, createdAt);
+  `,
+  // v26 - the audit trail: who did what to whom (audit-log.ts). Append-only:
+  // the trigger refuses any UPDATE; rows go only by retention or with the account.
+  `
+  CREATE TABLE audit_log (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    accountId TEXT NOT NULL,
+    actorId   TEXT,
+    action    TEXT NOT NULL,
+    target    TEXT,
+    detail    TEXT,
+    at        INTEGER NOT NULL,
+    ip        TEXT,
+    device    TEXT
+  );
+  CREATE INDEX idx_audit_log_account ON audit_log(accountId, id);
+  CREATE INDEX idx_audit_log_at ON audit_log(at);
+  CREATE TRIGGER audit_log_append_only BEFORE UPDATE ON audit_log
+  BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+  END;
+  `,
+  // v27 - signing in another device needs a clear yes. A waiting Google sign-in
+  // is tied to the browser that goes to Google (browserHash, a cookie) and,
+  // when that browser is not the device being signed in, to the confirmation
+  // it shows (confirmHash). A QR approval is tied to the lookup that showed
+  // which device is asking (confirmHash). See google-auth.ts, device-link.ts.
+  `
+  ALTER TABLE google_links ADD COLUMN browserHash TEXT;
+  ALTER TABLE google_links ADD COLUMN confirmHash TEXT;
+  ALTER TABLE device_links ADD COLUMN confirmHash TEXT;
+  `,
+  // v28 - erased customers taken out of recorded sales: which records, and which sales
+  // were rewritten for them (see redaction.ts). Never the text that was taken out.
+  REDACTION_MIGRATION,
+  // v29 - the refresh tokens of a removed device are remembered (by hash), so
+  // that device's next refresh hears "removed" rather than a plain "invalid":
+  // a removed device wipes its credentials and data, one whose session just
+  // ran out keeps them. Swept once past the longest refresh-token lifetime.
+  `
+  CREATE TABLE revoked_refresh_tokens (
+    tokenHash TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    revokedAt INTEGER NOT NULL
+  );
+  `,
+  // v30 - a phone-only shop moving into an empty account (routes/sync-import.ts):
+  // one move at a time per account, which locks it against other devices'
+  // pushes until it is committed. Progress only - the data itself goes into ops.
+  `
+  CREATE TABLE sync_imports (
+    id          TEXT PRIMARY KEY,
+    accountId   TEXT NOT NULL REFERENCES accounts(id),
+    userId      TEXT,
+    deviceId    TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('committed','importing')), -- a finished move first: what a made-up row (account-audit.ts) takes, never a lock
+    opsReceived INTEGER NOT NULL DEFAULT 0,
+    chunks      INTEGER NOT NULL DEFAULT 0,
+    startedAt   INTEGER NOT NULL,
+    updatedAt   INTEGER NOT NULL,
+    committedAt INTEGER
+  );
+  CREATE UNIQUE INDEX idx_sync_imports_one ON sync_imports(accountId) WHERE status = 'importing';
+  `,
 ];
 
 export function openDb(dataDir: string): Database.Database {
@@ -343,6 +452,9 @@ export function openDb(dataDir: string): Database.Database {
   const db = new Database(join(dataDir, 'zollify.db'));
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
+  // Deleted rows are overwritten at once instead of lingering in the file's free pages (and in copies
+  // of it) until it is next compacted: an erased customer or account is gone from the file too.
+  db.pragma('secure_delete = ON');
 
   const applied = db.pragma('user_version', { simple: true }) as number;
   for (let v = applied; v < MIGRATIONS.length; v++) {

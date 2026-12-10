@@ -7,6 +7,11 @@ import cookie from '@fastify/cookie';
 import type Database from 'better-sqlite3';
 
 import { openDb } from './db';
+import { collectAccountData } from './account-data';
+import { createAccountEraser } from './account-erasure';
+import { CORE_ACCOUNT_FILES, removeQueuedFiles } from './account-files';
+import { retentionRefusal } from './account-retention';
+import { resolveCommit } from './version';
 import { registerAnonymousBodyLimit } from './body-limit';
 import { authenticate, registerAuthRoutes, seedOwner, parseAllowedEvents, type JwtClaims } from './auth';
 import { isEnabled, listForAccount, migrateEntitlements, seedDefaults } from './modules/entitlements';
@@ -18,9 +23,14 @@ import { registerDeviceLinkRoutes } from './device-link';
 import { registerDeviceUserRoutes } from './device-users';
 import { registerStatic } from './static';
 import { appendOps, registerSyncRoutes } from './routes/sync';
+import { registerImportRoutes } from './routes/sync-import';
 import { startAutoEvents } from './auto-events';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerAccountRoutes } from './routes/account';
+import { registerTeamRoutes } from './routes/team';
+import { registerPasswordRoutes } from './routes/password';
+import { registerAuditRoutes } from './routes/audit';
+import { startAuditRetention } from './audit-log';
 import { registerAdminRoutes } from './routes/admin';
 import { isSandbox, registerSandboxRoute, testMail } from './sandbox';
 import { registerLogRoutes } from './routes/logs';
@@ -39,6 +49,16 @@ import { createPush } from './push';
 import { createWebhooks, migrateWebhooks, registerWebhookRoutes } from './webhooks';
 import { checkDeployStatus } from './deploy-status';
 import { createProblems, migrateProblems, registerProblemRoutes, type Problems } from './problems';
+
+
+/**
+ * The CSP hash of apps/web/index.html's `<script type="importmap">`, the one
+ * inline script the app has. It changes whenever an import-map line does (a
+ * new host entry); without it the browser refuses the map, and a runtime
+ * module's bare imports (`vue`, `jspdf`) fail. csp-import-map.test.ts keeps
+ * it in step with index.html.
+ */
+export const IMPORT_MAP_HASH = 'sha256-wOtLQ1v6fRHDbqfaKCxI2MEnMPXkFXzz5W9a3Sajzdg=';
 
 export interface GatewayOptions {
   dataDir: string;
@@ -109,6 +129,11 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
           'req.headers.authorization',
           'req.headers.cookie',
           'req.body.password',
+          'req.body.currentPassword',
+          'req.body.newPassword',
+          'req.body.token',
+          'req.body.code',
+          'req.body.refreshToken',
           'req.body.totp',
           'req.body.recoveryCode',
           'req.body.apiKey',
@@ -155,8 +180,8 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
         // script: index.html's `<script type="importmap">` (static, checked
         // into the repo, never user-influenced). No CDNs, no other inline
         // script - only code this server published and the client
-        // hash-verified. Update this hash if that importmap's content changes.
-        scriptSrc: ["'self'", 'blob:', "'sha256-p+LKqyd2jOipf8Tv+O1oSGQDPZXNY2HB85qyMMtjsjE='"],
+        // hash-verified. IMPORT_MAP_HASH above; a test checks it against index.html.
+        scriptSrc: ["'self'", 'blob:', `'${IMPORT_MAP_HASH}'`],
         workerSrc: ["'self'", 'blob:'],
         styleSrc: ["'self'", "'unsafe-inline'"],
         imgSrc: ["'self'", 'data:', 'blob:'],
@@ -224,11 +249,20 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
   // response, including ones added later.
   registerRefreshCookie(app, { secure: opts.requireHttps });
   configureCaptchaKey(opts.jwtSecret);
-  // Every module drops what it keeps for the account; runs inside the caller's transaction.
-  const forgetAccount = (accountId: string): void => {
-    for (const m of opts.serverModules) m.onAccountDeleted?.(db, accountId);
-  };
-  registerAuthRoutes(app, db, opts.jwtSecret, opts.dataDir, {
+  // Deleting an account and wiping its data both run from what core and every module declared
+  // they keep per account. A declaration nobody could review stops the server here.
+  const accountData = collectAccountData(opts.serverModules);
+  const eraser = createAccountEraser({
+    db,
+    dataDir: opts.dataDir,
+    data: accountData,
+    beforeErase: (accountId) => {
+      for (const m of opts.serverModules) m.onAccountDeleted?.(db, accountId);
+    },
+  });
+  // Files of an erasure that committed just before the last stop.
+  removeQueuedFiles(db, opts.dataDir);
+  registerAuthRoutes(app, db, opts.jwtSecret, {
     // Modules set up accounts their invites created (a store's artist gets "My stores").
     accountCreated: (e) => {
       // Every new business starts with the default modules (the till above all); without
@@ -242,7 +276,8 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
         }
       }
     },
-    accountDeleted: (accountId) => forgetAccount(accountId),
+    deleteAccount: eraser.deleteAccount,
+    deleteRefusal: (accountId) => retentionRefusal(db, accountData, accountId, 'delete'),
   });
   registerDeviceLinkRoutes(app, db);
   registerDeviceUserRoutes(app, db, opts.jwtSecret);
@@ -326,8 +361,15 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
       if (mod.onOps && isEnabled(db, accountId, mod.id)) mod.onOps(services(mod), accountId, ops);
     }
   }, problems);
+  // A phone-only shop moving in: old sales, so none of the onOps above hears them.
+  registerImportRoutes(app, db, rooms);
   registerDeviceRoutes(app, db, push);
-  registerAccountRoutes(app, db, opts.dataDir, forgetAccount);
+  registerAccountRoutes(app, db, { wipeAccount: eraser.wipeAccount, data: accountData, files: CORE_ACCOUNT_FILES, dataDir: opts.dataDir, appVersion: resolveCommit(opts.dataDir) });
+  registerTeamRoutes(app, db, { accountData, rooms });
+  registerPasswordRoutes(app, db, { jwtSecret: opts.jwtSecret, mail, rooms });
+  registerAuditRoutes(app, db);
+  const stopAuditRetention = startAuditRetention(db, (err) => app.log.warn({ err }, 'audit log not pruned'));
+  app.addHook('onClose', async () => stopAuditRetention());
   registerNotificationRoutes(app, db);
   registerWebhookRoutes(app, db, webhooks, problems);
   registerProblemRoutes(app, db, problems);
@@ -361,7 +403,7 @@ export async function buildGateway(opts: GatewayOptions): Promise<FastifyInstanc
   // Public halves: no session, resolved by the module from a slug or token.
   mountPublicModules(app, db, opts.serverModules, services);
 
-  app.decorate('zollify', { db, store, webhooks, problems, seedDefaults: (accountId: string) => seedDefaults(db, accountId, opts.defaultModules) });
+  app.decorate('zollify', { db, store, webhooks, problems, accountData, seedDefaults: (accountId: string) => seedDefaults(db, accountId, opts.defaultModules) });
 
   /**
    * Liveness probe. Deliberately unauthenticated and free of detail: a load

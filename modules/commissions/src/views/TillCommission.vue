@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
-import { COMMISSION_REF_KIND, CommissionCreateSchema, DEFAULT_KEEP_CUSTOMER_DAYS, fmtPrice, isClosedStatus, nextCommissionPayment, round2, type CommissionPaymentKind, type CommissionPaymentMode } from '@zollify/shared';
+import { CommissionCreateSchema, DEFAULT_KEEP_CUSTOMER_DAYS, fmtPrice, isClosedStatus, nextCommissionPayment, round2, type CommissionPaymentKind, type CommissionPaymentMode } from '@zollify/shared';
 import { api, errorText, pendingPaid, type CommissionView } from '../api';
 import { QrCode } from '@zollify/ui';
 import { choiceOf, customerFields, duplicatesIn, emptyChoice, quickCustomer, type CustomerChoice, type CustomerContact } from '../customer-form';
 import { sdk } from '../runtime';
+import { rememberTrackingPage } from '../line-links';
 import CustomerPicker from './CustomerPicker.vue';
-import { decideCharge } from '../till-line';
+import { commissionTillLine, decideCharge } from '../till-line';
 
 /**
  * Over the till: take a deposit or the final balance for a commission, or
@@ -85,8 +86,8 @@ const parsed = computed(() => round2(Number(amount.value.replace(',', '.')) || 0
 
 async function charge(c: CommissionView): Promise<void> {
   error.value = null;
-  const key = `commission:${c.id}`;
-  const line = { key, name: `${kind.value} · ${c.title}`, qty: 1, unitPrice: parsed.value };
+  const { ref, ...line } = commissionTillLine(c, kind.value, parsed.value);
+  const key = line.key;
   const there = sdk().till.findLine(key);
   const decision = decideCharge({ amount: parsed.value, commissionCurrency: c.currency, tillCurrency: currency.value, inCart: there ? there.unitPrice : null });
   if (decision.kind === 'invalid' || decision.kind === 'blocked') {
@@ -107,8 +108,11 @@ async function charge(c: CommissionView): Promise<void> {
     emit('close');
     return;
   }
-  // The receipt carries the tracking page too, so the paper is a way back to it.
-  if (!sdk().till.addLine({ ...line, ref: { kind: COMMISSION_REF_KIND, id: c.id }, link: { label: 'Follow your commission', path: c.publicPath } })) {
+  // The receipt carries the tracking page too, so the paper is a way back to it - but the
+  // sale does not: its address is the customer's secret, so the line only names the commission
+  // and the receipt asks this module for the page when it is made (line-links.ts).
+  rememberTrackingPage(c);
+  if (!sdk().till.addLine({ ...line, ref })) {
     error.value = 'Open the till for an event or store first.';
     return;
   }

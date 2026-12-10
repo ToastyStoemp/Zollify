@@ -21,9 +21,12 @@ import {
 } from '@zollify/sdk';
 import type { ContributionRegistry } from './contributions';
 import type { PlatformEventBus } from './events';
-import { closeModuleDb, openModuleDb } from './module-db';
-import { authFetch, getAccount, onAccountChange } from './session';
+import { MODULE_CONFIG_TABLE, closeModuleDb, openModuleConfigDb, openModuleDb } from './module-db';
+import { authFetch, getAccount, getApiBase, onAccountChange } from './session';
 import { canLockTill, lockTill, switchByBadge } from './till-lock';
+import { askLookups } from './till-lookup';
+import { onSyncCompleted } from './core/sync';
+import { onLinesRedacted } from './core/redactions';
 import {
   allProducts,
   deleteProduct,
@@ -35,7 +38,11 @@ import { getTransaction, importTransactions, recentTransactions, revertTransacti
 import { clearTestData, startTestMode, stopTestMode, testState } from './core/test-mode';
 import { imageUrl, importProductImage } from './core/images';
 import { onPaymentMessage, realtimeConnected, sendDisplayCart, sendPaymentMessage } from './core/realtime';
+import { noteTillCart } from './auto-backup/activity';
 import { deviceId } from './core/device';
+import { forgetLineDetails, lineDetails, registerLineDescriber } from './core/line-details';
+import { registerSignOutGuard } from './core/sign-out-guards';
+import { registerBackupPart } from './core/backup-parts';
 import { fetchHistoricalRates, fetchLatestRate } from './core/exchange-rate';
 import { loadAfterSalePrefs, publicUrlFor, receiptUrlFor } from './core/after-sale';
 import { logDiagnostic, sendDiagnosticLog } from './core/diagnostics';
@@ -100,19 +107,45 @@ function makeLogger(moduleId: string): Logger {
   };
 }
 
+/** Stands in for the page's origin when the API base is a bare path; only the resolved path is compared. */
+const RESOLVE_ORIGIN = 'http://zollify.invalid';
+/** A `.` or `..` segment with a dot written as `%2e`: nothing honest writes one, and parsers treat it as the real thing. */
+const ENCODED_DOT_SEGMENT = /^(\.|%2e){1,2}$/i;
+const isEncodedDotSegment = (segment: string): boolean => segment.includes('%') && ENCODED_DOT_SEGMENT.test(segment);
+
 /**
- * Requests are rooted at the module's own namespace, so a module cannot call
- * another module's server routes by crafting a path. Leading slashes and `..`
- * segments are stripped rather than trusted.
+ * The path a module's request goes to, under `/m/<moduleId>/` and nowhere
+ * else. A module's requests carry the user's token, so a path that climbs out
+ * of its namespace could reach any route the user can - the account wipe
+ * included.
+ *
+ * Filtering `..` out of the text is not enough: the URL parser also folds
+ * `%2e%2e`, backslashes and stray tabs into dot segments. So the URL is built
+ * and resolved exactly as fetch will resolve it, and refused unless it still
+ * lies under the module's root; the resolved form is what gets sent.
  */
-function makeHttp(moduleId: string): HttpClient {
-  const url = (path: string): string => {
-    const clean = path
-      .split('/')
-      .filter((seg) => seg !== '' && seg !== '.' && seg !== '..')
-      .join('/');
-    return `/m/${moduleId}${clean ? `/${clean}` : ''}`;
+export function moduleRequestPath(moduleId: string, path: string): string {
+  const refuse = (): never => {
+    throw new Error(`Module "${moduleId}" may only call its own server routes, not "${path}".`);
   };
+  const route = path.split(/[?#]/, 1)[0]!;
+  // Refused outright, wherever they would lead: a backslash is a slash to the URL parser.
+  if (route.includes('\\') || route.split('/').some(isEncodedDotSegment)) refuse();
+
+  const apiRoot = new URL(`${getApiBase()}/`, RESOLVE_ORIGIN);
+  const moduleRoot = `${apiRoot.pathname}m/${moduleId}`;
+  const resolved = new URL(`${getApiBase()}/m/${moduleId}/${path.replace(/^\/+/, '')}`, RESOLVE_ORIGIN);
+  const inside = resolved.origin === apiRoot.origin && resolved.pathname.startsWith(`${moduleRoot}/`);
+  if (!inside) refuse();
+
+  // Relative to the API base again, which authFetch puts back in front. Empty
+  // segments and a trailing slash go, as they always have here.
+  const tidy = resolved.pathname.slice(apiRoot.pathname.length - 1).replace(/\/{2,}/g, '/').replace(/\/$/, '');
+  return `${tidy}${resolved.search}`;
+}
+
+function makeHttp(moduleId: string): HttpClient {
+  const url = (path: string): string => moduleRequestPath(moduleId, path);
 
   const body = (value: unknown): string | undefined =>
     value === undefined ? undefined : JSON.stringify(value);
@@ -198,8 +231,7 @@ const coreData: import('@zollify/sdk').DataApi = {
   },
 };
 
-const CONFIG_STORE = 'config';
-const CONFIG_SCHEMA: StoreSchema = { [CONFIG_STORE]: 'key' };
+const CONFIG_STORE = MODULE_CONFIG_TABLE;
 
 /** The open till, when there is one - the module that sells registers here. */
 let tillReceiver: ((line: Omit<TillLine, 'ref'> & { ref?: SaleLineRef }) => boolean) | null = null;
@@ -207,9 +239,26 @@ let tillReceiver: ((line: Omit<TillLine, 'ref'> & { ref?: SaleLineRef }) => bool
 let tillTotal: (() => { total: number; currency: string }) | null = null;
 /** Modules that can resolve a code the catalogue does not know. */
 let tillLines: TillLineAccess | null = null;
+// What modules said about customers on sale lines never outlives the sign-in it was asked under.
+onAccountChange(() => forgetLineDetails());
 const tillLookups = new Set<(code: string) => Promise<TillLookup | TillHandled | null>>();
 
+/**
+ * Every finished sync is announced to the modules as `sync:completed` - how
+ * one that stopped asking a server that did not answer learns it is back -
+ * and every sale line taken out for an erased person as `sale:lines-redacted`.
+ * Wired once, to the one bus all module hosts share.
+ */
+let syncsAnnounced = false;
+function announceSyncs(events: PlatformEventBus): void {
+  if (syncsAnnounced) return;
+  syncsAnnounced = true;
+  onSyncCompleted((done) => events.emit('sync:completed', done));
+  onLinesRedacted((refs) => events.emit('sale:lines-redacted', { refs }));
+}
+
 export function createModuleHost(moduleId: string, services: HostServices): ModuleHost {
+  announceSyncs(services.events);
   const subscriptions: Unsubscribe[] = [];
   let ownDb: Dexie | null = null;
   let configDb: Dexie | null = null;
@@ -225,7 +274,7 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
 
   const configTable = (): Dexie => {
     const account = requireAccount();
-    configDb ??= openModuleDb(account.accountId, `${moduleId}-config`, CONFIG_SCHEMA);
+    configDb ??= openModuleConfigDb(account.accountId, moduleId);
     return configDb;
   };
 
@@ -331,9 +380,25 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
       subscriptions.push(off);
       return off;
     },
+    beforeSignOut(signOutGuard) {
+      guard();
+      const off = registerSignOutGuard(moduleId, signOutGuard);
+      subscriptions.push(off);
+      return off;
+    },
+    backup(hook) {
+      guard();
+      const off = registerBackupPart(moduleId, hook);
+      subscriptions.push(off);
+      return off;
+    },
 
     display: {
-      publish: (cart) => sendDisplayCart(cart),
+      publish: (cart) => {
+        // The till's cart, as it stands: an automatic backup waits while there is one (auto-backup/activity.ts).
+        noteTillCart(cart.lines.length, !!cart.paid);
+        sendDisplayCart(cart);
+      },
       afterSale: () => loadAfterSalePrefs(),
       receiptUrl: (token) => receiptUrlFor(token),
       publicUrl: (path) => publicUrlFor(path),
@@ -410,6 +475,16 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
         subscriptions.push(off);
         return off;
       },
+      describeLines(handler) {
+        guard();
+        const off = registerLineDescriber(moduleId, handler);
+        subscriptions.push(off);
+        return off;
+      },
+      lineDetails(items) {
+        guard();
+        return lineDetails(items);
+      },
       onLookup(handler) {
         guard();
         tillLookups.add(handler);
@@ -417,17 +492,8 @@ export function createModuleHost(moduleId: string, services: HostServices): Modu
         subscriptions.push(off);
         return off;
       },
-      async lookup(code) {
-        for (const handler of [...tillLookups]) {
-          try {
-            const found = await handler(code);
-            if (found) return found;
-          } catch {
-            /* one module failing must not stop the next one answering */
-          }
-        }
-        return null;
-      },
+      // Bounded: a module waiting on a stalled connection must not hold the till's search (see till-lookup.ts).
+      lookup: (code) => askLookups([...tillLookups], code),
     },
     testMode: {
       state: testState,

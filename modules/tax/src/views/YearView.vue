@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { fmtPrice } from '@zollify/shared';
-import { Icon } from '@zollify/ui';
+import { DEFAULT_SET_ASIDE_RATE, fmtPrice, setAside } from '@zollify/shared';
+import { Icon, ZSegmented, type ChoiceOption } from '@zollify/ui';
 import { api, type Expense, type YearMaterials } from '../api';
 import { sdk } from '../runtime';
 import { yearChange, yearReview, yearsWithData, type YearBlock } from '../year';
@@ -23,6 +23,8 @@ const transactions = computed(() => sdk().data.transactions.recent());
 const events = computed(() => sdk().data.events.list());
 const years = computed(() => yearsWithData(transactions.value, expenses.value));
 const year = ref(new Date().getFullYear());
+/** The year row: one choice over the same report, so radio buttons, not tabs. */
+const yearOptions = computed<ChoiceOption[]>(() => years.value.map((y) => ({ value: String(y), label: String(y) })));
 
 onMounted(async () => {
   try {
@@ -65,6 +67,35 @@ const bestMonth = (b: YearBlock): number => b.byMonth.indexOf(monthMax(b));
 const costRows = (b: YearBlock) => Object.entries(b.byCategory).sort((x, y) => y[1] - x[1]);
 const typeRows = computed(() => Object.entries(materials.value?.materials.byType ?? {}).sort((x, y) => y[1] - x[1]));
 const print = (): void => window.print();
+
+/**
+ * What to put aside for taxes: the VAT collected and a share of the profit
+ * (shared/set-aside.ts). The rate is the account's, kept on the server;
+ * without it the page works from the default and says it could not save.
+ */
+const rate = ref(DEFAULT_SET_ASIDE_RATE);
+const rateNote = ref<string | null>(null);
+onMounted(async () => {
+  try {
+    rate.value = (await api.setAside()).settings.incomeRate;
+  } catch {
+    // Offline: the default rate stands until the server answers.
+  }
+});
+async function saveRate(): Promise<void> {
+  const n = Number(rate.value);
+  if (!Number.isFinite(n) || n < 0 || n > 90) {
+    rateNote.value = 'The rate is a percentage from 0 to 90.';
+    return;
+  }
+  rateNote.value = null;
+  try {
+    rate.value = (await api.saveSetAside({ incomeRate: n })).settings.incomeRate;
+  } catch (err) {
+    rateNote.value = `Not saved - the figure uses it on this screen only. ${err instanceof Error ? err.message : ''}`.trim();
+  }
+}
+const aside = (b: YearBlock) => setAside(b, Number(rate.value) || 0);
 </script>
 
 <template>
@@ -77,9 +108,7 @@ const print = (): void => window.print();
       <button type="button" class="quiet noprint" @click="print"><Icon name="printer" :size="14" /> Print</button>
     </header>
 
-    <div class="chips noprint" role="tablist" aria-label="Year">
-      <button v-for="y in years" :key="y" type="button" class="chip" role="tab" :class="{ on: y === year }" :aria-selected="y === year" @click="year = y">{{ y }}</button>
-    </div>
+    <ZSegmented look="chips" class="noprint" :model-value="String(year)" :options="yearOptions" label="Year" @update:model-value="year = Number($event)" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="!loaded" class="hint">Loading…</p>
     <p v-else-if="empty" class="empty">Nothing sold or spent in {{ year }} yet.</p>
@@ -93,6 +122,30 @@ const print = (): void => window.print();
         <li><span class="label">Profit</span><strong :class="b.profit >= 0 ? 'good' : 'bad'">{{ money(b.profit, b.currency) }}</strong><small class="delta">{{ pct(yearChange(b.profit, lastOf(b.currency)?.profit)) }}</small></li>
         <li><span class="label">Sales</span><strong>{{ b.sales }}</strong><small class="delta">{{ b.units }} unit{{ b.units === 1 ? '' : 's' }}<template v-if="b.givenAway"> · {{ b.givenAway }} given away</template></small></li>
       </ul>
+
+      <article class="card aside">
+        <div class="aside-head">
+          <div>
+            <h2>Put aside for taxes</h2>
+            <p class="hint">A rule of thumb for {{ year }}, not a tax bill: keep this much of the takings apart so the tax office's letters find the money there.</p>
+          </div>
+          <strong class="aside-total">{{ money(aside(b).total, b.currency) }}</strong>
+        </div>
+        <ul class="aside-rows">
+          <li>
+            <span>VAT collected on sales<small>Owed to the tax office; your return takes off the VAT on your costs, so the real bill is usually lower.</small></span>
+            <strong>{{ money(aside(b).vat, b.currency) }}</strong>
+          </li>
+          <li>
+            <span>
+              Income tax: <label class="rate noprint"><input v-model.number="rate" type="number" min="0" max="90" step="1" inputmode="decimal" aria-label="Percent of the profit to put aside" @change="saveRate" />%</label><span class="printonly">{{ rate }}%</span> of the profit
+              <small>{{ b.profit > 0 ? `Of ${money(b.profit, b.currency)} profit.` : 'No profit yet, so nothing for income tax.' }} The rate depends on what else you earn; a tax advisor can say what fits.</small>
+            </span>
+            <strong>{{ money(aside(b).income, b.currency) }}</strong>
+          </li>
+        </ul>
+        <p v-if="rateNote" class="error" role="alert">{{ rateNote }}</p>
+      </article>
 
       <div class="two">
         <article class="card">
@@ -172,8 +225,9 @@ h2 { margin: 0; font-size: 1.05rem; }
 .lede, .hint, .empty { color: var(--zfy-muted, #5a6472); margin: 0; font-size: .9rem; max-width: 70ch; }
 .error { color: var(--zfy-danger, #c6512f); margin: 0; }
 .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
-.chip { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
-.chip.on { background: var(--zfy-accent, #0e7c66); color: #fff; }
+/* The years are drawn by ZSegmented, a level below this file's scope: hence :deep. */
+.chips :deep(.chip) { font-size: .78rem; padding: .2rem .6rem; border-radius: 999px; min-height: 0; }
+.chips :deep(.chip.on) { background: var(--zfy-accent, #0e7c66); color: #fff; }
 .good { color: var(--zfy-accent-ink, #0a5a4a); }
 .bad { color: var(--zfy-danger, #c6512f); }
 .tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .6rem; }
@@ -204,6 +258,15 @@ th { font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; color: 
 tbody tr:last-child td { border-bottom: 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .sub { color: var(--zfy-muted, #5a6472); font-size: .82rem; }
+.aside-head { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
+.aside-total { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.aside-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.aside-rows li { display: flex; justify-content: space-between; gap: 1rem; padding: .5rem 0; border-top: 1px solid var(--zfy-line, #d6dde4); font-size: .9rem; }
+.aside-rows li > strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.aside-rows small { display: block; color: var(--zfy-muted, #5a6472); font-size: .8rem; margin-top: .15rem; max-width: 60ch; }
+.rate { display: inline-flex; align-items: center; gap: .15rem; }
+.rate input { width: 3.6rem; padding: .1rem .3rem; font: inherit; text-align: right; }
+.printonly { display: none; }
 @media (max-width: 800px) { .two { grid-template-columns: 1fr; } }
-@media print { .noprint { display: none; } .two { grid-template-columns: 1fr 1fr; } }
+@media print { .noprint { display: none; } .printonly { display: inline; } .two { grid-template-columns: 1fr 1fr; } }
 </style>

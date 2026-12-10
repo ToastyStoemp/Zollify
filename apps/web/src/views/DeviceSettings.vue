@@ -1,23 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { DEVICE_NOTIFICATION_KINDS, type DeviceSummary } from '@zollify/shared';
 import {
   authFetch,
   getApiBase,
   isNative,
-  checkForUpdate,
-  checkShellUpdate,
+  appUpdate,
   currentAppVersion,
   shellUpdaterStatus,
-  downloadUpdate,
-  installDownloadedUpdate,
-  queueShellUpdate,
-  shellUpdateQueued,
-  reloadShellNow,
+  installAppUpdate,
+  reloadAppContent,
+  runUpdateCheck,
   selfUpdates,
   updateDownload,
-  type ShellUpdateCheck,
-  type UpdateCheck,
   afterSalePrefs,
   currentAccount,
   deviceFlavor,
@@ -43,7 +38,12 @@ import {
   syncState,
   theme,
   type Theme,
+  localMode,
+  localUpdateChecks,
+  setLocalUpdateChecks,
+  DEFAULT_PUBLIC_HOST,
 } from '@zollify/platform';
+import { NEEDS_SYNC_ACCOUNT } from '../lib/local-gating';
 
 const account = currentAccount;
 const name = ref('');
@@ -59,12 +59,20 @@ const error = ref<string | null>(null);
 const devices = ref<DeviceSummary[]>([]);
 const build = typeof __ZOLLIFY_VERSION__ === 'string' ? __ZOLLIFY_VERSION__ : 'dev';
 
+/** On this phone only: may the app ask the public server for updates? Off, it asks nobody anything. */
+const updatesOn = ref(localUpdateChecks());
+function setUpdatesOn(on: boolean): void {
+  setLocalUpdateChecks(on);
+  updatesOn.value = on;
+}
+
 onMounted(async () => {
   void loadAfterSalePrefs().catch(() => {});
   try {
     id.value = await deviceId();
     name.value = (await deviceName()) ?? '';
-    devices.value = (await authFetch('/devices')) as DeviceSummary[];
+    // On this phone only there is no list of the account's devices: this is the only one.
+    if (!localMode.value) devices.value = (await authFetch('/devices')) as DeviceSummary[];
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not read this device.';
   }
@@ -73,11 +81,10 @@ onMounted(async () => {
 // ── Diagnostics: send this device's log to the server for support ──────────
 const sending = ref(false);
 const sent = ref(false);
-// ── App updates (Android, not Carbon) ───────────────────────────────────────
+// ── Updates: the app (APK, not on Carbon) and the content it runs ───────────
 const canSelfUpdate = ref(false);
-const update = ref<UpdateCheck | null>(null);
-const checking = ref(false);
-const updateError = ref<string | null>(null);
+/** The Settings button was pressed in this visit: show its result. */
+const checked = ref(false);
 // The package this install actually is, independent of whether it can
 // self-update from here (Carbon can't, but "what am I running" is still
 // worth answering) - shown unconditionally, not only after a check.
@@ -93,56 +100,36 @@ onMounted(async () => {
   shellReason.value = 'reason' in status ? status.reason : null;
 });
 
-// ── Content updates (every flavour, including Carbon) ───────────────────────
-const shellCheck = ref<ShellUpdateCheck | null>(null);
-// Distinguishes "haven't checked yet" from "checked, and there's genuinely
-// nothing to report" (checkShellUpdate() returns null without throwing when
-// the plugin isn't in this build, or the server has never published) -
-// without this, both looked identical: no status line at all.
-const shellChecked = ref(false);
-const shellQueuing = ref(false);
-const shellQueued = ref(false);
-const shellError = ref<string | null>(null);
+/** "6.1.0-bbbbbbb" reads as "6.1.0" in a sentence; the full stamp is in the facts above. */
+const short = (v: string): string => v.replace(/-[0-9a-f]{7,}(-dirty)?$/, '');
 
-/** One button drives both checks: the native APK path (withheld on Carbon) and the content path (works everywhere). Either half can fail without blocking the other. */
+/** One check of both, app first: what it found and what happens next, in one sentence. */
 async function checkUpdate(): Promise<void> {
-  checking.value = true;
-  updateError.value = null;
-  shellError.value = null;
-  shellQueued.value = false;
-  try {
-    update.value = await checkForUpdate();
-    if (update.value?.available) await downloadUpdate(update.value);
-  } catch (err) {
-    updateError.value = err instanceof Error ? err.message : 'Could not check for updates.';
-  }
-  try {
-    shellCheck.value = await checkShellUpdate();
-    shellChecked.value = true;
-    if (shellCheck.value?.available) {
-      // Already downloaded and waiting for a restart: say so, don't fetch it again.
-      if (!(await shellUpdateQueued(shellCheck.value.latestVersion))) {
-        shellQueuing.value = true;
-        await queueShellUpdate(shellCheck.value);
-      }
-      shellQueued.value = true;
-    }
-  } catch (err) {
-    shellError.value = err instanceof Error ? err.message : 'Could not check for content updates.';
-  } finally {
-    checking.value = false;
-    shellQueuing.value = false;
-  }
+  checked.value = true;
+  await runUpdateCheck({ force: true });
 }
-async function reloadNow(): Promise<void> {
-  shellError.value = null;
-  try {
-    await reloadShellNow();
-  } catch (err) {
-    shellQueued.value = false;
-    shellError.value = err instanceof Error ? err.message : 'Could not reload.';
+
+/** The check's result as one line: what is ready and what the button does. */
+const updateSummary = computed<{ tone: 'ok' | 'hint' | 'warn' | 'error'; text: string } | null>(() => {
+  if (appUpdate.checking && !updateDownload.active) return { tone: 'hint', text: 'Checking for updates…' };
+  if (updateDownload.active) return { tone: 'hint', text: `Downloading app ${short(updateDownload.versionName)}… ${progressPct()}%` };
+  if (updateDownload.ready) {
+    const v = short(updateDownload.versionName);
+    if (appUpdate.contentReady) return { tone: 'ok', text: `App ${v} downloaded. Content ${short(appUpdate.contentReady)} is newer still and is ready too.` };
+    return { tone: 'ok', text: `App ${v} downloaded - includes the latest content. Installing restarts the app (about a minute); sales are kept.` };
   }
-}
+  const apk = appUpdate.apk;
+  const blocked = apk?.available && updateDownload.error && updateDownload.versionName === apk.versionName ? `App ${short(apk.versionName)} could not be used here: ${updateDownload.error}` : '';
+  if (appUpdate.contentReady) return { tone: 'ok', text: `Content update ${short(appUpdate.contentReady)} ready - reload to use it (a few seconds).${blocked ? ` ${blocked}` : ''}` };
+  if (blocked) return { tone: 'error', text: blocked };
+  if (appUpdate.error && checked.value) return { tone: 'error', text: appUpdate.error };
+  if (!checked.value && !appUpdate.checkedAt) return null;
+  if (!appUpdate.apk && !appUpdate.shell) {
+    if (localMode.value && !updatesOn.value) return { tone: 'warn', text: 'Updates are switched off above - nothing was asked.' };
+    return { tone: 'warn', text: "Updates aren't available here - either this install predates them (reinstall the app) or the server has nothing published (check Server admin)." };
+  }
+  return { tone: 'ok', text: `Up to date${appVersion.value ? ` - app ${short(appVersion.value.versionName)}` : ''}${shellVersion.value ? `, content ${short(shellVersion.value)}` : ''}.` };
+});
 const progressPct = (): number => (updateDownload.totalBytes > 0 ? Math.round((updateDownload.bytesWritten / updateDownload.totalBytes) * 100) : 0);
 
 /** The log as it stands, to paste into a message or keep as a file. */
@@ -270,11 +257,13 @@ async function sendTest(): Promise<void> {
       <p v-if="saved" class="ok" role="status">Saved.</p>
     </form>
 
+    <template v-if="!localMode">
     <h3>Customer display</h3>
     <p class="hint">Turn this device into a second screen that mirrors another register's cart live - a tablet facing the customer. Sales still happen on the register.</p>
     <router-link :to="{ name: 'display' }" class="btn">Open customer display</router-link>
     <h3>Videos on the customer display</h3>
     <DisplayVideosSettings />
+    </template>
 
     <h3>After a sale</h3>
     <p class="hint">What this screen shows once a payment goes through - on a register and on a customer display alike. Set on each device on its own, so the till and the screen facing the customer can differ.</p>
@@ -284,11 +273,12 @@ async function sendTest(): Promise<void> {
         <span class="body"><span class="label">Thank-you screen</span><span class="sub">"Thank you!" and the amount paid.</span></span>
       </label>
       <label>
-        <input type="checkbox" :checked="afterSalePrefs.receiptQr" @change="setAfterSalePrefs({ receiptQr: ($event.target as HTMLInputElement).checked })" />
-        <span class="body"><span class="label">Receipt QR code</span><span class="sub">The customer scans it for their receipt online. Shows the receipt only - never other sales or your stock.</span></span>
+        <input type="checkbox" :checked="afterSalePrefs.receiptQr && !localMode" :disabled="localMode" @change="setAfterSalePrefs({ receiptQr: ($event.target as HTMLInputElement).checked })" />
+        <span class="body"><span class="label">Receipt QR code</span><span class="sub">{{ localMode ? `${NEEDS_SYNC_ACCOUNT}: an online receipt lives on a server.` : 'The customer scans it for their receipt online. Shows the receipt only - never other sales or your stock.' }}</span></span>
       </label>
     </div>
 
+    <template v-if="!localMode">
     <h3>Notifications on this device</h3>
     <p class="hint">What this screen pops up as it happens - the same categories a webhook can post. Sales and summaries land in the bell as quiet notes, so other devices are not interrupted. Reminders go out once the account's first device asks for them.</p>
     <p v-if="notifyError" class="error" role="alert">{{ notifyError }}</p>
@@ -306,6 +296,7 @@ async function sendTest(): Promise<void> {
     <p v-if="testVia" class="hint" role="status">{{ testVia === 'push' ? 'Sent as a push through Firebase: it arrives with the app in the background or closed.' : 'Shown by the app itself: push is not set up for this device, so in the background it waits until you open the app.' }}</p>
 
     <SharedTillSettings />
+    </template>
 
     <h3>Appearance</h3>
     <div class="themes" role="radiogroup" aria-label="Theme">
@@ -318,6 +309,7 @@ async function sendTest(): Promise<void> {
       </label>
     </div>
 
+    <template v-if="!localMode">
     <h3>Sync</h3>
     <dl class="facts">
       <dt>Status</dt>
@@ -337,6 +329,7 @@ async function sendTest(): Promise<void> {
     <button type="button" :disabled="syncState === 'syncing'" @click="syncNow()">
       {{ syncState === 'syncing' ? 'Syncing…' : 'Sync now' }}
     </button>
+    </template>
 
     <h3>Identity</h3>
     <dl class="facts">
@@ -344,7 +337,7 @@ async function sendTest(): Promise<void> {
       <dd>{{ account?.accountName }}</dd>
 
       <dt>Signed in as</dt>
-      <dd>{{ account?.email }} · {{ account?.role }}</dd>
+      <dd>{{ localMode ? 'On this phone only' : account?.email }} · {{ account?.role }}</dd>
 
       <dt>Platform</dt>
       <dd>{{ deviceFlavor() }}</dd>
@@ -356,6 +349,7 @@ async function sendTest(): Promise<void> {
       <dd class="mono">{{ build }}</dd>
     </dl>
 
+    <template v-if="!localMode">
     <h3>Devices on this account</h3>
     <p class="hint">Every register and display that has signed in. Names are set on each device. One that reinstalled the app or cleared its browser data comes back as a new entry - remove the old one, which also signs it out.</p>
     <ul class="devices">
@@ -369,7 +363,21 @@ async function sendTest(): Promise<void> {
       </li>
     </ul>
 
-    <template v-if="!canSelfUpdate && !isNative()">
+    </template>
+
+    <template v-if="localMode">
+      <h3>Updates from {{ DEFAULT_PUBLIC_HOST.replace('https://', '') }}</h3>
+      <label class="inline-check">
+        <input type="checkbox" :checked="updatesOn" @change="setUpdatesOn(($event.target as HTMLInputElement).checked)" />
+        <span>Check for app updates</span>
+      </label>
+      <p class="hint">
+        {{ updatesOn ? `The app asks ${DEFAULT_PUBLIC_HOST.replace('https://', '')} which version is the newest - a plain question with nothing about you or your shop in it - and downloads an update only from there.` : 'Off: the app contacts nobody at all, not even for updates. Turn it on now and then so the app does not fall behind.' }}
+        <template v-if="!isNative()"> Updates are for the Android app; a browser loads its own.</template>
+      </p>
+    </template>
+
+    <template v-if="!canSelfUpdate && !isNative() && !localMode">
       <h3>Android app</h3>
       <p class="hint">Install once from here; the app then updates itself from this server. Carbon terminals get their build through myPOS instead.</p>
       <div class="row">
@@ -391,31 +399,25 @@ async function sendTest(): Promise<void> {
         </template>
       </dl>
       <p class="hint">
-        "Check for updates" covers both halves: the app itself (not on Carbon terminals - they take their APK through myPOS instead) and the content it runs, which updates on every flavour without a new install.
+        "Check for updates" covers both halves, app first: a new app brings its content with it, so when there is one, only the app is downloaded. Content alone updates on every flavour without a new install.
       </p>
 
-      <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>
-      <p v-else-if="canSelfUpdate && update && !update.available" class="ok" role="status">App up to date ({{ update.currentVersionName }}).</p>
-      <p v-else-if="canSelfUpdate && update?.available && updateDownload.active" class="hint">Downloading app {{ update.versionName }}… {{ progressPct() }}%</p>
-      <p v-else-if="canSelfUpdate && update?.available && updateDownload.error" class="error" role="alert">App download failed: {{ updateDownload.error }}</p>
-
-      <p v-if="shellError" class="error" role="alert">{{ shellError }}</p>
-      <p v-else-if="shellQueuing" class="hint">Downloading content update…</p>
-      <p v-else-if="shellQueued" class="ok" role="status">Content {{ shellCheck?.latestVersion }} downloaded - ready next time the app opens.</p>
-      <p v-else-if="shellCheck && !shellCheck.available" class="ok" role="status">Content up to date ({{ shellCheck.currentVersion }}).</p>
-      <p v-else-if="shellChecked && !shellCheck" class="warn" role="status">Content updates aren't available here - either this install predates them (reinstall the app) or the server has nothing published (check Server admin).</p>
+      <p v-if="appVersion?.flavor === 'carbon'" class="hint">App updates for this terminal come through myPOS. Content updates come from here.</p>
+      <p v-if="updateSummary" :class="updateSummary.tone" :role="updateSummary.tone === 'error' ? 'alert' : 'status'">{{ updateSummary.text }}</p>
+      <p v-if="appUpdate.installNote" class="warn" role="status">{{ appUpdate.installNote }}</p>
+      <p v-if="shellReason && checked" class="warn" role="status">Content updates do not work on this install: {{ shellReason }}</p>
 
       <div class="row">
-        <button type="button" :disabled="checking || updateDownload.active" @click="checkUpdate">{{ checking ? 'Checking…' : 'Check for updates' }}</button>
-        <button v-if="shellQueued" type="button" class="primary" @click="reloadNow">Reload now</button>
-        <button v-if="canSelfUpdate && updateDownload.ready" type="button" class="primary" @click="installDownloadedUpdate">Install {{ updateDownload.versionName }}</button>
+        <button type="button" :disabled="appUpdate.checking || updateDownload.active || (localMode && !updatesOn)" @click="checkUpdate">{{ appUpdate.checking ? 'Checking…' : 'Check for updates' }}</button>
+        <button v-if="canSelfUpdate && updateDownload.ready" type="button" class="primary" :disabled="appUpdate.installing !== ''" @click="installAppUpdate()">{{ appUpdate.installing === 'syncing' ? 'Sending sales first…' : 'Install update' }}</button>
+        <button v-else-if="appUpdate.contentReady" type="button" class="primary" @click="reloadAppContent()">Reload now</button>
       </div>
     </template>
 
     <h3>Diagnostics</h3>
-    <p class="hint">This device's recent warnings, errors, sync problems and payment breadcrumbs. Send it to the server so support can look at it, or copy or download it yourself. No sale amounts or card data are included.</p>
+    <p class="hint">This device's recent warnings, errors, sync problems and payment breadcrumbs. {{ localMode ? 'Copy or download it to pass it on yourself' : 'Send it to the server so support can look at it, or copy or download it yourself' }}. No sale amounts or card data are included.</p>
     <div class="log-actions">
-      <button type="button" :disabled="sending" @click="sendLog">{{ sending ? 'Sending…' : sent ? 'Log sent' : 'Send diagnostic log' }}</button>
+      <button v-if="!localMode" type="button" :disabled="sending" @click="sendLog">{{ sending ? 'Sending…' : sent ? 'Log sent' : 'Send diagnostic log' }}</button>
       <button type="button" @click="copyLog">Copy log</button>
       <button type="button" @click="downloadLog">Download log</button>
     </div>
@@ -427,6 +429,7 @@ async function sendTest(): Promise<void> {
 .device { display: flex; flex-direction: column; gap: .75rem; max-width: 36rem; align-items: flex-start; }
 h2 { margin: 0; font-size: 1.05rem; }
 h3 { margin: .75rem 0 0; font-size: .95rem; }
+.inline-check { display: flex; align-items: center; gap: .4rem; }
 .devices { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: .3rem; }
 .devices li { display: flex; align-items: center; gap: .5rem; padding: .4rem .6rem; border-radius: 8px; background: var(--zfy-bg, #f1f4f6); font-size: .875rem; }
 .devices .main { display: flex; flex-direction: column; flex: 1; min-width: 0; }

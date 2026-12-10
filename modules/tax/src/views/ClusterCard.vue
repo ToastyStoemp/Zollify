@@ -3,11 +3,11 @@ import { computed, ref } from 'vue';
 import type { Cluster, MatchedEvent } from '../engine/types';
 import { isoDay, monthKey, round2 } from '../engine/types';
 import * as eng from '../engine/clusters';
-import { clusterPdf, download } from '../engine/pdf';
+import { clusterPdf, download, type ReportMode } from '../engine/pdf';
 import { api } from '../api';
 import { bookings, clusters, events, saveWork, status } from '../state';
 import { sdk } from '../runtime';
-import { Icon } from '@zollify/ui';
+import { Icon, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 
 const props = defineProps<{ cluster: Cluster; booking?: boolean }>();
 const emit = defineEmits<{ book: [uid: string] }>();
@@ -145,15 +145,26 @@ async function loadCash(): Promise<void> {
     busy.value = null;
   }
 }
-function pdf(mode: 'payments' | 'fees'): void {
-  const out = clusterPdf(c.value, mode);
-  download(out.bytes, out.filename);
+// The PDF libraries load on the first report, which can take a moment on a
+// slow connection - the button says so rather than looking dead.
+async function pdf(mode: ReportMode): Promise<void> {
+  busy.value = `pdf-${mode}`;
+  try {
+    const out = await clusterPdf(c.value, mode);
+    download(out.bytes, out.filename);
+  } catch (e) {
+    sdk().ui.toast(e instanceof Error ? e.message : String(e), { kind: 'error' });
+  } finally {
+    busy.value = null;
+  }
 }
 </script>
 
 <template>
+  <ZCollapsible v-model:open="open">
   <article :class="['cluster', { open, editing, booked: booked }]">
-    <header class="head" role="button" tabindex="0" :aria-expanded="open" @click="open = !open" @keydown.enter="open = !open" @keydown.space.prevent="open = !open">
+    <!-- A header, not a button: it holds a heading and figures. Reka toggles it on a press; the keys are ours. -->
+    <ZCollapsibleTrigger><header class="head" role="button" tabindex="0" @keydown.enter="open = !open" @keydown.space.prevent="open = !open">
       <div class="title">
         <span v-if="booked" class="ready booked" title="Booked to Lexware"><Icon name="send" :size="12" /></span>
         <span v-else-if="isReady" class="ready" title="Ready to book"><Icon name="check" :size="12" /></span>
@@ -173,9 +184,9 @@ function pdf(mode: 'payments' | 'fees'): void {
         <span class="stat"><small>Txns</small><strong>{{ c.payments.length }}</strong></span>
         <Icon class="chev" :name="open ? 'chevron-down' : 'chevron-right'" :size="14" />
       </div>
-    </header>
+    </header></ZCollapsibleTrigger>
 
-    <div v-if="open" class="body">
+    <ZCollapsibleContent><div class="body">
       <div v-if="manual.length" class="banner warn">
         <span>
           <strong>{{ manual.length }} manual payment order{{ manual.length !== 1 ? 's' : '' }}</strong> - {{ fmt(manual.reduce((s, t) => s + t.amount, 0)) }}. Likely paid on the card terminal and already in the card data.
@@ -268,8 +279,8 @@ function pdf(mode: 'payments' | 'fees'): void {
       </div>
 
       <div class="row actions">
-        <button type="button" @click="pdf('payments')">{{ c.clusterID }}_P.pdf</button>
-        <button type="button" @click="pdf('fees')">{{ c.clusterID }}_F.pdf</button>
+        <button type="button" :disabled="busy === 'pdf-payments'" @click="pdf('payments')">{{ busy === 'pdf-payments' ? 'Preparing…' : `${c.clusterID}_P.pdf` }}</button>
+        <button type="button" :disabled="busy === 'pdf-fees'" @click="pdf('fees')">{{ busy === 'pdf-fees' ? 'Preparing…' : `${c.clusterID}_F.pdf` }}</button>
         <button type="button" class="quiet" @click="editing ? (editing = false) : startEdit()">{{ editing ? 'Close editor' : 'Edit cluster' }}</button>
       </div>
 
@@ -318,8 +329,9 @@ function pdf(mode: 'payments' | 'fees'): void {
           </tbody>
         </table>
       </div>
-    </div>
+    </div></ZCollapsibleContent>
   </article>
+  </ZCollapsible>
 </template>
 
 <style scoped>

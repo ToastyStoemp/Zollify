@@ -15,7 +15,7 @@ import { clearSdk, setSdk } from './runtime';
 export default defineModule({
   id: 'tax-deadlines',
   version: '0.1.0',
-  sdk: '^0.1.0',
+  sdk: '^0.1.1',
   title: 'Tax deadlines',
   description: 'Filing and payment deadlines worked out from your tax setup, with reminders a week, two weeks or a few days ahead.',
   // Taxes are the account holder's business, not a helper's.

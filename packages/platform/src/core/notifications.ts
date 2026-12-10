@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue';
+import { isLocalMode } from '../local-mode';
 import type { AppNotification } from '@zollify/shared';
 import { isNative } from '../native';
 import { authFetch, getAccount } from '../session';
@@ -174,7 +175,7 @@ async function pushReady(): Promise<boolean> {
 
 /** Registers this device for push and gives the server its token; a tap on a push opens its page. Once per start. */
 export async function startPush(): Promise<void> {
-  if (pushStarted || !(await pushReady())) return;
+  if (isLocalMode() || pushStarted || !(await pushReady())) return;
   pushStarted = true;
   try {
     const { PushNotifications } = await pushModule();
@@ -202,7 +203,7 @@ let loading: Promise<void> | null = null;
 
 /** Fetches the list; `announce` toasts what arrived since the last fetch. */
 export function loadNotifications(announce = false): Promise<void> {
-  if (!getAccount()) return Promise.resolve();
+  if (!getAccount() || isLocalMode()) return Promise.resolve();
   loading ??= (async () => {
     try {
       const known = new Set(notifications.value.map((n) => n.id));

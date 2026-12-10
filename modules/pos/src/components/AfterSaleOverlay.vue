@@ -60,9 +60,12 @@ onMounted(() => void loadLogoSize().then((s) => (logoSize.value = s)).catch(() =
 </template>
 
 <style scoped>
-.after-sale { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: max(.5rem, env(safe-area-inset-top)) .75rem max(.5rem, env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--zfy-ink, #1a2230) 45%, transparent); }
+.after-sale { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: max(.5rem, env(safe-area-inset-top)) .75rem max(.5rem, env(safe-area-inset-bottom)); background: rgba(26, 34, 48, .45); }
 /* Bounded by the screen: the panel inside shrinks its QR to fit rather than the card scrolling. */
-.after-sale-card { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: clamp(.5rem, 2.2vh, 1.25rem); padding: clamp(1rem, 3.5vh, 2rem) clamp(1.25rem, 5vw, 2.5rem); border-radius: 18px; background: var(--zfy-surface, #fff); box-shadow: 0 20px 50px rgb(0 0 0 / .25); max-width: 100%; max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 0; overflow: hidden; }
+.after-sale-card { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: clamp(.5rem, 2.2vh, 1.25rem); padding: clamp(1rem, 3.5vh, 2rem) clamp(1.25rem, 5vw, 2.5rem); border-radius: 18px; background: var(--zfy-surface, #fff); box-shadow: 0 20px 50px rgb(0 0 0 / .25); max-width: 100%; max-height: calc(100vh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 0; overflow: hidden; }
+/* A declaration with var() or env() in it is never dropped at parse time, so a plain fallback line in front of it does nothing on a WebView that lacks color-mix() (before Chrome 111) or dvh (before 108) - the whole value turns invalid later and the property falls back to its initial value. @supports is what an old WebView does understand. */
+@supports (color: color-mix(in srgb, red 50%, blue)) { .after-sale { background: color-mix(in srgb, var(--zfy-ink, #1a2230) 45%, transparent); } }
+@supports (height: 100dvh) { .after-sale-card { max-height: calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); } }
 .after-sale-card > * { flex: none; }
 .after-sale-card > :deep(.zfy-after-sale) { flex: 0 1 auto; }
 .after-sale-card .primary { min-width: 10rem; }

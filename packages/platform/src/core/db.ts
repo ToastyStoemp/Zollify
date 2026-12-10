@@ -7,6 +7,7 @@ import type {
   Product,
   SalesEvent,
   Transaction,
+  WireOp,
 } from '@zollify/shared';
 
 /**
@@ -30,8 +31,13 @@ export interface ImageRec {
 /** An operation waiting to be pushed to the server. */
 export interface OutboxOp extends Op {
   seq?: number;
-  /** 0 = not yet pushed, 1 = acknowledged. */
-  synced: 0 | 1;
+  /**
+   * 0 = not yet pushed, 1 = acknowledged, 2 = made on this phone only
+   * (local-mode.ts): never pushed, never counted as waiting, pruned like
+   * an acknowledged op. The move to a sync account builds its upload from a
+   * snapshot of the data, not from these.
+   */
+  synced: 0 | 1 | 2;
   /** Who made the change, on a till several people share - pushed with their own token where possible. */
   userId?: string;
 }
@@ -51,6 +57,22 @@ export interface SettingRow {
   updatedAt?: number;
 }
 
+/**
+ * One op of a phone-only shop's move to a sync account (platform move/), kept
+ * until the move is done so the upload resumes where it stopped - after a
+ * dropped connection or the app being killed - and never sends anything twice
+ * with a different id. `idx` is the upload order; `sent` 1 once the server
+ * stored it (or already had it).
+ */
+export interface ImportOpRec {
+  opId: string;
+  idx: number;
+  sent: 0 | 1;
+  /** 'snapshot': the first copy of the shop; 'delta': what changed while it uploaded. */
+  part: 'snapshot' | 'delta';
+  op: WireOp;
+}
+
 export type CoreDb = Dexie & {
   products: EntityTable<Product, 'id'>;
   events: EntityTable<SalesEvent, 'id'>;
@@ -64,12 +86,36 @@ export type CoreDb = Dexie & {
   eventFiles: EntityTable<EventFileRec, 'id'>;
   ops: Dexie.Table<OutboxOp, number>;
   settings: Dexie.Table<SettingRow, string>;
+  importOps: Dexie.Table<ImportOpRec, string>;
 };
 
 const open = new Map<string, CoreDb>();
 
+/**
+ * The account whose databases this account's data lives in. Normally itself;
+ * a phone-only shop that moved to a sync account keeps its databases under
+ * its old `local-` id, and `zollify.db-alias.<server account id>` says so -
+ * the one switch the move writes, so nothing is copied. Only a local id is
+ * accepted as a target.
+ */
+export const DB_ALIAS_PREFIX = 'zollify.db-alias.';
+const aliases = new Map<string, string>();
+export function dbAccountId(accountId: string): string {
+  const known = aliases.get(accountId);
+  if (known !== undefined) return known;
+  let target = accountId;
+  try {
+    const stored = localStorage.getItem(`${DB_ALIAS_PREFIX}${accountId}`);
+    if (stored && stored.startsWith('local-')) target = stored;
+  } catch {
+    /* no storage: no alias */
+  }
+  aliases.set(accountId, target);
+  return target;
+}
+
 export function coreDbName(accountId: string): string {
-  return `zollify_${accountId.replace(/[^A-Za-z0-9_-]/g, '_')}_core`;
+  return `zollify_${dbAccountId(accountId).replace(/[^A-Za-z0-9_-]/g, '_')}_core`;
 }
 
 export function openCoreDb(accountId: string): CoreDb {
@@ -127,6 +173,9 @@ export function openCoreDb(accountId: string): CoreDb {
 
   /** v3: files attached to events (tickets, plans), cached for offline use. */
   db.version(3).stores({ eventFiles: 'id, eventId' });
+
+  /** v4: a phone-only shop's move to a sync account, op by op (ImportOpRec). Empty on every other device. */
+  db.version(4).stores({ importOps: 'opId, idx, sent' });
 
   open.set(name, db);
   return db;

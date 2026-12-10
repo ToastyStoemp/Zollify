@@ -9,6 +9,9 @@
  *   - "download" means the Android save/share sheet, via the FileShare plugin.
  */
 
+import { getSecret, setSecret } from './secure-store';
+import { isLocalMode } from './local-mode';
+
 interface CapacitorGlobal {
   Capacitor?: {
     isNativePlatform?: () => boolean;
@@ -34,8 +37,9 @@ function nativePlugin(name: string): Record<string, (...a: unknown[]) => Promise
 
 const SERVER_KEY = 'zollify.serverUrl';
 
-/** The server this device talks to; '' until the user has entered one. */
+/** The server this device talks to; '' until the user has entered one, and always on this phone only. */
 export function getServerUrl(): string {
+  if (isLocalMode()) return '';
   try {
     return localStorage.getItem(SERVER_KEY) ?? '';
   } catch {
@@ -54,29 +58,44 @@ export function setServerUrl(url: string): void {
 }
 
 // ── Refresh token on the device ─────────────────────────────────────────────
-// ponytail: localStorage; move to @capacitor/preferences (Keystore-backed) if
-// a device audit ever asks for it. The token is only ever used from this app.
+// Kept by secure-store.ts: Keystore-encrypted in an app from 6.0, localStorage
+// on the web (where it is never set - the web uses an httpOnly cookie) and in
+// an older APK. Reads are synchronous from the store's in-memory copy; callers
+// that need the stored token await secretsReady() first (see session.ts).
 
 const REFRESH_KEY = 'zollify.refreshToken';
 
 export function getStoredRefreshToken(): string | null {
-  try {
-    return localStorage.getItem(REFRESH_KEY);
-  } catch {
-    return null;
-  }
+  return getSecret(REFRESH_KEY);
 }
 
 export function storeRefreshToken(token: string | null): void {
-  try {
-    if (token) localStorage.setItem(REFRESH_KEY, token);
-    else localStorage.removeItem(REFRESH_KEY);
-  } catch {
-    /* no storage */
-  }
+  setSecret(REFRESH_KEY, token || null);
 }
 
 // ── Files ───────────────────────────────────────────────────────────────────
+
+const MAX_NAME = 100;
+
+/**
+ * A plain file name for the device: no folders, only letters, digits, space
+ * and . _ - ( ), no leading dot, at most 100 characters with the extension
+ * kept. The FileShare plugin applies the same rule (FileSharePlugin.kt
+ * safeFileName) and checks the path again, since any module can call it; this
+ * copy keeps the name the person sees the same as the one written.
+ */
+export function safeFileName(name: string): string {
+  const base = name.split('/').pop()!.split('\\').pop()!;
+  let clean = base.replace(/[^\p{L}\p{N}._() -]/gu, '_').replace(/^[. ]+/, '').replace(/[ .]+$/, '');
+  while (clean.includes('..')) clean = clean.replace(/\.\./g, '.');
+  if (!clean) clean = 'file';
+  if (clean.length > MAX_NAME) {
+    const dot = clean.lastIndexOf('.');
+    const ext = dot > 0 && clean.length - dot <= 10 ? clean.slice(dot) : '';
+    clean = clean.slice(0, MAX_NAME - ext.length) + ext;
+  }
+  return clean;
+}
 
 function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
@@ -98,8 +117,9 @@ async function toBase64(blob: Blob): Promise<string> {
 const SAVE_CHUNK = 3 * 256 * 1024;
 
 /** Hands the user a file: a download on the web, the Android save dialog in the app. */
-export async function saveFile(filename: string, content: string | Blob, mimeType: string): Promise<void> {
+export async function saveFile(name: string, content: string | Blob, mimeType: string): Promise<void> {
   const share = nativePlugin('FileShare');
+  const filename = share ? safeFileName(name) : name;
   // A large file (a backup with every photo) goes to the device in pieces: as
   // one base64 string it can take more memory than the app has.
   if (share?.beginSave && typeof content !== 'string' && content.size > SAVE_CHUNK) {
@@ -129,13 +149,76 @@ export async function saveFile(filename: string, content: string | Blob, mimeTyp
   downloadBlob(filename, typeof content === 'string' ? new Blob([content], { type: mimeType }) : content);
 }
 
+/** Somewhere a file is written to piece by piece, as it arrives. */
+export interface FileSink {
+  write(bytes: Uint8Array): Promise<void>;
+  /** The file is complete: keep it. */
+  close(): Promise<void>;
+  /** Something failed: leave no half file behind. */
+  abort(): Promise<void>;
+}
+
+/** In the app: pieces go straight to the file the user picked, so the whole never sits in the WebView's memory. */
+function deviceSink(share: NonNullable<ReturnType<typeof nativePlugin>>): FileSink {
+  let held: Uint8Array[] = [];
+  let heldBytes = 0;
+  // One bridge call per SAVE_CHUNK, not per network packet.
+  const flush = async (): Promise<void> => {
+    if (!heldBytes) return;
+    const blob = new Blob(held as BlobPart[]);
+    held = [];
+    heldBytes = 0;
+    for (let at = 0; at < blob.size; at += SAVE_CHUNK) await share.writeChunk!({ data: await toBase64(blob.slice(at, at + SAVE_CHUNK)) });
+  };
+  return {
+    write: async (bytes) => {
+      held.push(bytes);
+      heldBytes += bytes.length;
+      if (heldBytes >= SAVE_CHUNK) await flush();
+    },
+    close: async () => {
+      await flush();
+      await share.endSave!();
+    },
+    abort: async () => void (await share.abortSave?.().catch(() => undefined)),
+  };
+}
+
+/** In a browser, and in an app without chunked saving: the pieces are gathered and handed over as one file. */
+function gatheringSink(filename: string, mimeType: string): FileSink {
+  const parts: Uint8Array[] = [];
+  return {
+    write: async (bytes) => void parts.push(bytes),
+    close: () => saveFile(filename, new Blob(parts as BlobPart[], { type: mimeType }), mimeType),
+    abort: async () => void parts.splice(0),
+  };
+}
+
+/**
+ * Opens a file to save a download into while it arrives. In the app the save
+ * dialog comes first; null means the user cancelled it.
+ */
+export async function openFileSink(filename: string, mimeType: string): Promise<FileSink | null> {
+  const share = nativePlugin('FileShare');
+  if (!share?.beginSave || !share.writeChunk || !share.endSave) return gatheringSink(filename, mimeType);
+  let opened: { opened?: boolean };
+  try {
+    // A plain, safe name, like everything else handed to the FileShare plugin.
+    opened = (await share.beginSave({ filename: safeFileName(filename), mimeType })) as { opened?: boolean };
+  } catch {
+    return gatheringSink(filename, mimeType); // an app without chunked saving
+  }
+  return opened.opened ? deviceSink(share) : null;
+}
+
 /**
  * Opens a document for reading or printing: a new tab on the web, the
  * device's own viewer in the app. Returns false when the web tab was blocked
  * so the caller can show the content inline instead.
  */
-export async function openDocument(filename: string, content: string, mimeType = 'text/html;charset=utf-8'): Promise<boolean> {
+export async function openDocument(name: string, content: string, mimeType = 'text/html;charset=utf-8'): Promise<boolean> {
   const share = nativePlugin('FileShare');
+  const filename = safeFileName(name);
   if (share?.openFile) {
     // Android picks a viewer by the bare type; a charset parameter matches
     // nothing but a plain-text editor, which shows the markup as text.
@@ -158,8 +241,9 @@ export async function openDocument(filename: string, content: string, mimeType =
  * new tab on the web, the Android viewer in the app. Falls back to saving it
  * when nothing can show it, and returns false only if a web tab was blocked.
  */
-export async function openFileBlob(filename: string, blob: Blob, mimeType: string): Promise<boolean> {
+export async function openFileBlob(name: string, blob: Blob, mimeType: string): Promise<boolean> {
   const share = nativePlugin('FileShare');
+  const filename = safeFileName(name);
   if (share?.openFile) {
     const body = { filename, content: await toBase64(blob), mimeType, encoding: 'base64' };
     try {
@@ -173,6 +257,21 @@ export async function openFileBlob(filename: string, blob: Blob, mimeType: strin
   const win = window.open(url, '_blank');
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   return Boolean(win);
+}
+
+/**
+ * Deletes the files handed to other apps (receipts, exports, tickets) from the
+ * app's cache. An APK before 6.0 has no such call: its files stay in the
+ * cache until Android clears it, as before.
+ */
+export async function clearSharedFiles(): Promise<void> {
+  const share = nativePlugin('FileShare');
+  if (!share?.clearShared) return;
+  try {
+    await share.clearShared();
+  } catch {
+    /* best effort: the cache is Android's to clear in the end */
+  }
 }
 
 /**

@@ -161,6 +161,9 @@ instead of a rewrite. It is enforced in review, so it belongs in every PR.
 
 *Selling*
 - Cart with variants, automatic discount rules and a manual override.
+- Tags on products and variants ("A3", "Deskmat"): a discount on a tag covers
+  every item that carries it, so a new product joins a deal when it is tagged.
+  The catalogue recognises a tag from a variant's name and fills it in.
 - Receipts, printed to a thermal printer or through the browser.
 - History with per-currency totals, reverts and CSV export.
 - Cash up: expected vs counted, with a signed difference.
@@ -675,6 +678,21 @@ serving the built shell. See *Deploying on a VPS* below.
 
 *Android shell* - `android/`, three flavours, self-update for compat/full via
 `/api/updates/*`; see `.github/workflows/android.yml`.
+
+*Oldest browser* - Chrome or Android System WebView 89. The APK installs from
+Android 7 (minSdk 24), but what runs the app is the device's WebView, and on a
+device without the Play Store that can be far older than the Android version
+suggests. What sets the number is import maps (89), which runtime modules
+resolve the shell through and nothing can stand in for. Both Vite builds
+target `chrome89`, so newer syntax is rewritten rather than shipped, and
+`apps/web/src/compat.ts` fills in the newer calls the code makes
+(`crypto.randomUUID` and `.at()` from 92, `Object.hasOwn` from 93) - write
+anything else so it runs on 89 rather than adding a fill. A device below the
+floor - or one where the app fails to mount for any other reason - gets a
+plain notice instead of a blank screen, from
+`apps/web/public/webview-check.js`; keep its `MIN_CHROME` and the two build
+targets in step. In CSS, `:has()` (105), `dvh` (108) and `color-mix()` (111)
+are used only where the page still works without them.
 
 **Not built:**
 

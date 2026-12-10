@@ -1,24 +1,37 @@
-import { authFetch } from '../session';
+import { authFetch, withTimeout, type ServerRequest } from '../session';
+import { isLocalMode } from '../local-mode';
 
 /**
  * Free, keyless exchange-rate lookup - ported from ZollTool. Only ever
  * prefills a convention's rate; nothing applies it without the seller
  * seeing the number first.
  */
-export async function fetchExchangeRate(base: string, target: string): Promise<number | null> {
+export async function fetchExchangeRate(base: string, target: string, signal?: AbortSignal): Promise<number | null> {
   const from = base.trim().toUpperCase();
   const to = target.trim().toUpperCase();
   if (!from || !to) return null;
+  // On this phone only the app contacts nobody: the event's own rate, or the last one kept, is used.
+  if (isLocalMode()) return null;
   try {
-    const res = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(from)}`);
-    if (!res.ok) return null;
-    const data = (await res.json()) as { rates?: Record<string, unknown> };
-    const rate = data.rates?.[to];
-    return typeof rate === 'number' && Number.isFinite(rate) ? rate : null;
+    // A stalled connection never fails by itself: without a limit this waited for as long as the browser let it.
+    return await withTimeout(RATE_LOOKUP_TIMEOUT_MS, signal, async (limit) => {
+      const res = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(from)}`, { signal: limit });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { rates?: Record<string, unknown> };
+      const rate = data.rates?.[to];
+      return typeof rate === 'number' && Number.isFinite(rate) ? rate : null;
+    });
   } catch {
     return null;
   }
 }
+
+/**
+ * How long one rate lookup may take. A rate is only ever a convenience - the
+ * till works from the last one it kept - so it gives up long before a person
+ * would notice it was still trying.
+ */
+export const RATE_LOOKUP_TIMEOUT_MS = 4000;
 
 /**
  * Real historical day rates - for converting what was actually collected in
@@ -63,9 +76,10 @@ function writeFxCache(key: string, rate: number): void {
  * has no rate is simply absent from the result map; callers should fall
  * back gracefully rather than treat that as an error. Dates already settled
  * in localStorage are served from there without a round trip; the rest go
- * in one request to `/api/fx/rates`.
+ * in one request to `/api/fx/rates`; `request` can shorten how long that one
+ * may take (History is content to wait, the till is not).
  */
-export async function fetchHistoricalRates(base: string, target: string, dates: string[]): Promise<Map<string, number>> {
+export async function fetchHistoricalRates(base: string, target: string, dates: string[], request: ServerRequest = {}): Promise<Map<string, number>> {
   const from = base.trim().toUpperCase();
   const to = target.trim().toUpperCase();
   const result = new Map<string, number>();
@@ -86,7 +100,7 @@ export async function fetchHistoricalRates(base: string, target: string, dates: 
 
   try {
     const query = new URLSearchParams({ from, to, dates: missing.join(',') });
-    const body = (await authFetch(`/fx/rates?${query}`)) as { rates?: Record<string, unknown> };
+    const body = (await authFetch(`/fx/rates?${query}`, request)) as { rates?: Record<string, unknown> };
     for (const [date, rate] of Object.entries(body.rates ?? {})) {
       if (typeof rate !== 'number' || !Number.isFinite(rate)) continue;
       result.set(date, rate);
@@ -110,35 +124,56 @@ export async function fetchHistoricalRate(base: string, target: string, date: st
  * first, then the keyless lookup above. A booth is often offline, so the last
  * rate fetched is kept per pair and served when neither answers; `at` says how
  * old it is so the till can show it.
+ *
+ * Both tries are limited (see freshRate): on a stalled connection this answers
+ * with the kept rate within LATEST_RATE_TIMEOUT_MS instead of hanging.
  */
+// POS reads this key too (modules/pos/src/lib/day-rate.ts), to start from the rate an older shell kept.
 const FX_LATEST_PREFIX = 'zollify.fxlatest.';
+/** The longest fetchLatestRate waits on the network before it falls back to the kept rate. */
+export const LATEST_RATE_TIMEOUT_MS = 2 * RATE_LOOKUP_TIMEOUT_MS;
 
-export async function fetchLatestRate(base: string, target: string): Promise<{ rate: number; at: number } | null> {
+type DatedRate = { rate: number; at: number };
+
+/**
+ * Today's rate from the network, or null. One limit covers everything each
+ * try waits on - the token refresh a request may wait for first included.
+ */
+async function freshRate(from: string, to: string): Promise<number | null> {
+  const today = new Date().toISOString().slice(0, 10);
+  const ours = await withTimeout(RATE_LOOKUP_TIMEOUT_MS, null, async (signal) => (await fetchHistoricalRates(from, to, [today], { signal, timeoutMs: RATE_LOOKUP_TIMEOUT_MS })).get(today) ?? null).catch(() => null);
+  return ours ?? (await fetchExchangeRate(from, to));
+}
+
+function readKeptRate(key: string): DatedRate | null {
+  try {
+    const raw = localStorage.getItem(key);
+    const kept = raw ? (JSON.parse(raw) as { rate?: unknown; at?: unknown }) : null;
+    if (kept && typeof kept.rate === 'number' && Number.isFinite(kept.rate) && typeof kept.at === 'number') return { rate: kept.rate, at: kept.at };
+  } catch {
+    /* storage blocked or the entry is damaged - as if nothing was kept */
+  }
+  return null;
+}
+
+function keepRate(key: string, rate: DatedRate): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(rate));
+  } catch {
+    /* storage blocked - just no offline fallback */
+  }
+}
+
+export async function fetchLatestRate(base: string, target: string): Promise<DatedRate | null> {
   const from = base.trim().toUpperCase();
   const to = target.trim().toUpperCase();
   if (!from || !to) return null;
   if (from === to) return { rate: 1, at: Date.now() };
 
   const key = `${FX_LATEST_PREFIX}${from}:${to}`;
-  const today = new Date().toISOString().slice(0, 10);
-  const rate = (await fetchHistoricalRates(from, to, [today])).get(today) ?? (await fetchExchangeRate(from, to));
-  if (rate != null) {
-    const fresh = { rate, at: Date.now() };
-    try {
-      localStorage.setItem(key, JSON.stringify(fresh));
-    } catch {
-      /* storage blocked - just no offline fallback */
-    }
-    return fresh;
-  }
-  try {
-    const raw = localStorage.getItem(key);
-    const cached = raw ? (JSON.parse(raw) as { rate?: unknown; at?: unknown }) : null;
-    if (cached && typeof cached.rate === 'number' && Number.isFinite(cached.rate) && typeof cached.at === 'number') {
-      return { rate: cached.rate, at: cached.at };
-    }
-  } catch {
-    /* fall through */
-  }
-  return null;
+  const rate = await freshRate(from, to);
+  if (rate == null) return readKeptRate(key);
+  const fresh = { rate, at: Date.now() };
+  keepRate(key, fresh);
+  return fresh;
 }

@@ -109,14 +109,22 @@ export function guessFromDevice(): { code: string; name: string; currency: strin
   return code && name ? { code, name, currency: currencyOf(code) } : null;
 }
 
-/** UTC offset of a zone at a moment, in minutes; null for a zone this runtime does not know. */
+/**
+ * UTC offset of a zone at a moment, in minutes; null for a zone this runtime does not know.
+ *
+ * Read off the zone's wall clock: what it shows, taken as if it were UTC, is
+ * ahead of the real moment by exactly the offset. Asking the formatter for the
+ * offset itself (`timeZoneName: 'longOffset'`) is shorter but throws before
+ * Chrome 95, which left every country's zone unknown on an older WebView.
+ */
 function offsetOf(zone: string, at: number): number | null {
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' }).formatToParts(at);
-    const name = parts.find((p) => p.type === 'timeZoneName')?.value ?? '';
-    const m = /GMT([+-])(\d{2}):?(\d{2})?/.exec(name);
-    if (!m) return name === 'GMT' ? 0 : null;
-    return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] ?? 0));
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(at);
+    const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value);
+    // % 24: some engines write midnight as hour 24 whatever the hour cycle asked for.
+    const wallClockAsUtc = Date.UTC(part('year'), part('month') - 1, part('day'), part('hour') % 24, part('minute'), part('second'));
+    const offset = Math.round((wallClockAsUtc - at) / 60_000);
+    return Number.isFinite(offset) ? offset : null;
   } catch {
     return null;
   }

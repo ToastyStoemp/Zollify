@@ -2,7 +2,8 @@ import { gzipSync } from 'node:zlib';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { PushRequestSchema, SYNC_PUSH_MAX_BYTES, isStaffOp, isTeamSetting, type PullResponse, type PushResponse, type ServerOp, type WireOp } from '@zollify/shared';
+import { PushRequestSchema, SERVER_ONLY_OP_TYPES, SYNC_PUSH_MAX_BYTES, isStaffOp, isTeamSetting, type PullResponse, type PushResponse, type ServerOp, type WireOp } from '@zollify/shared';
+import { REDACT_OP_TYPE, appendIncomingRedaction, redactIncomingSale } from '../redaction';
 import type { JwtClaims } from '../auth';
 import { bumpMetric, touchDevice } from '../db';
 import { parseDevice } from '../session-info';
@@ -38,6 +39,87 @@ export function appendOps(db: Database.Database, rooms: Rooms, accountId: string
   return ops.length;
 }
 
+/** What storing a batch of ops did. */
+export interface StoredOps {
+  accepted: number;
+  /** Sales among the accepted ops, for the metrics. */
+  txCount: number;
+  /** Ops the server did not have yet, as they were stored (a redacted sale without the name). */
+  fresh: WireOp[];
+  /** Op ids `mayStore` turned away. */
+  skipped: string[];
+  latestSeq: number;
+}
+
+/**
+ * The one way a device's ops go into an account's log: a sync push, and a
+ * phone-only shop moving in (routes/sync-import.ts). Call it inside a
+ * transaction. An op the log has already is passed over (its id is unique),
+ * so a batch sent twice stores nothing the second time; a sale naming
+ * someone erased since is stored without them.
+ */
+export function opStore(db: Database.Database): {
+  store(accountId: string, ops: WireOp[], mayStore?: (op: WireOp) => boolean): StoredOps;
+  latestSeq(accountId: string): number;
+} {
+  const insertOp = db.prepare(
+    `INSERT OR IGNORE INTO ops (accountId, seq, opId, deviceId, ts, type, payload, receivedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const maxSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM ops WHERE accountId = ?');
+  // Clearing test data: the test ops made up to then go from the log for good, as on every device.
+  const dropTestOps = db.prepare(
+    `DELETE FROM ops WHERE accountId = ? AND type IN ('tx.test.create', 'tx.test.revert', 'tx.test.end')
+       AND COALESCE(json_extract(payload, '$.timestamp'), json_extract(payload, '$.revertedAt'), json_extract(payload, '$.at'), 0) <= ?`,
+  );
+  const latestSeq = (accountId: string): number => (maxSeq.get(accountId) as { m: number }).m;
+  return {
+    latestSeq,
+    store(accountId, ops, mayStore) {
+      let seq = latestSeq(accountId);
+      let accepted = 0;
+      let txCount = 0;
+      const fresh: WireOp[] = [];
+      const skipped: string[] = [];
+      for (const op of ops) {
+        if (mayStore && !mayStore(op)) {
+          skipped.push(op.opId);
+          continue;
+        }
+        // A sale naming someone erased since (the till was offline, or runs an older build) is stored without them.
+        const incoming = redactIncomingSale(db, accountId, op.type, op.payload);
+        const r = insertOp.run(accountId, seq + 1, op.opId, op.deviceId, op.ts, op.type, JSON.stringify(incoming.payload ?? null), Date.now());
+        if (r.changes > 0) {
+          seq++;
+          accepted++;
+          // Modules (webhooks, the bell) hear the sale as it was stored, not as it was sent.
+          fresh.push(incoming.redact ? { ...op, payload: incoming.payload } : op);
+          if (incoming.redact) {
+            // The sending device still holds the name: this op makes it rewrite its own copy.
+            appendIncomingRedaction(db, accountId, incoming.redact);
+            seq++;
+          }
+          if (op.type === 'tx.create') txCount++;
+          if (op.type === 'tx.test.clear') {
+            const at = (op.payload as { at?: unknown } | null)?.at;
+            if (typeof at === 'number') dropTestOps.run(accountId, at);
+          }
+        }
+      }
+      return { accepted, txCount, fresh, skipped, latestSeq: seq };
+    },
+  };
+}
+
+/** The plain answer a device gets while a phone-only shop is moving into its account. */
+export const IMPORT_LOCK_MESSAGE =
+  'This account is being filled from a phone that is moving its shop here. Changes from this device wait and are sent once the move is finished.';
+
+/** True while a move into the account is under way (routes/sync-import.ts): every other device's push waits. */
+export function importUnderWay(db: Database.Database, accountId: string): boolean {
+  return !!db.prepare("SELECT 1 FROM sync_imports WHERE accountId = ? AND status = 'importing'").get(accountId);
+}
+
 export function registerSyncRoutes(
   app: FastifyInstance,
   db: Database.Database,
@@ -45,11 +127,7 @@ export function registerSyncRoutes(
   onOps: (accountId: string, ops: WireOp[]) => void = () => {},
   problems?: ModuleProblems,
 ): void {
-  const insertOp = db.prepare(
-    `INSERT OR IGNORE INTO ops (accountId, seq, opId, deviceId, ts, type, payload, receivedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const maxSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM ops WHERE accountId = ?');
+  const log = opStore(db);
 
   // Per-user event restriction (server-enforced isolation for a "helper" member).
   const getAllowedEvents = db.prepare('SELECT allowedEventIds FROM users WHERE id = ?');
@@ -71,11 +149,6 @@ export function registerSyncRoutes(
   // Catalog + account config that every seller needs regardless of event.
   const GLOBAL_TYPES = new Set(['product.upsert', 'product.delete', 'product.merge', 'discount.upsert', 'discount.delete', 'image.meta', 'setting.upsert']);
   const TEST_TYPES = new Set(['tx.test.create', 'tx.test.revert', 'tx.test.end', 'tx.test.clear']);
-  // Clearing test data: the test ops made up to then go from the log for good, as on every device.
-  const dropTestOps = db.prepare(
-    `DELETE FROM ops WHERE accountId = ? AND type IN ('tx.test.create', 'tx.test.revert', 'tx.test.end')
-       AND COALESCE(json_extract(payload, '$.timestamp'), json_extract(payload, '$.revertedAt'), json_extract(payload, '$.at'), 0) <= ?`,
-  );
   const eventIdOf = (op: { type: string; payload: unknown }): string | undefined => {
     const p = op.payload as Record<string, unknown> | null;
     if (!p) return undefined;
@@ -124,6 +197,9 @@ export function registerSyncRoutes(
     const parsed = PushRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid push' });
     const { deviceId, deviceName, flavor, ops: rawOps } = parsed.data;
+    // A phone-only shop is moving into this account: nothing else goes in until it is done.
+    // Refused (not dropped), so the outbox keeps the ops and sends them once the move is committed.
+    if (importUnderWay(db, claims.accountId)) return reply.code(423).send({ error: IMPORT_LOCK_MESSAGE });
 
     // Restricted "helper" members may only write sales/stock for their events.
     // Disallowed ops are DROPPED (not stored), never rejected with 403 - a 403
@@ -134,44 +210,23 @@ export function registerSyncRoutes(
     // and team settings (see TEAM_SETTING_PREFIX). The catalogue, prices,
     // discounts, events and other settings are the owner's and admins'. Their
     // screens already hide those; this is the guarantee.
-    const refused: string[] = staff ? rawOps.filter((op) => !isStaffOp(op)).map((op) => op.opId) : [];
-    const ops = (staff ? rawOps.filter(isStaffOp) : rawOps).map((op) => stampSeller(db, op, claims, staff, deviceId));
+    // A redaction is the server's to write (redaction.ts): from a device it is refused, whoever is signed in.
+    const mayPush = (op: WireOp): boolean => !SERVER_ONLY_OP_TYPES.includes(op.type) && (!staff || isStaffOp(op));
+    const refused: string[] = rawOps.filter((op) => !mayPush(op)).map((op) => op.opId);
+    const ops = rawOps.filter(mayPush).map((op) => stampSeller(db, op, claims, staff, deviceId));
 
-    let accepted = 0;
     let txCount = 0;
     /** Ops the server did not have yet: what onOps hears, so a retried push is never announced twice. */
-    const fresh: typeof ops = [];
+    let fresh: WireOp[] = [];
     const result = db.transaction((): PushResponse => {
-      let seq = (maxSeq.get(claims.accountId) as { m: number }).m;
-      for (const op of ops) {
-        if (allowed && !opWritable(claims.accountId, allowed, op)) {
-          refused.push(op.opId);
-          continue;
-        }
-        const r = insertOp.run(
-          claims.accountId,
-          seq + 1,
-          op.opId,
-          op.deviceId,
-          op.ts,
-          op.type,
-          JSON.stringify(op.payload ?? null),
-          Date.now(),
-        );
-        if (r.changes > 0) {
-          seq++;
-          accepted++;
-          fresh.push(op);
-          if (op.type === 'tx.create') txCount++;
-          if (op.type === 'tx.test.clear') {
-            const at = (op.payload as { at?: unknown } | null)?.at;
-            if (typeof at === 'number') dropTestOps.run(claims.accountId, at);
-          }
-        }
-      }
+      const stored = log.store(claims.accountId, ops, allowed ? (op) => opWritable(claims.accountId, allowed, op) : undefined);
+      refused.push(...stored.skipped);
+      txCount = stored.txCount;
+      fresh = stored.fresh;
       touchDevice(db, deviceId, claims.accountId, claims.sub, deviceName ?? null, flavor ?? null, Date.now(), parseDevice(req.headers['user-agent']));
-      return { accepted, duplicates: rawOps.length - accepted - refused.length, latestSeq: seq, ...(refused.length ? { refused } : {}) };
+      return { accepted: stored.accepted, duplicates: rawOps.length - stored.accepted - refused.length, latestSeq: stored.latestSeq, ...(refused.length ? { refused } : {}) };
     })();
+    const accepted = result.accepted;
 
     if (refused.length) req.log.warn({ userId: claims.sub, dropped: refused.length }, 'dropped ops outside what this user may change');
 
@@ -235,16 +290,45 @@ export function registerSyncRoutes(
       payload: JSON.parse(r.payload),
     }));
     // Server-enforced isolation: a restricted user only receives the catalog +
-    // their one event's data. Safe with the client cursor, which advances toward
-    // latestSeq and treats a filtered-empty page as "caught up".
+    // their events' data. A page can filter down to nothing while readable ops
+    // still lie further on, which is why the response says how far it looked.
     const allowed = restrictionFor(claims.sub);
     if (allowed) ops = ops.filter((op) => opReadable(claims.accountId, allowed, op));
 
-    const latestSeq = (maxSeq.get(claims.accountId) as { m: number }).m;
+    const latestSeq = log.latestSeq(claims.accountId);
     const epoch = (getEpoch.get(claims.accountId) as { syncEpoch?: number } | undefined)?.syncEpoch ?? 0;
-    const response: PullResponse = { ops, latestSeq, epoch, ...(skipDevice && rows.length < limit ? { caughtUp: true } : {}) };
+    // A short page means the select ran off the end of the log; a full one
+    // only vouches for the rows it read, whatever the filter left of them.
+    const reachedTail = rows.length < limit;
+    const scannedTo = reachedTail ? latestSeq : rows[rows.length - 1]!.seq;
+    const response: PullResponse = { ops, latestSeq, epoch, scannedTo, ...(skipDevice && reachedTail ? { caughtUp: true } : {}) };
     return sendJson(req.headers['accept-encoding'], reply, response);
   });
+
+  /**
+   * Every redaction made for the account so far. A device applies them from
+   * its pull like any op - but a build from before redactions skipped them and
+   * moved its cursor on. Once updated it asks here, one time, and catches up.
+   * A helper limited to some events gets only those events' redactions.
+   */
+  app.get('/api/sync/redactions', { preHandler: app.authenticate }, async (req, reply) => {
+    const claims = req.user as JwtClaims;
+    const allowed = restrictionFor(claims.sub);
+    const ops = redactionOps(db, claims.accountId).filter((op) => !allowed || opReadable(claims.accountId, allowed, op));
+    return sendJson(req.headers['accept-encoding'], reply, { ops });
+  });
+}
+
+/** Every redaction of the account, oldest first, as the ops a pull would have carried. */
+function redactionOps(db: Database.Database, accountId: string): ServerOp[] {
+  const rows = db.prepare('SELECT seq, opId, deviceId, ts, payload FROM ops WHERE accountId = ? AND type = ? ORDER BY seq').all(accountId, REDACT_OP_TYPE) as {
+    seq: number;
+    opId: string;
+    deviceId: string;
+    ts: number;
+    payload: string;
+  }[];
+  return rows.map((r) => ({ serverSeq: r.seq, opId: r.opId, deviceId: r.deviceId, ts: r.ts, type: REDACT_OP_TYPE, payload: JSON.parse(r.payload) }));
 }
 
 const emailOf = (db: Database.Database, userId: string): string | null =>

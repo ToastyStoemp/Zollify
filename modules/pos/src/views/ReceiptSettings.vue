@@ -4,7 +4,7 @@ import { EMPTY_RECEIPT_SOCIALS, checkPickedFile, receiptFooterLinks, type Receip
 import { CountryPicker } from '@zollify/ui';
 import { LOGO_SIZES, asLogoSize, sizePrintLogo, type LogoSize, RECEIPT_FIELD_DEFAULTS, receiptFields, type ReceiptField, LOGO_MAX_PX, RECEIPT_KEYS, buildReceiptLines, processLogoFile, processLogoForScreen, withProfileFallback, type ArtistInfo, type ReceiptLine } from '../receipt';
 import { getSetting, setSetting } from '../lib/settings';
-import { sdk } from '../runtime';
+import { NEEDS_SYNC_ACCOUNT, localOnly, sdk } from '../runtime';
 import { pushBranding, pushReceiptToggles, serverSocials } from '../lib/branding';
 import { receiptQrPng } from '../lib/after-sale';
 import ReceiptPreview from '../components/ReceiptPreview.vue';
@@ -64,7 +64,7 @@ onMounted(async () => {
     artist.vatNumbers = (stored.vatNumbers ?? []).map((v) => ({ country: v.country ?? '', vatNumber: v.vatNumber ?? '' }));
     footerText.value = (await getSetting<string>(RECEIPT_KEYS.footerText)) ?? '';
     autoPrint.value = (await getSetting<boolean>(RECEIPT_KEYS.autoPrint)) ?? false;
-    printQr.value = (await getSetting<boolean>(RECEIPT_KEYS.printQr)) ?? true;
+    printQr.value = !localOnly() && ((await getSetting<boolean>(RECEIPT_KEYS.printQr)) ?? true);
     compactPrint.value = (await getSetting<boolean>(RECEIPT_KEYS.compactPrint)) ?? true;
     Object.assign(fields, receiptFields(await getSetting(RECEIPT_KEYS.fields)));
     sampleQrB64.value = (await receiptQrPng('SAMPLEsampleSAMPLE0000')) ?? '';
@@ -115,6 +115,8 @@ async function clearLogo(): Promise<void> {
  * failing to share them never undoes the local save.
  */
 async function shareBranding(patch: { logo?: string | null; footer?: string | null }): Promise<void> {
+  // On this phone only the logo and footer live on the phone; there is no online receipt to share them with.
+  if (localOnly()) return;
   try {
     await pushBranding(patch);
   } catch {
@@ -125,7 +127,7 @@ async function shareBranding(patch: { logo?: string | null; footer?: string | nu
 /** The links as the business profile has them, for the summary under the switches. */
 const profileLinks = computed(() => receiptFooterLinks({ ...EMPTY_RECEIPT_SOCIALS, ...sdk().account()?.profile.links }));
 
-/** Account-level, so saved on the server rather than per device. */
+/** Account-level, so saved on the server rather than per device (on this phone only: on the phone). */
 async function saveSocials(): Promise<void> {
   error.value = null;
   try {
@@ -220,9 +222,9 @@ const previewLines = computed<ReceiptLine[]>(() =>
 
         <label><span>Footer text</span><textarea v-model="footerText" rows="2" placeholder="Thanks for visiting! No returns on prints."></textarea></label>
         <label class="inline"><input v-model="autoPrint" type="checkbox" /><span>Print automatically after each sale</span></label>
-        <label class="inline"><input v-model="printQr" type="checkbox" /><span>Print a QR code for the customer's online receipt</span></label>
+        <label class="inline"><input v-model="printQr" type="checkbox" :disabled="localOnly()" /><span>Print a QR code for the customer's online receipt<template v-if="localOnly()"> - {{ NEEDS_SYNC_ACCOUNT.toLowerCase() }}: an online receipt lives on a server</template></span></label>
         <label class="inline"><input v-model="compactPrint" type="checkbox" /><span>Compact printing on the Carbon - rows close together, shorter receipts. Switch off if text prints faint.</span></label>
-        <p class="hint">The footer text and logo also appear on the online receipt and customer displays.</p>
+        <p class="hint">{{ localOnly() ? 'The footer text and logo are kept on this phone and printed on its receipts.' : 'The footer text and logo also appear on the online receipt and customer displays.' }}</p>
         <button type="submit" class="primary">Save</button>
         <p v-if="saved" class="ok" role="status">Saved.</p>
 
@@ -236,7 +238,7 @@ const previewLines = computed<ReceiptLine[]>(() =>
             <li v-for="l in profileLinks" :key="l.label"><strong>{{ l.label }}</strong> {{ l.url }}</li>
           </ul>
           <p v-else class="hint">No links yet. They appear under the online receipt once you add some.</p>
-          <label class="inline"><input v-model="socials.showEvents" type="checkbox" /><span>List my next 3 public events on the online receipt (needs the published Public events page)</span></label>
+          <label v-if="!localOnly()" class="inline"><input v-model="socials.showEvents" type="checkbox" /><span>List my next 3 public events on the online receipt (needs the published Public events page)</span></label>
           <label class="inline"><input v-model="socials.showOnPrint" type="checkbox" /><span>Also print the links as text on the paper receipt</span></label>
           <button type="button" class="primary" @click="saveSocials">Save</button>
           <p v-if="socialsSaved" class="ok" role="status">Saved.</p>

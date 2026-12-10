@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { roleAtLeast, type NavGroup, type Role } from '@zollify/sdk';
+import { roleAtLeast } from '@zollify/sdk';
+import { CORE_NAV, buildSections, placeModuleEntry, sectionOf, type NavEntry, type NavSection } from './lib/nav';
 import {
   authFetch,
   currentAccount,
@@ -9,6 +10,7 @@ import {
   visibleEvents,
   loadNotifications,
   lockTill,
+  localMode,
   tillLocked,
   canLockTill,
   markNotificationsRead,
@@ -22,14 +24,20 @@ import {
   syncProgress,
   syncState,
   toasts,
+  updateOffer,
   type Toast,
 } from '@zollify/platform';
 import { booted, contributions, events, signOutAndReload } from './boot';
 import { openProblemErrors, refreshProblemCount } from './lib/problems';
+import { appLock } from './lib/app-lock-state';
+// A phone-only shop's app lock: its screen loads only on a phone that uses it.
+const LocalLockScreen = defineAsyncComponent(() => import('./views/LocalLockScreen.vue'));
 import ConfirmDialog from './views/ConfirmDialog.vue';
 import LockScreen from './views/LockScreen.vue';
 import FeedbackDialog from './components/FeedbackDialog.vue';
-import { Icon, ModalShell } from '@zollify/ui';
+import UpdateBanner from './components/UpdateBanner.vue';
+import GoToSearch from './components/GoToSearch.vue';
+import { Icon, ModalShell, ZSheet } from '@zollify/ui';
 import { isStore, sellsAt, type AppNotification } from '@zollify/shared';
 
 const account = currentAccount;
@@ -42,13 +50,14 @@ const build = typeof __ZOLLIFY_VERSION__ === 'string' ? __ZOLLIFY_VERSION__ : 'd
 const feedbackOpen = ref(false);
 const discordUrl = ref<string | null>(null);
 onMounted(async () => {
+  if (localMode.value) return;
   try {
     discordUrl.value = ((await authFetch('/support')) as { discordUrl: string | null }).discordUrl;
   } catch {
     /* no link offline - the button just stays away */
   }
 });
-const settingUp = computed(() => route.name === 'welcome' || route.meta.bare === true);
+const settingUp = computed(() => route.name === 'welcome' || route.name === 'local-setup' || route.meta.bare === true);
 
 function runToastAction(toast: Toast) {
   toast.action?.onClick();
@@ -56,74 +65,52 @@ function runToastAction(toast: Toast) {
   if (i >= 0) toasts.splice(i, 1);
 }
 
-type Group = NavGroup | 'addons';
-interface Entry { routeName: string; label: string; icon: string; group: Group; order: number; minRole?: Role }
-
 /**
  * Laid out the way a shop admin is: a short list of top-level sections, each
  * with an icon, and the section you are in unfolds its pages underneath. A
  * module's screen sits inside the section for the job it belongs to; the
- * seller never sees the word "module".
+ * seller never sees the word "module". Sections and placement: lib/nav.ts.
  */
-const SECTIONS: { id: Group; icon: string; label?: string }[] = [
-  { id: 'selling', icon: 'shopping-cart' },
-  { id: 'stock', icon: 'package' },
-  { id: 'events', icon: 'calendar' },
-  { id: 'stores', icon: 'store' },
-  // Several unrelated module pages share this one; it keeps its own name rather than
-  // taking its first page's, which once made the whole section read "Costs".
-  { id: 'books', icon: 'book', label: 'Books' },
-  { id: 'suppliers', icon: 'truck' },
-  { id: 'addons', icon: 'puzzle' },
-];
-
-const coreNav: Entry[] = [
-  { routeName: 'history', label: 'History', icon: 'clock', group: 'selling', order: 110 },
-  { routeName: 'cashup', label: 'Cash up', icon: 'banknote', group: 'selling', order: 115 },
-  { routeName: 'catalog', label: 'Products', icon: 'package', group: 'stock', order: 20 },
-  { routeName: 'stock', label: 'Inventory', icon: 'layers', group: 'stock', order: 25 },
-  { routeName: 'discounts', label: 'Discounts', icon: 'tag', group: 'stock', order: 30, minRole: 'admin' },
-  { routeName: 'events', label: 'Events', icon: 'calendar', group: 'events', order: 10 },
-  // Heads the Stores section, above the consignment pages (200+).
-  { routeName: 'stores', label: 'Stores', icon: 'store', group: 'stores', order: 10 },
-];
-
-interface Section { id: Group; icon: string; head: Entry; /** What the sidebar calls it. */ title: string; /** Listed under the title in the sidebar. */ children: Entry[]; /** Every page, once - for the phone's chip row. */ pages: Entry[] }
-
-/**
- * Each section's first page is the section itself: clicking "Selling" opens
- * the till, and History and Cash up hang below it. A section with one page is
- * just that page.
- */
-const allNav = computed<Entry[]>(() => {
+const allNav = computed<NavEntry[]>(() => {
   const acct = account.value;
   if (!acct) return [];
   // Events and Stores show for what the account runs (asked at setup).
   const runs = sellsAt(acct.profile, visibleEvents.value.some((e) => isStore(e) && !e.deletedAt));
-  const mine = coreNav.filter(
+  const mine = CORE_NAV.filter(
     (e) => (!e.minRole || roleAtLeast(acct.role, e.minRole)) && (e.routeName !== 'events' || runs.events) && (e.routeName !== 'stores' || runs.stores),
   );
-  const theirs: Entry[] = contributions.navFor(acct.role).map((item) => ({
-    routeName: item.routeName,
-    label: item.label,
-    icon: item.icon ?? '',
-    group: item.group ?? 'addons',
-    order: item.order ?? 100,
-  }));
+  const theirs = contributions.navFor(acct.role).map(placeModuleEntry);
   return [...mine, ...theirs].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
 });
-const sections = computed<Section[]>(() => {
-  const all = allNav.value;
-  return SECTIONS.flatMap((sec) => {
-    const pages = all.filter((e) => e.group === sec.id);
-    const [head, ...rest] = pages;
-    if (!head) return [];
-    // A named section with several pages lists them all beneath its own name; otherwise
-    // the first page is the section and the others hang below it.
-    const named = Boolean(sec.label) && rest.length > 0;
-    return [{ id: sec.id, icon: named ? sec.icon : head.icon || sec.icon, head, title: named ? sec.label! : head.label, children: named ? pages : rest, pages }];
-  });
+const sections = computed<NavSection[]>(() => buildSections(allNav.value));
+
+/**
+ * Where you are: "Section › Page" over the page, with the section's other
+ * pages beside it - only for a section with more than one page, and never on
+ * the till or a customer display.
+ */
+const crumbSection = computed(() => {
+  if (!account.value || settingUp.value || route.name === 'pos:index') return null;
+  const sec = sectionOf(sections.value, route.name);
+  return sec && sec.pages.length > 1 ? sec : null;
 });
+const crumbPage = computed(() => crumbSection.value?.pages.find((p) => p.routeName === route.name) ?? null);
+
+// "Go to…": Ctrl+K (Cmd+K on a Mac) from anywhere, or the search buttons.
+const goToOpen = ref(false);
+function onGoToKey(e: KeyboardEvent): void {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'k' || e.altKey || e.shiftKey) return;
+  if (!account.value || settingUp.value || tillLocked.value) return;
+  e.preventDefault();
+  menuOpen.value = false;
+  goToOpen.value = !goToOpen.value;
+}
+onMounted(() => window.addEventListener('keydown', onGoToKey));
+onUnmounted(() => window.removeEventListener('keydown', onGoToKey));
+function openGoTo(): void {
+  menuOpen.value = false;
+  goToOpen.value = true;
+}
 
 /** Account-level module pages (the ZollTool importer, …) sit with Modules and Settings, under the rule. */
 const accountNav = computed(() => allNav.value.filter((e) => e.group === 'account'));
@@ -171,12 +158,34 @@ onMounted(() => {
   publish();
 });
 
+/**
+ * The top bar's real bottom edge, published as --zfy-topbar so the phone
+ * drawer opens flush under it. A fixed 3.1rem guess left a strip of the page
+ * showing between bar and drawer whenever the bar came out shorter (only
+ * the logo in it, the burger gone to the "More" tab).
+ */
+const topBar = ref<HTMLElement | null>(null);
+onMounted(() => {
+  const publish = (): void => {
+    const el = topBar.value;
+    if (el) document.documentElement.style.setProperty('--zfy-topbar', `${Math.round(el.getBoundingClientRect().bottom)}px`);
+    else document.documentElement.style.removeProperty('--zfy-topbar');
+  };
+  const observer = new ResizeObserver(publish);
+  watch(topBar, (el, old) => {
+    if (old) observer.unobserve(old);
+    if (el) observer.observe(el);
+    publish();
+  }, { flush: 'post', immediate: true });
+  onUnmounted(() => observer.disconnect());
+});
+
 /** Phone: the nav folds behind a burger and closes itself once a page is picked. */
 const menuOpen = ref(false);
 watch(() => route.fullPath, () => { menuOpen.value = false; });
 
 /** The section holding the current page unfolds; the others stay one line each. */
-const inSection = (sec: Section): boolean =>
+const inSection = (sec: NavSection): boolean =>
   sec.head.routeName === route.name || sec.children.some((c) => c.routeName === route.name);
 
 const syncPct = computed(() => {
@@ -261,11 +270,14 @@ const fmtAgo = (ms: number): string => {
          below) - PosView's own header has no safe-area padding of its own
          and assumes this element already provided it. Removing the element
          entirely here left the till's header drawn under the status bar. -->
-    <aside v-if="account && !settingUp" :class="['sidebar', { 'menu-open': menuOpen, 'collapsed-top': hideTopBar, 'pos-hidden': route.name === 'pos:index' }]">
+    <aside v-if="account && !settingUp" ref="topBar" :class="['sidebar', { 'menu-open': menuOpen, 'collapsed-top': hideTopBar, 'pos-hidden': route.name === 'pos:index' }]">
       <template v-if="route.name !== 'pos:index'">
         <div class="brand"><img src="/favicon.svg" alt="Zollify" class="mark" /><span class="word">Zollify<span>.</span></span></div>
 
+        <!-- On a phone the nav is a drawer, and while open a modal side sheet; on a desk it is the sidebar. -->
+        <ZSheet :open="menuOpen" media="(max-width: 900px)" @close="menuOpen = false">
         <nav id="main-nav" aria-label="Main">
+          <button type="button" class="item top goto" @click="openGoTo"><Icon name="search" /><span>Go to…</span><kbd>Ctrl K</kbd></button>
           <router-link :to="{ name: 'home' }" class="item top"><Icon name="home" /><span>Home</span></router-link>
 
           <div v-for="sec in sections" :key="sec.id" :class="['section', { open: inSection(sec) }]">
@@ -287,6 +299,8 @@ const fmtAgo = (ms: number): string => {
           <footer class="tail">
             <div class="row">
               <router-link :to="{ name: 'settings' }" class="item top grow"><Icon name="settings" /><span>Settings</span><i v-if="openProblemErrors" class="pdot" title="Open errors in Settings, Problems"></i></router-link>
+              <span v-if="localMode" class="local-tag" title="This shop runs on this phone only - nothing is synced">On this phone only</span>
+              <template v-else>
               <button
                 type="button"
                 class="quiet bell"
@@ -307,27 +321,29 @@ const fmtAgo = (ms: number): string => {
               >
                 <Icon name="refresh-cw" /><i class="dot" aria-hidden="true"></i>
               </button>
+              </template>
             </div>
             <!-- Said in words, not only a dot's colour: work that is on this device only. -->
-            <button v-if="syncNotice" type="button" class="sync-notice" :class="syncState" :disabled="syncState === 'syncing'" @click="syncNow()">
+            <button v-if="syncNotice && !localMode" type="button" class="sync-notice" :class="syncState" :disabled="syncState === 'syncing'" @click="syncNow()">
               {{ syncNotice }}
             </button>
-            <div class="row">
+            <div v-if="!localMode" class="row">
               <button type="button" class="item top grow feedback" @click="feedbackOpen = true"><Icon name="message-square" /><span>Send feedback</span></button>
               <a v-if="discordUrl" :href="discordUrl" target="_blank" rel="noopener noreferrer" class="quiet discord" title="Zollify on Discord" aria-label="Join Zollify on Discord"><Icon name="discord" /></a>
             </div>
             <div class="who">
               <div class="name">{{ account.accountName }}</div>
-              <div class="role">{{ account.email }} · {{ ROLE_NAME[account.role] ?? account.role }}</div>
+              <div class="role">{{ localMode ? 'On this phone only' : account.email }} · {{ ROLE_NAME[account.role] ?? account.role }}</div>
               <div v-if="canLockTill()" class="till-row">
                 <button type="button" class="quiet switch" @click="lockTill()"><Icon name="lock" :size="13" /> Lock till</button>
                 <span v-if="account.userId !== getDeviceAccount()?.userId" class="hint">on {{ getDeviceAccount()?.email }}'s device</span>
               </div>
-              <button v-else type="button" class="quiet switch" @click="signOutAndReload()">Switch account</button>
+              <button v-else-if="!localMode" type="button" class="quiet switch" @click="signOutAndReload()">Switch account</button>
               <div class="build">build {{ build }}</div>
             </div>
           </footer>
         </nav>
+        </ZSheet>
 
         <!-- Only shown when the bottom tab bar has no "More" tab of its own
              (few enough sections that they all fit as tabs) - otherwise this
@@ -337,13 +353,27 @@ const fmtAgo = (ms: number): string => {
     </aside>
 
     <main class="content">
+      <!-- App or content update: at the top, in the page's flow (never over the till's buttons), and never on a customer display. -->
+      <UpdateBanner v-if="account && !settingUp && route.name !== 'display'" :over-till="route.name === 'pos:index'" />
       <router-link v-if="account?.profile.sandbox" :to="{ name: 'settings', query: { panel: 'core.security' } }" class="sandbox-banner" title="This account is marked as a test account under Settings → Account & security">Test account - nothing here is real money</router-link>
+      <div v-if="crumbSection && crumbPage" class="crumbs">
+        <nav aria-label="Breadcrumb" class="trail">
+          <router-link v-if="crumbSection.head.routeName !== route.name" :to="{ name: crumbSection.head.routeName }">{{ crumbSection.title }}</router-link>
+          <span v-else>{{ crumbSection.title }}</span>
+          <template v-if="crumbPage.label !== crumbSection.title"><Icon name="chevron-right" :size="12" /><span aria-current="page">{{ crumbPage.label }}</span></template>
+        </nav>
+        <div class="siblings">
+          <router-link v-for="p in crumbSection.pages" :key="p.routeName" :to="{ name: p.routeName }" class="chip" exact-active-class="on">{{ p.label }}</router-link>
+        </div>
+        <button type="button" class="quiet find" aria-label="Go to a page or setting" title="Go to… (Ctrl K)" @click="openGoTo"><Icon name="search" :size="16" /></button>
+      </div>
       <router-view />
     </main>
+    <GoToSearch v-if="goToOpen" :sections="sections" @close="goToOpen = false" />
 
     <!-- A first sync (or one back from long offline) can take a while; the
          screens fill in when it lands, so say what is happening. -->
-    <div v-if="account && syncProgress" class="sync-progress" role="status" aria-live="polite">
+    <div v-if="account && syncProgress && !localMode" class="sync-progress" role="status" aria-live="polite">
       <span>{{ syncProgress.total ? `Syncing your data… ${syncPct}%` : 'Syncing your data…' }}</span>
       <span class="track"><i :class="{ indeterminate: !syncProgress.total }" :style="syncProgress.total ? { width: `${syncPct}%` } : undefined"></i></span>
     </div>
@@ -366,13 +396,15 @@ const fmtAgo = (ms: number): string => {
       <div class="tabs">
         <router-link :to="{ name: 'home' }" class="tab"><Icon name="home" :size="20" /><span>Home</span></router-link>
         <router-link v-for="sec in tabSections" :key="sec.id" :to="{ name: sec.head.routeName }" class="tab" :class="{ 'router-link-active': inSection(sec) }"><Icon :name="sec.icon" :size="20" /><span>{{ sec.title }}</span></router-link>
-        <button v-if="tabOverflow" type="button" class="tab" :class="{ 'router-link-active': overflowActive }" @click="menuOpen = !menuOpen"><Icon name="menu" :size="20" /><span>More</span><i v-if="pendingCount || unreadNotifications" class="badge"></i></button>
-        <router-link v-else :to="{ name: 'settings' }" class="tab"><Icon name="settings" :size="20" /><span>Settings</span><i v-if="pendingCount || unreadNotifications || openProblemErrors" class="badge"></i></router-link>
+        <button v-if="tabOverflow" type="button" class="tab" :class="{ 'router-link-active': overflowActive }" @click="menuOpen = !menuOpen"><Icon name="menu" :size="20" /><span>More</span><i v-if="pendingCount || unreadNotifications || updateOffer" class="badge"></i></button>
+        <router-link v-else :to="{ name: 'settings' }" class="tab"><Icon name="settings" :size="20" /><span>Settings</span><i v-if="pendingCount || unreadNotifications || openProblemErrors || updateOffer" class="badge"></i></router-link>
       </div>
     </nav>
 
     <!-- A shared till: nobody uses it until they say who they are. -->
-    <LockScreen v-if="account && tillLocked && !settingUp" />
+    <LockScreen v-if="account && tillLocked && !settingUp && !localMode" />
+    <!-- On this phone only: the app lock. The cover is there from the first frame; its screen loads into it. -->
+    <div v-if="localMode && appLock.locked" class="app-lock-cover"><LocalLockScreen /></div>
 
     <ModalShell v-if="bellOpen" title="Notifications" @close="bellOpen = false">
       <p v-if="!notifications.length" class="bell-empty">Nothing yet. Notes from stores and artists you work with land here.</p>
@@ -407,9 +439,11 @@ const fmtAgo = (ms: number): string => {
 </template>
 
 <style scoped>
-.splash { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; color: var(--zfy-muted); }
+.app-lock-cover { position: fixed; inset: 0; z-index: 1000; background: var(--zfy-bg, #f1f4f6); }
+.local-tag { align-self: center; font-size: .72rem; color: var(--zfy-muted, #5a6472); padding: 0 .4rem; }
+.splash { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; color: var(--zfy-muted); }
 .splash .brand { font-size: 1.6rem; color: var(--zfy-ink); }
-.shell { display: grid; grid-template-columns: 15rem 1fr; min-height: 100dvh; }
+.shell { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; min-height: 100dvh; }
 .shell--bare { grid-template-columns: 1fr; }
 .shell--bare .content { padding: 0; display: grid; }
 .shell--bare .content > .welcome { padding: 1.5rem; width: 100%; }
@@ -513,7 +547,24 @@ nav { flex: 1; }
 .sync-progress .track i.indeterminate { width: 35%; animation: sync-slide 1.2s ease-in-out infinite; }
 @keyframes sync-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 @media (prefers-reduced-motion: reduce) { .sync-progress .track i.indeterminate { animation: none; width: 100%; opacity: .5; } }
+.crumbs { display: flex; align-items: center; gap: .6rem; width: 100%; margin-bottom: .9rem; font-size: .8rem; color: var(--zfy-muted); }
+/* A <nav>, so it must undo the sidebar's nav rules (column, flex: 1, scroll). */
+.crumbs .trail { display: flex; flex-direction: row; flex: none; overflow: visible; align-items: center; gap: .3rem; }
+.crumbs .trail a { color: inherit; text-decoration: none; }
+.crumbs .trail a:hover { color: var(--zfy-accent-ink); text-decoration: underline; }
+.crumbs .trail [aria-current] { color: var(--zfy-ink); font-weight: 600; }
+.crumbs .siblings { display: flex; gap: .3rem; overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; justify-content: flex-end; }
+.crumbs .chip { flex-shrink: 0; padding: .2rem .65rem; border: 1px solid var(--zfy-line); border-radius: 999px; color: inherit; text-decoration: none; white-space: nowrap; background: var(--zfy-surface); }
+.crumbs .chip:hover { border-color: var(--zfy-accent); color: var(--zfy-accent-ink); }
+.crumbs .chip.on { background: var(--zfy-accent-soft); border-color: transparent; color: var(--zfy-accent-ink); font-weight: 600; }
+.crumbs .find { min-height: 2rem; min-width: 2rem; padding: .2rem; flex-shrink: 0; }
+.item.goto { width: 100%; border: 0; background: none; font: inherit; color: var(--zfy-muted); text-align: left; cursor: pointer; }
+.item.goto kbd { margin-left: auto; font: inherit; font-size: .68rem; padding: .05rem .35rem; border: 1px solid var(--zfy-line); border-radius: 4px; }
 .content { padding: 1.5rem; min-width: 0; width: 100%; max-width: min(96%, 120rem); margin: 0 auto; }
+/* Wide layout: nothing else keeps the page below an edge-to-edge status bar, so the update banner keeps itself there. */
+@media (min-width: 901px) {
+  .content > .update-banner { margin-top: max(0px, calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - 1.5rem)); }
+}
 .sandbox-banner { display: block; margin: 0 0 .75rem; padding: .35rem .75rem; border-radius: 8px; background: var(--zfy-danger, #c6512f); color: #fff; font-size: .8rem; font-weight: 700; text-align: center; text-decoration: none; letter-spacing: .02em; }
 /* POS is the one page built to actually use extra width well: the cart
    column stays a fixed 20rem and the product grid is auto-fill/minmax, so
@@ -535,9 +586,11 @@ nav { flex: 1; }
 /* Clears both the app's own bottom tab bar (--zfy-bottom-nav, 0 where it
    doesn't exist) and the phone's own gesture-nav bar underneath that -
    without the safe-area term this sat right on top of the gesture bar even
-   with no tab bar in the way (e.g. on the till). */
+   with no tab bar in the way (e.g. on the till).
+   On the toast layer: with no z-index of its own this sat behind every open
+   dialog, so "Could not save" was never seen by the person saving. */
 .toasts {
-  position: fixed; right: 1rem;
+  position: fixed; right: 1rem; z-index: var(--zfy-z-toast, 100);
   bottom: calc(1rem + var(--zfy-bottom-nav, 0px) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   display: flex; flex-direction: column; gap: .5rem;
 }
@@ -552,6 +605,9 @@ nav { flex: 1; }
    bar and the tab bar pad themselves past the status and gesture bars
    (Capacitor injects --safe-area-inset-*; env() covers iOS and the web). */
 @media (max-width: 900px) {
+  .crumbs .siblings { display: none; }
+  .crumbs { justify-content: space-between; margin-bottom: .6rem; }
+  .item.goto kbd { display: none; }
   .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
   .sidebar {
     display: flex; flex-direction: row; align-items: center; gap: .5rem; padding: .5rem .75rem;
@@ -575,8 +631,8 @@ nav { flex: 1; }
      rather than just hiding its contents, or the border/padding would still
      draw an empty bar. `.sidebar nav` (the drawer) is unaffected: it's
      `position: fixed`, sized independently of this box, not by it - EXCEPT
-     for its own `top` offset a few lines down, which is a hard-coded 3.1rem
-     assuming the normal (uncollapsed) bar height. `:not(.menu-open)` keeps
+     for its own `top` offset a few lines down, which follows the bar's
+     measured bottom edge (--zfy-topbar, 3.1rem before it is known). `:not(.menu-open)` keeps
      the bar at that normal height while the drawer is actually open (from
      the bottom bar's "More" tab), so that offset still lines up; it only
      collapses once closed again. */
@@ -592,13 +648,16 @@ nav { flex: 1; }
   .sidebar.collapsed-top:not(.menu-open), .sidebar.pos-hidden { padding: var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) 0 0; min-height: 0; border-bottom: 0; overflow: hidden; }
   .sidebar.collapsed-top:not(.menu-open) .brand { display: none; }
   .sidebar nav {
-    display: none; position: fixed; top: calc(3.1rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))); left: 0; bottom: 0; width: min(18rem, 85vw);
+    display: none; position: fixed; top: var(--zfy-topbar, calc(3.1rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)))); left: 0; bottom: 0; width: min(18rem, 85vw);
     padding: .75rem; padding-bottom: calc(.75rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
     background: var(--zfy-surface); border-right: 1px solid var(--zfy-line);
     box-shadow: 0 12px 32px -12px var(--zfy-shadow); z-index: 9;
   }
   .sidebar.menu-open nav { display: flex; }
   .scrim { display: block; position: fixed; inset: 0; background: var(--zfy-shadow); opacity: .35; z-index: 8; }
+  /* The open drawer is a modal sheet, which takes pointer events from the
+     page; the scrim and the burger still take a press, to close it. */
+  .scrim, .burger { pointer-events: auto; }
   /* --zfy-bottom-nav accounted for here too, not just by pages that opt in
      (e.g. POS's .floor) - .bottom is `fixed` below, so nothing reserves its
      space in normal flow any more; every page needs this or its last row

@@ -1,0 +1,7 @@
+/*
+ * Reka leaves an unselected panel in the page as an empty, `hidden` <div>.
+ * `hidden` loses to any `display` a view gives its panels (a flex column to
+ * carry the page's gap on), and the empty box would then take up a gap of its
+ * own - so hidden stays hidden whatever the view says.
+ */
+[role='tabpanel'][hidden] { display: none !important; }

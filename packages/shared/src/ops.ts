@@ -16,7 +16,8 @@ export type OpType =
   | 'tx.test.create'
   | 'tx.test.revert'
   | 'tx.test.end'
-  | 'tx.test.clear';
+  | 'tx.test.clear'
+  | 'tx.redact';
 
 export interface Op {
   /** uuidv7, client-generated, globally unique - the idempotency key. */

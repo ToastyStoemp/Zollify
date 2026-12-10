@@ -23,7 +23,7 @@ import {
   type TradeCustomer,
   type Transaction,
 } from '@zollify/shared';
-import { makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule } from '@zollify/server-core';
+import { erased, makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule, withoutCredentials, exportFileName, keptAsBooks, type BooksRecords, dayToMs } from '@zollify/server-core';
 import { ACCESS_POINTS, AccessPointSchema, sendViaAccessPoint, type AccessPointConfig } from './peppol-access-points';
 
 /** An invoice is dated by the seller's calendar, whatever the server's clock zone. Belgium and Germany keep the same time. */
@@ -130,6 +130,28 @@ const summary = (d: PeppolDocument) => ({
 const StatusBody = z.object({ status: z.enum(['sent', 'paid', 'issued']) });
 const CustomerBody = PeppolPartySchema;
 
+/**
+ * An issued e-invoice went to a customer under its number, and the next
+ * number comes from the counter. A wipe that erased either would let the
+ * booth issue the same number twice, so both stay until the account goes.
+ */
+const NUMBERED_DOCUMENTS_STAY = keptAsBooks('Issued e-invoices are bookkeeping records and their numbers must never be handed out twice: the documents and the counters that number them stay together');
+
+const DOCUMENT_BOOKS: BooksRecords = {
+  reason: 'E-invoices and credit notes issued to business customers',
+  recordedAt: `COALESCE(${dayToMs("json_extract(doc, '$.issueDate')")}, createdAt)`,
+  csv: {
+    file: 'peppol-invoices.csv',
+    header: ['Number', 'Kind', 'Status', 'Issue date', 'Due date', 'Customer', 'Customer VAT number', 'Currency', 'Net', 'VAT', 'Total', 'Corrects invoice', 'XML file', 'Document id'],
+    row: (r, files) => {
+      const d = (r.doc ?? {}) as Partial<PeppolDocument>;
+      const totals = d.lines?.length ? peppolTotals(d.lines) : null;
+      const buyer = (d.buyer ?? {}) as { name?: string; vatNumber?: string };
+      return [r.number ?? '', d.kind ?? '', d.status ?? '', d.issueDate ?? '', d.dueDate ?? '', buyer.name ?? '', buyer.vatNumber ?? '', d.currency ?? '', totals?.taxExclusive ?? '', totals?.tax ?? '', totals?.taxInclusive ?? '', d.invoiceRef?.number ?? '', files.xml ?? '', r.id];
+    },
+  },
+};
+
 export function peppolServerModule(jwtSecret: string): ServerModule {
   const box = makeSecretBox(jwtSecret, 'zollify-peppol-v1');
 
@@ -137,9 +159,12 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
     id: PEPPOL_MODULE_ID,
     minRole: 'admin',
     migrate,
-    onAccountDeleted: (db, accountId) => {
-      for (const t of ['peppol_settings', 'peppol_customers', 'peppol_documents', 'peppol_counters']) db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(accountId);
-    },
+    accountData: [
+      erased('peppol_settings', 'E-invoicing settings and the encrypted access-point credentials', 'merchant', withoutCredentials('accessPoint')),
+      erased('peppol_customers', 'Business customers invoiced over Peppol: name, address, VAT number', 'customers (business contacts)', 'rows'),
+      { ...erased('peppol_documents', 'Issued e-invoices and credit notes, with their UBL XML', 'merchant, customers (business contacts)', 'rows', { files: [{ column: 'xml', name: (r) => exportFileName(`${String(r.number ?? `draft-${String(r.id).slice(0, 8)}`)}.xml`, 'application/xml', '') }], books: DOCUMENT_BOOKS }), onWipe: NUMBERED_DOCUMENTS_STAY },
+      { ...erased('peppol_counters', 'The next invoice number per series', 'none', 'rows'), onWipe: NUMBERED_DOCUMENTS_STAY },
+    ],
 
     routes: (ctx: ModuleContext) => async (app) => {
       const { db } = ctx;

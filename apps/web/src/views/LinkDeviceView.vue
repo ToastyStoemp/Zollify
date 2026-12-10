@@ -19,6 +19,8 @@ interface Request {
   ip: string | null;
   geo: string | null;
   createdAt: number;
+  /** Proof this screen was shown: approving takes it (see device-link.ts on the server). */
+  confirm?: string;
 }
 
 const route = useRoute();
@@ -51,7 +53,7 @@ async function answer(approve: boolean): Promise<void> {
   busy.value = true;
   error.value = null;
   try {
-    await authFetch(approve ? '/link/approve' : '/link/deny', { method: 'POST', body: JSON.stringify({ code: code.value }) });
+    await authFetch(approve ? '/link/approve' : '/link/deny', { method: 'POST', body: JSON.stringify({ code: code.value, ...(approve ? { confirm: request.value?.confirm } : {}) }) });
     state.value = approve ? 'approved' : 'denied';
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Could not answer that request.';

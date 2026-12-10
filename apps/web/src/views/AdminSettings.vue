@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import type { AdminAccount, AdminAccountDetail, AdminAccountRelation, AdminFeedbackEntry, AdminLogEntry, AdminMetricRow, AdminOverview } from '@zollify/shared';
 import { authFetch, copyText, saveFile, shellConfirm } from '@zollify/platform';
-import { Icon } from '@zollify/ui';
+import { Icon, ZCollapsible, ZCollapsibleContent, ZCollapsibleTrigger } from '@zollify/ui';
 import ServerSettingsPanel from '../components/ServerSettingsPanel.vue';
 
 /**
@@ -255,15 +255,16 @@ const kb = (n: number): string => `${Math.max(1, Math.round(n / 1024))} KB`;
       <article class="card">
         <h3>Accounts</h3>
         <ul class="list">
-          <li v-for="a in accounts" :key="a.id">
-            <button type="button" class="row-btn" :aria-expanded="openAccount === a.id" @click="toggleAccount(a.id)">
+          <ZCollapsible v-for="a in accounts" :key="a.id" :open="openAccount === a.id" @update:open="toggleAccount(a.id)">
+          <li>
+            <ZCollapsibleTrigger><button type="button" class="row-btn">
               <span class="main">
                 <span>{{ a.name }}<em v-if="a.ownsServer">server owner</em><small v-if="a.adminEmail">{{ a.adminEmail }}</small></span>
                 <small>{{ a.userCount }} users · {{ a.deviceCount }} devices · {{ a.opCount.toLocaleString() }} ops · {{ a.txTotal.toLocaleString() }} sales · active {{ when(a.lastActivityAt) }}<template v-if="relatedCount(a.id)"> · {{ relatedCount(a.id) }} linked account{{ relatedCount(a.id) === 1 ? '' : 's' }}</template></small>
               </span>
               <Icon :name="openAccount === a.id ? 'chevron-down' : 'chevron-right'" :size="14" />
-            </button>
-            <div v-if="openAccount === a.id" class="detail">
+            </button></ZCollapsibleTrigger>
+            <ZCollapsibleContent><div class="detail">
               <p v-if="!detail" class="hint">Loading…</p>
               <template v-else>
                 <p class="sub">Users</p>
@@ -275,8 +276,9 @@ const kb = (n: number): string => `${Math.max(1, Math.round(n / 1024))} KB`;
                   <ul class="plain"><li v-for="(r, i) in relatedTo(a.id)" :key="i">{{ r.text }}</li></ul>
                 </template>
               </template>
-            </div>
+            </div></ZCollapsibleContent>
           </li>
+          </ZCollapsible>
         </ul>
       </article>
 

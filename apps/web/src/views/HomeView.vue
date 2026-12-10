@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router';
 import {
   activeEvent,
   availabilityFor,
+  backupNotice,
   allProducts,
   countedAt,
   currentAccount,
@@ -17,7 +18,10 @@ import {
   transactionsOfEvent,
   setActiveEvent,
   syncState,
+  localMode,
   visibleEvents,
+  updateOffer,
+  updateBanner,
 } from '@zollify/platform';
 import { fmtDayRange, fmtPrice, isStore, localIsoDay, seesSalesTotals, sellsAt, thresholdDismissKey, tillEventCheck, type ThresholdWarning } from '@zollify/shared';
 import { Icon } from '@zollify/ui';
@@ -289,6 +293,7 @@ const refusedLine = computed(() => {
 });
 
 const syncLine = computed(() => {
+  if (localMode.value) return 'On this phone only - nothing is sent anywhere. Keep your backups on.';
   if (syncState.value === 'offline') return 'Offline - sales are kept on this device and sent when the connection returns.';
   if (syncState.value === 'error') return 'Last sync failed - tap Sync in the sidebar to retry.';
   return lastSyncAt.value ? `Synced ${new Date(lastSyncAt.value).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}.` : '';
@@ -315,6 +320,20 @@ const syncLine = computed(() => {
       <span>{{ refusedLine }}</span>
       <router-link :to="{ name: 'history' }" class="link">History</router-link>
       <button type="button" class="link" @click="dismissRefusedSales">Dealt with</button>
+    </p>
+
+    <!-- No backup for days with changes since, or the backup folder gone: said where the owner looks every morning. -->
+    <p v-if="isAdmin && backupNotice" class="stale" role="status">
+      <Icon name="alert-triangle" :size="14" />
+      <span>{{ backupNotice.message }}</span>
+      <router-link :to="{ name: 'settings', query: { panel: 'core.data' } }" class="link">Backup &amp; restore</router-link>
+    </p>
+
+    <!-- An update waiting while its banner is put away ("Later"): one line, where the morning glance goes. -->
+    <p v-if="updateOffer && !updateBanner" class="update-entry" role="status">
+      <Icon name="download" :size="14" />
+      <span>{{ updateOffer.kind === 'install' ? `App update ${updateOffer.version} is ready to install.` : `New version ${updateOffer.version} is ready.` }}</span>
+      <router-link :to="{ name: 'settings', query: { panel: 'core.device' } }" class="link">{{ updateOffer.kind === 'install' ? 'Install' : 'Reload' }}</router-link>
     </p>
 
     <div class="grid">
@@ -485,6 +504,8 @@ h2 { margin: 0; font-size: 1rem; }
 .sub.warn { color: var(--zfy-warning-ink); }
 .stale { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .7rem; margin: 0 0 .6rem; padding: .5rem .7rem; border: 1px solid var(--zfy-warning); border-radius: 10px; color: var(--zfy-warning-ink); font-size: .85rem; }
 .stale.refused { border-color: var(--zfy-danger, #c6512f); color: var(--zfy-danger, #c6512f); margin-bottom: 1rem; }
+.update-entry { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .7rem; margin: 0 0 .6rem; padding: .5rem .7rem; border: 1px solid var(--zfy-accent); border-radius: 10px; color: var(--zfy-accent-ink); font-size: .85rem; }
+.update-entry .link { color: inherit; font-weight: 600; }
 .stale .link { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .label { font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--zfy-muted); }
 .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; }

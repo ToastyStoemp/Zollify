@@ -1,6 +1,7 @@
-import type { ExpenseDetail, SalesEvent, SplitMethod, TravelRates } from '@zollify/shared';
+import type { ExpenseDetail, SalesEvent, SetAsideSettings, SplitMethod, TravelRates } from '@zollify/shared';
 import { sdk } from './runtime';
 import type { BookingPayload } from './engine/clusters';
+import type { QueuedExpense } from './expense-queue';
 
 /** Typed wrapper over this module's server half at `/api/m/tax/…`. */
 
@@ -64,7 +65,8 @@ export interface Expense {
   date: string;
   vendor: string;
   note: string;
-  invoice: { filename: string; uploadedAt: number | null } | null;
+  /** The attached PDF or receipt photo; `mime` is absent from older servers (a PDF then). */
+  invoice: { filename: string; uploadedAt: number | null; mime?: string } | null;
   bookedVoucherId: string | null;
   /** How a computed expense came about (per diems, mileage, a shared cost's split); null when typed in. */
   detail: ExpenseDetail | null;
@@ -111,6 +113,38 @@ export interface InvoiceScan {
   remainingToday: number;
 }
 
+/**
+ * The categories as the server knows them (ids are stable: added, never renamed), so Add an
+ * expense works with no connection. The server's own list replaces this whenever it answers.
+ */
+export const KNOWN_CATEGORIES: { id: string; label: string }[] = [
+  { id: 'booth', label: 'Booth / table fee' },
+  { id: 'travel', label: 'Travel (tickets, fuel, tolls)' },
+  { id: 'mileage', label: 'Mileage (own car)' },
+  { id: 'accommodation', label: 'Accommodation' },
+  { id: 'perdiem', label: 'Per diems (meals)' },
+  { id: 'food', label: 'Food and drinks' },
+  { id: 'shipping', label: 'Shipping and freight' },
+  { id: 'customs', label: 'Customs and duties' },
+  { id: 'marketing', label: 'Marketing and printing' },
+  { id: 'furniture', label: 'Booth furniture and rental' },
+  { id: 'staff', label: 'Staff and helpers' },
+  { id: 'insurance', label: 'Insurance' },
+  { id: 'fees', label: 'Fees (payment, platform)' },
+  { id: 'stock', label: 'Stock bought for the event' },
+  { id: 'other', label: 'Other' },
+];
+
+export function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** A receipt of up to 10 MB on a weak connection takes longer than an ordinary request may. */
+const SEND_TIMEOUT_MS = 20_000;
+const SEND_WITH_RECEIPT_TIMEOUT_MS = 120_000;
+
 const q = (params: Record<string, string | undefined>): string =>
   '?' + new URLSearchParams(Object.fromEntries(Object.entries(params).filter((e): e is [string, string] => Boolean(e[1])))).toString();
 
@@ -148,6 +182,8 @@ export const api = {
   /** A period's books as one zip - sales, lines, expenses and their invoices - for the accountant. */
   export: (from: string, to: string) => sdk().http.get<{ filename: string; base64: string; counts: { sales: number; lines: number; expenses: number; invoices: number } }>(`export${q({ from, to })}`),
   year: (year: number) => sdk().http.get<YearMaterials>(`year/${year}`),
+  setAside: () => sdk().http.get<{ settings: SetAsideSettings }>('ledger/set-aside'),
+  saveSetAside: (settings: SetAsideSettings) => sdk().http.put<{ settings: SetAsideSettings }>('ledger/set-aside', settings),
   status: () => sdk().http.get<TaxStatus>('status'),
   config: () => sdk().http.get<{ groups: ConfigGroup[]; values: Record<string, string | boolean>; enabled: Record<string, boolean> }>('config'),
   saveConfig: (patch: { set?: Record<string, string>; clear?: string[]; enabled?: Record<string, boolean> }) =>
@@ -172,6 +208,14 @@ export const api = {
   expenses: (eventId?: string) => sdk().http.get<{ categories: { id: string; label: string }[]; expenses: Expense[] }>('ledger/expenses' + q({ eventId })),
   /** The categories alone - all a staff member's quick expense may read. */
   categories: () => sdk().http.get<{ categories: { id: string; label: string }[] }>('ledger/categories'),
+  /** A queued quick expense, under its own id and with its receipt: sending it again records nothing new. */
+  sendQueuedExpense: (row: QueuedExpense) =>
+    sdk().http.post<{ expense: Expense; duplicate: boolean }>(
+      'ledger/expenses',
+      { ...row.body, id: row.id, ...(row.receipt ? { invoice: { base64: toBase64(row.receipt.bytes), filename: row.receipt.name } } : {}) },
+      // The shell's request takes a time limit beside the fetch options.
+      { timeoutMs: row.receipt ? SEND_WITH_RECEIPT_TIMEOUT_MS : SEND_TIMEOUT_MS } as RequestInit,
+    ),
   addExpense: (e: Partial<Expense>) => sdk().http.post<{ expense: Expense }>('ledger/expenses', e),
   updateExpense: (id: string, e: Partial<Expense>) => sdk().http.put<{ expense: Expense }>(`ledger/expenses/${id}`, e),
   deleteExpense: (id: string) => sdk().http.del<{ ok: true }>(`ledger/expenses/${id}`),
@@ -180,7 +224,7 @@ export const api = {
   /** `added`: the closed events that got their per diem by the save, when the automatic per diems are on. */
   saveRates: (rates: TravelRates) => sdk().http.put<{ rates: TravelRates; added: number }>('ledger/rates', rates),
   resetRates: (homeCountry: string) => sdk().http.post<{ rates: TravelRates }>('ledger/rates/reset', { homeCountry }),
-  invoice: (id: string) => sdk().http.get<{ filename: string; base64: string }>(`ledger/expenses/${id}/invoice`),
+  invoice: (id: string) => sdk().http.get<{ filename: string; base64: string; mime?: string }>(`ledger/expenses/${id}/invoice`),
   attachInvoice: (id: string, base64: string, filename: string) => sdk().http.post<{ expense: Expense }>(`ledger/expenses/${id}/invoice`, { base64, filename }),
   pnl: () => sdk().http.get<{ rows: PnlRow[] }>('ledger/pnl'),
   scanInvoice: (base64: string) => sdk().http.post<InvoiceScan>('ledger/parse', { base64 }),

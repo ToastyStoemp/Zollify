@@ -16,6 +16,7 @@ import {
   setDisplaySubscribed,
 } from '@zollify/platform';
 import { AfterSalePanel, BrandLogo, Icon } from '@zollify/ui';
+import { keepLogo, keptLogo } from '../lib/display-logo';
 
 /**
  * Customer display - ZollTool's. This device mirrors another register's cart
@@ -40,12 +41,17 @@ let wakeLock: { release(): Promise<void> } | null = null;
 const boothName = computed(() => account.value?.profile.artist.companyName || account.value?.accountName || '');
 /** The logo set under POS → Receipts, shared through the server; none if POS is off or nothing is set. */
 const logo = ref<string | undefined>();
+const asImage = (b64: string | undefined): string | undefined => (b64 ? `data:image/png;base64,${b64}` : undefined);
 async function loadLogo(): Promise<void> {
+  const accountId = account.value?.accountId;
+  // The copy from the last time first: with no connection the display still looks like the booth's.
+  if (accountId) logo.value = asImage(keptLogo(accountId));
   try {
     const branding = (await authFetch('/m/pos/branding')) as { logo?: string | null };
-    logo.value = branding.logo ? `data:image/png;base64,${branding.logo}` : undefined;
+    logo.value = asImage(branding.logo ?? undefined);
+    if (accountId) keepLogo(accountId, branding.logo ?? null);
   } catch {
-    /* no POS, or offline: the name alone still shows */
+    /* no POS, or offline: the kept logo, or the name alone, still shows */
   }
 }
 
@@ -273,7 +279,9 @@ const amount = (n: number): string => n.toFixed(2);
 .tap { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; font-size: 1.2rem; padding: .8rem 1.4rem; }
 .with-video .exit { color: rgba(255, 255, 255, .55); }
 /* The cart over a playing video: on a panel of its own, readable from across the table. */
-.panel { position: relative; z-index: 2; width: 100%; max-width: 48rem; margin: auto; padding: 1.5rem 2rem; border-radius: 16px; color: var(--zfy-ink); background: color-mix(in srgb, var(--zfy-bg) 96%, transparent); backdrop-filter: blur(14px); box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+.panel { position: relative; z-index: 2; width: 100%; max-width: 48rem; margin: auto; padding: 1.5rem 2rem; border-radius: 16px; color: var(--zfy-ink); background: var(--zfy-bg); backdrop-filter: blur(14px); box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+/* The slightly see-through panel only where color-mix() exists (Chrome 111); in @supports because a var() value is never dropped as a plain fallback pair would need. */
+@supports (color: color-mix(in srgb, red 50%, blue)) { .panel { background: color-mix(in srgb, var(--zfy-bg) 96%, transparent); } }
 .cart.panel { flex: 0 1 auto; max-height: calc(100% - 2rem); }
 .panel .lines { margin-top: 1rem; }
 .exit:hover { color: var(--zfy-ink); background: var(--zfy-surface); }

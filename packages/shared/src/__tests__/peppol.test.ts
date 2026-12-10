@@ -157,7 +157,8 @@ describe('a German seller', () => {
     expect(rules({ ...sale, lines: [{ ...sale.lines[0]!, unitPrice: 300 }] })).toContain('DE-14-BUYER');
     // A buyer with a Peppol address brings the Peppol rules back, as warnings: the invoice can still go as a file.
     const peppolBuyer = validatePeppol({ ...sale, buyer: { ...consumer, peppolId: 'DE123456789' } }, german);
-    expect(peppolBuyer.map((p) => p.rule)).toEqual(['PEPPOL-EN16931-R020', 'PEPPOL-EN16931-R003']);
+    // (The XRechnung notes for a business buyer have their own test.)
+    expect(peppolBuyer.map((p) => p.rule).filter((r) => !r.startsWith('BR-DE-'))).toEqual(['PEPPOL-EN16931-R020', 'PEPPOL-EN16931-R003']);
     expect(blocking(peppolBuyer)).toEqual([]);
     // No bank account is needed; a wrong one is still caught.
     expect(rules(sale, { ...german, iban: '' })).toEqual([]);
@@ -230,6 +231,11 @@ describe('the other formats of the same invoice', () => {
     // Goods to another EU country: where they went has a city and postcode (BR-DE-10, BR-DE-11).
     const eu = peppolUbl({ ...inv, buyer: { ...shop, country: 'NL', vatNumber: 'NL123456789B01' }, lines: [{ ...inv.lines[0]!, vatCategory: 'K', vatRate: 0 }] }, german, 'xrechnung');
     expect(eu).toMatch(/<cac:DeliveryLocation>\s*<cac:Address>\s*<cbc:CityName>Köln<\/cbc:CityName>\s*<cbc:PostalZone>50667<\/cbc:PostalZone>/);
+    // On a draft for a business buyer the gaps show as notes that stop nothing; a consumer's draft stays quiet.
+    const notes = validatePeppol({ ...inv, buyerReference: '' }, german);
+    expect(notes).toEqual([{ rule: 'BR-DE-15', level: 'warning', message: expect.stringMatching(/^If this buyer wants an XRechnung: the buyer's reference is missing/) }]);
+    expect(blocking(notes)).toEqual([]);
+    expect(validatePeppol({ ...inv, buyerReference: '', buyer: { ...shop, vatNumber: '' } }, german)).toEqual([]);
     // Without a bank account an XRechnung still names a means of payment (BR-DE-1).
     expect(peppolUbl(inv, { ...german, iban: '' }, 'xrechnung')).toContain('<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>');
     expect(peppolUbl(inv, { ...german, iban: '' })).not.toContain('PaymentMeans');

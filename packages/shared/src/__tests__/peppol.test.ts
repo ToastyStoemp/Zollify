@@ -227,6 +227,9 @@ describe('the other formats of the same invoice', () => {
     expect(xml).toContain('<cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</cbc:CustomizationID>');
     expect(xml).toContain('<cac:Contact><cbc:Name>Atelier Fuchs</cbc:Name><cbc:Telephone>+49 30 1234567</cbc:Telephone><cbc:ElectronicMail>hallo@fuchs.test</cbc:ElectronicMail></cac:Contact>');
     expect(xml).toContain('<cbc:EndpointID schemeID="EM">rechnung@laden.test</cbc:EndpointID>');
+    // Goods to another EU country: where they went has a city and postcode (BR-DE-10, BR-DE-11).
+    const eu = peppolUbl({ ...inv, buyer: { ...shop, country: 'NL', vatNumber: 'NL123456789B01' }, lines: [{ ...inv.lines[0]!, vatCategory: 'K', vatRate: 0 }] }, german, 'xrechnung');
+    expect(eu).toMatch(/<cac:DeliveryLocation>\s*<cac:Address>\s*<cbc:CityName>Köln<\/cbc:CityName>\s*<cbc:PostalZone>50667<\/cbc:PostalZone>/);
     // Without a bank account an XRechnung still names a means of payment (BR-DE-1).
     expect(peppolUbl(inv, { ...german, iban: '' }, 'xrechnung')).toContain('<cbc:PaymentMeansCode>1</cbc:PaymentMeansCode>');
     expect(peppolUbl(inv, { ...german, iban: '' })).not.toContain('PaymentMeans');

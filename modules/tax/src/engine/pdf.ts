@@ -14,8 +14,11 @@ import { domesticVat } from '../state';
  *
  * Without the paid Lexware plan the PDF is uploaded by hand and Lexware reads
  * it like any voucher. So each report opens with a plain voucher block in
- * German - number, date, period, net, VAT, total, black on white - and every
- * amount and date is written the German way (1.234,56 and 31.12.2026).
+ * German - who issued it and to whom, number, date, period, net, VAT, total,
+ * black on white - and every amount and date is written the German way
+ * (1.234,56 and 31.12.2026). The other party is the report's own name
+ * ("Revenue - <event>"): that is what Lexware files the voucher under, and
+ * which side we stand on tells it income from expense.
  *
  * Building one is async: the PDF libraries are fetched the first time a report
  * is asked for, so callers show a busy state and catch a HostLibraryError.
@@ -42,15 +45,15 @@ const fmtDateTime = (ms: number): string => {
 };
 const safe = (s: string): string => s.replace(/[^a-zA-Z0-9_-]/g, '_');
 const range = (c: Cluster): string => fmtDate(c.start) + (fmtDate(c.start) !== fmtDate(c.end) ? ' - ' + fmtDate(c.end) : '');
-const genOn = (): string => fmtDate(Date.now());
 
 /**
  * The voucher block's lines: what a bookkeeping program looks for on a
  * voucher, under the words German invoices use. `grossByRate` is the gross
  * amount at each VAT rate; net and VAT are only stated for a rate above 0.
  */
-export function voucherLines(v: { number: string; date: number; start: number; end: number; grossByRate: Map<number, number> }): [label: string, value: string][] {
+export function voucherLines(v: { income: boolean; number: string; date: number; start: number; end: number; grossByRate: Map<number, number> }): [label: string, value: string][] {
   const out: [string, string][] = [
+    ['Belegart', v.income ? 'Einnahme' : 'Ausgabe'],
     ['Rechnungsnummer', v.number],
     ['Rechnungsdatum', fmtDate(v.date)],
     ['Leistungszeitraum', fmtDate(v.start) === fmtDate(v.end) ? fmtDate(v.start) : `${fmtDate(v.start)} - ${fmtDate(v.end)}`],
@@ -63,47 +66,53 @@ export function voucherLines(v: { number: string; date: number; start: number; e
       out.push([`Nettobetrag ${rate} %`, eur(net)], [`Umsatzsteuer ${rate} %`, eur(round2(gross - net))]);
     } else if (taxed) out.push(['Ohne Umsatzsteuer', eur(gross)]);
   }
-  out.push(['Gesamtbetrag', eur(round2(groups.reduce((s, [, gross]) => s + gross, 0)))]);
+  // Income carries a plus sign on its total, so the direction of the money is on the page as well as in the words.
+  out.push(['Gesamtbetrag', (v.income ? '+' : '') + eur(round2(groups.reduce((s, [, gross]) => s + gross, 0)))]);
   return out;
 }
 
 /** The VAT rate a cluster's revenue is booked at: the home rate for a German event, none otherwise - as the Lexware booking has it. */
 const rateOf = (c: Cluster): number => (c.isOnlineCluster ? 0 : vatRateFor(c.country || c.matchedEvent?.country || '', domesticVat.value));
 
-/** Draws the voucher block - who issued it on the left, the figures on the right - and returns the y below it. */
-function voucherBlock(doc: jsPDF, y: number, title: string, lines: [string, string][]): number {
+/**
+ * Draws the voucher block - issuer and recipient on the left, the figures on
+ * the right - and returns the y below it. For income we are the issuer and
+ * `name` the recipient; for an expense it is the other way round.
+ */
+function voucherBlock(doc: jsPDF, y: number, name: string, income: boolean, lines: [string, string][]): number {
   const a = sdk().account()?.profile.artist;
-  const seller = [a?.companyName || a?.fullName, a?.street, a?.postCodeCity, a?.vatId ? `Steuernummer / USt-IdNr.: ${a.vatId}` : ''].filter(Boolean) as string[];
-  doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(0, 0, 0);
-  doc.text(title, MG, y);
-  doc.setFont('helvetica', 'normal').setFontSize(9);
-  seller.forEach((line, i) => doc.text(line, MG, y + 6 + i * 4.6));
+  // Lexware books an upload as income only when the issuer's name, VAT id or IBAN matches the company it knows,
+  // so the id stands alone under the one label it has: a VAT id starts with the country's letters, a tax number does not.
+  const id = (a?.vatId ?? '').replace(/\s+/g, '');
+  const taxId = id ? (/^[A-Za-z]{2}/.test(id) ? `USt-IdNr.: ${id.toUpperCase()}` : `Steuernummer: ${a!.vatId}`) : '';
+  const me = [a?.companyName || a?.fullName, a?.street, a?.postCodeCity, taxId].filter(Boolean) as string[];
+  doc.setProperties({ title: name });
+  doc.setFontSize(9).setTextColor(0, 0, 0);
+  let ly = y;
+  for (const [label, party] of [['Aussteller', income ? me : [name]], ['Empfänger', income ? [name] : me]] as [string, string[]][]) {
+    doc.setFont('helvetica', 'bold').text(label + ':', MG, ly);
+    doc.setFont('helvetica', 'normal');
+    party.forEach((line, i) => doc.text(line, MG, ly + (i + 1) * 4.6));
+    ly += (party.length + 1) * 4.6 + 2;
+  }
   lines.forEach(([label, value], i) => {
-    const ly = y + 6 + i * 4.6;
     if (i === lines.length - 1) doc.setFont('helvetica', 'bold');
-    doc.text(label + ':', 108, ly);
-    doc.text(value, MW - MG, ly, { align: 'right' });
+    doc.text(label + ':', 108, y + i * 4.6);
+    doc.text(value, MW - MG, y + i * 4.6, { align: 'right' });
   });
-  return y + 6 + Math.max(seller.length, lines.length) * 4.6 + 4;
+  return Math.max(ly, y + lines.length * 4.6) + 4;
 }
 
-function header(doc: jsPDF, accent: RGB, docId: string, title: string, sub: string, sub2: string): void {
+/** The coloured band: what the report is and of what. Number, dates and totals are in the voucher block below it, once. */
+function header(doc: jsPDF, accent: RGB, title: string, sub: string): void {
   doc.setFillColor(...C_DARK);
-  doc.rect(0, 0, MW, 34, 'F');
+  doc.rect(0, 0, MW, 24, 'F');
   doc.setFillColor(...accent);
-  doc.rect(0, 0, 4, 34, 'F');
-  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(180, 180, 200);
-  doc.text(docId, MW - MG, 9, { align: 'right' });
+  doc.rect(0, 0, 4, 24, 'F');
   doc.setFont('helvetica', 'bold').setFontSize(15).setTextColor(...C_WHITE);
-  doc.text(title, MG, 14);
+  doc.text(title, MG, 12);
   doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(175, 175, 195);
-  doc.text(sub, MG, 21);
-  if (sub2) {
-    doc.setFontSize(7.5).setTextColor(150, 150, 170);
-    doc.text(sub2, MG, 26.5);
-  }
-  doc.setFontSize(7.5).setTextColor(130, 130, 155);
-  doc.text('Erstellt am: ' + genOn(), MG, 31);
+  doc.text(sub, MG, 18.5);
 }
 
 function box(doc: jsPDF, x: number, y: number, w: number, label: string, value: string, sub: string, col: RGB): void {
@@ -163,15 +172,18 @@ export async function clusterPdf(c: Cluster, mode: ReportMode): Promise<PdfFile>
   const dateRange = range(c);
   const displayName = c.customName || dateRange;
 
-  header(doc, accent, docId, isPay ? 'PAYMENTS REPORT' : 'FEES REPORT', `${displayName} | ${c.device}`, c.customName ? dateRange : '');
+  // The card reader's name stays off a revenue report: Lexware took "SumUp Solo" for the supplier and booked an expense.
+  // On a fees report it belongs - the reader's company is who charged them.
+  header(doc, accent, isPay ? 'PAYMENTS REPORT' : 'FEES REPORT', isPay ? `Revenue - ${displayName}` : `${displayName} | ${c.device}`);
 
   const cash = c.cashAmount || 0;
   const grandTotal = c.totalPay + cash;
   const y = voucherBlock(
     doc,
-    42,
-    isPay ? 'Eigenbeleg - Einnahmen' : 'Eigenbeleg - Gebühren Zahlungsanbieter',
-    voucherLines({ number: docId, date: c.end, start: c.start, end: c.end, grossByRate: new Map([[isPay ? rateOf(c) : 0, isPay ? grandTotal : c.totalFee]]) }),
+    33,
+    `${isPay ? 'Revenue' : 'Fees'} - ${displayName}`,
+    isPay,
+    voucherLines({ income: isPay, number: docId, date: c.end, start: c.start, end: c.end, grossByRate: new Map([[isPay ? rateOf(c) : 0, isPay ? grandTotal : c.totalFee]]) }),
   );
   const bW = (CW - 8) / 3;
   if (isPay) {
@@ -216,10 +228,10 @@ export async function clusterPdf(c: Cluster, mode: ReportMode): Promise<PdfFile>
         data.cell.styles.fontStyle = 'bold';
       }
     },
-    didDrawPage: footer(doc, `${docId}  |  ${c.device}  |  ${dateRange}`),
+    didDrawPage: footer(doc, isPay ? `${docId}  |  ${dateRange}` : `${docId}  |  ${c.device}  |  ${dateRange}`),
   });
 
-  totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', eur(isPay ? grandTotal : c.totalFee));
+  totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', isPay ? '+' + eur(grandTotal) : eur(c.totalFee));
   return { bytes: new Uint8Array(doc.output('arraybuffer')), filename: `${safe(docId)}.pdf` };
 }
 
@@ -240,7 +252,7 @@ export async function monthPdf(key: string, all: Cluster[], mode: ReportMode): P
   const totalFee = clusters.reduce((s, c) => s + c.totalFee, 0);
   const allTxns = clusters.flatMap((c) => (isPay ? c.payments : c.fees)).sort((a, b) => a.at - b.at);
 
-  header(doc, accent, docId, `${isPay ? 'PAYMENTS' : 'FEES'} - ${monthLabel}`, `${clusters.length} cluster${clusters.length !== 1 ? 's' : ''}  |  ${allTxns.length} transactions`, '');
+  header(doc, accent, `${isPay ? 'PAYMENTS' : 'FEES'} - ${monthLabel}`, `${clusters.length} cluster${clusters.length !== 1 ? 's' : ''}  |  ${allTxns.length} transactions`);
 
   const grossByRate = new Map<number, number>();
   for (const c of clusters) {
@@ -251,9 +263,10 @@ export async function monthPdf(key: string, all: Cluster[], mode: ReportMode): P
   const monthEnd = new Date(+yr, +mo, 0).getTime();
   let y = voucherBlock(
     doc,
-    42,
-    isPay ? 'Eigenbeleg - Einnahmen' : 'Eigenbeleg - Gebühren Zahlungsanbieter',
-    voucherLines({ number: docId, date: monthEnd, start: monthStart, end: monthEnd, grossByRate }),
+    33,
+    `${isPay ? 'Revenue' : 'Fees'} - ${new Date(+yr, +mo - 1, 1).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })}`,
+    isPay,
+    voucherLines({ income: isPay, number: docId, date: monthEnd, start: monthStart, end: monthEnd, grossByRate }),
   );
   const bW = (CW - 8) / 3;
   if (isPay) {
@@ -331,7 +344,7 @@ export async function monthPdf(key: string, all: Cluster[], mode: ReportMode): P
     didDrawPage: footer(doc, `${docId}  |  ${monthLabel}`),
   });
 
-  totalBar(doc, accent, `${isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES'} FOR ${monthLabel}`, eur(isPay ? totalPay + totalCash : totalFee));
+  totalBar(doc, accent, `${isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES'} FOR ${monthLabel}`, isPay ? '+' + eur(totalPay + totalCash) : eur(totalFee));
   return { bytes: new Uint8Array(doc.output('arraybuffer')), filename: `${safe(docId)}.pdf` };
 }
 

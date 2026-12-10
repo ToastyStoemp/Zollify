@@ -1,13 +1,20 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { monthKey, type Cluster, type Txn } from './types';
+import { vatRateFor } from './clusters';
+import { monthKey, round2, type Cluster, type Txn } from './types';
 import { sdk } from '../runtime';
+import { domesticVat } from '../state';
 
 /**
  * The revenue and fees reports, as PDFs: one per cluster, and one per month
  * across every cluster in it. Attached to the Lexware voucher as evidence and
  * downloadable on their own. Ported from ZollTax; the layout is the one the
  * bookkeeper already knows.
+ *
+ * Without the paid Lexware plan the PDF is uploaded by hand and Lexware reads
+ * it like any voucher. So each report opens with a plain voucher block in
+ * German - number, date, period, net, VAT, total, black on white - and every
+ * amount and date is written the German way (1.234,56 and 31.12.2026).
  */
 
 type RGB = [number, number, number];
@@ -22,15 +29,59 @@ const MW = 210;
 const MG = 18;
 const CW = MW - MG * 2;
 
-const n2 = (n: number): string => n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-const fmtDate = (ms: number): string => new Date(ms).toLocaleDateString('nl-BE', { day: '2-digit', month: 'short', year: 'numeric' });
+const n2 = (n: number): string => n.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const eur = (n: number): string => n2(n) + ' EUR';
+const fmtDate = (ms: number): string => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 const fmtDateTime = (ms: number): string => {
   const d = new Date(ms);
-  return d.toLocaleDateString('nl-BE', { day: '2-digit', month: 'short' }) + ' ' + d.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 };
 const safe = (s: string): string => s.replace(/[^a-zA-Z0-9_-]/g, '_');
 const range = (c: Cluster): string => fmtDate(c.start) + (fmtDate(c.start) !== fmtDate(c.end) ? ' - ' + fmtDate(c.end) : '');
-const genOn = (): string => new Date().toLocaleDateString('nl-BE', { day: '2-digit', month: 'long', year: 'numeric' });
+const genOn = (): string => fmtDate(Date.now());
+
+/**
+ * The voucher block's lines: what a bookkeeping program looks for on a
+ * voucher, under the words German invoices use. `grossByRate` is the gross
+ * amount at each VAT rate; net and VAT are only stated for a rate above 0.
+ */
+export function voucherLines(v: { number: string; date: number; start: number; end: number; grossByRate: Map<number, number> }): [label: string, value: string][] {
+  const out: [string, string][] = [
+    ['Rechnungsnummer', v.number],
+    ['Rechnungsdatum', fmtDate(v.date)],
+    ['Leistungszeitraum', fmtDate(v.start) === fmtDate(v.end) ? fmtDate(v.start) : `${fmtDate(v.start)} - ${fmtDate(v.end)}`],
+  ];
+  const groups = [...v.grossByRate].filter(([, gross]) => gross).sort(([a], [b]) => b - a);
+  const taxed = groups.some(([rate]) => rate > 0);
+  for (const [rate, gross] of groups) {
+    if (rate > 0) {
+      const net = round2(gross / (1 + rate / 100));
+      out.push([`Nettobetrag ${rate} %`, eur(net)], [`Umsatzsteuer ${rate} %`, eur(round2(gross - net))]);
+    } else if (taxed) out.push(['Ohne Umsatzsteuer', eur(gross)]);
+  }
+  out.push(['Gesamtbetrag', eur(round2(groups.reduce((s, [, gross]) => s + gross, 0)))]);
+  return out;
+}
+
+/** The VAT rate a cluster's revenue is booked at: the home rate for a German event, none otherwise - as the Lexware booking has it. */
+const rateOf = (c: Cluster): number => (c.isOnlineCluster ? 0 : vatRateFor(c.country || c.matchedEvent?.country || '', domesticVat.value));
+
+/** Draws the voucher block - who issued it on the left, the figures on the right - and returns the y below it. */
+function voucherBlock(doc: jsPDF, y: number, title: string, lines: [string, string][]): number {
+  const a = sdk().account()?.profile.artist;
+  const seller = [a?.companyName || a?.fullName, a?.street, a?.postCodeCity, a?.vatId ? `Steuernummer / USt-IdNr.: ${a.vatId}` : ''].filter(Boolean) as string[];
+  doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(0, 0, 0);
+  doc.text(title, MG, y);
+  doc.setFont('helvetica', 'normal').setFontSize(9);
+  seller.forEach((line, i) => doc.text(line, MG, y + 6 + i * 4.6));
+  lines.forEach(([label, value], i) => {
+    const ly = y + 6 + i * 4.6;
+    if (i === lines.length - 1) doc.setFont('helvetica', 'bold');
+    doc.text(label + ':', 108, ly);
+    doc.text(value, MW - MG, ly, { align: 'right' });
+  });
+  return y + 6 + Math.max(seller.length, lines.length) * 4.6 + 4;
+}
 
 function header(doc: jsPDF, accent: RGB, docId: string, title: string, sub: string, sub2: string): void {
   doc.setFillColor(...C_DARK);
@@ -48,7 +99,7 @@ function header(doc: jsPDF, accent: RGB, docId: string, title: string, sub: stri
     doc.text(sub2, MG, 26.5);
   }
   doc.setFontSize(7.5).setTextColor(130, 130, 155);
-  doc.text('Generated: ' + genOn(), MG, 31);
+  doc.text('Erstellt am: ' + genOn(), MG, 31);
 }
 
 function box(doc: jsPDF, x: number, y: number, w: number, label: string, value: string, sub: string, col: RGB): void {
@@ -105,27 +156,32 @@ export function clusterPdf(c: Cluster, mode: ReportMode): { bytes: Uint8Array; f
 
   header(doc, accent, docId, isPay ? 'PAYMENTS REPORT' : 'FEES REPORT', `${displayName} | ${c.device}`, c.customName ? dateRange : '');
 
-  const y = 42;
-  const bW = (CW - 8) / 3;
   const cash = c.cashAmount || 0;
   const grandTotal = c.totalPay + cash;
+  const y = voucherBlock(
+    doc,
+    42,
+    isPay ? 'Eigenbeleg - Einnahmen' : 'Eigenbeleg - Gebühren Zahlungsanbieter',
+    voucherLines({ number: docId, date: c.end, start: c.start, end: c.end, grossByRate: new Map([[isPay ? rateOf(c) : 0, isPay ? grandTotal : c.totalFee]]) }),
+  );
+  const bW = (CW - 8) / 3;
   if (isPay) {
     const avg = txns.length ? c.totalPay / txns.length : 0;
     const hi = txns.length ? Math.max(...txns.map((t) => t.amount)) : 0;
     if (cash) {
-      box(doc, MG, y, bW, 'Card Revenue', 'EUR ' + n2(c.totalPay), `${txns.length} transactions`, accent);
-      box(doc, MG + bW + 4, y, bW, 'Cash Sales', 'EUR ' + n2(cash), c.cashNote || 'manual entry', C_CASH);
-      box(doc, MG + (bW + 4) * 2, y, bW, 'Total Revenue', 'EUR ' + n2(grandTotal), 'card + cash', accent);
+      box(doc, MG, y, bW, 'Card Revenue', eur(c.totalPay), `${txns.length} transactions`, accent);
+      box(doc, MG + bW + 4, y, bW, 'Cash Sales', eur(cash), c.cashNote || 'manual entry', C_CASH);
+      box(doc, MG + (bW + 4) * 2, y, bW, 'Total Revenue', eur(grandTotal), 'card + cash', accent);
     } else {
-      box(doc, MG, y, bW, 'Total Revenue', 'EUR ' + n2(c.totalPay), `${txns.length} transactions`, accent);
-      box(doc, MG + bW + 4, y, bW, 'Average', 'EUR ' + n2(avg), '', C_DARK);
-      box(doc, MG + (bW + 4) * 2, y, bW, 'Highest', 'EUR ' + n2(hi), '', C_DARK);
+      box(doc, MG, y, bW, 'Total Revenue', eur(c.totalPay), `${txns.length} transactions`, accent);
+      box(doc, MG + bW + 4, y, bW, 'Average', eur(avg), '', C_DARK);
+      box(doc, MG + (bW + 4) * 2, y, bW, 'Highest', eur(hi), '', C_DARK);
     }
   } else {
     const rate = grandTotal > 0 ? ((c.totalFee / grandTotal) * 100).toFixed(2) + '%' : '0.00%';
-    box(doc, MG, y, bW, 'Total Fees', 'EUR ' + n2(c.totalFee), `${txns.length} entries`, accent);
+    box(doc, MG, y, bW, 'Total Fees', eur(c.totalFee), `${txns.length} entries`, accent);
     box(doc, MG + bW + 4, y, bW, 'Fee Rate', rate, 'of total revenue', C_DARK);
-    box(doc, MG + (bW + 4) * 2, y, bW, 'Net Revenue', 'EUR ' + n2(grandTotal - c.totalFee), 'after fees', C_BLUE);
+    box(doc, MG + (bW + 4) * 2, y, bW, 'Net Revenue', eur(grandTotal - c.totalFee), 'after fees', C_BLUE);
   }
 
   const tableY = sectionTitle(doc, y + 32, 'TRANSACTION DETAIL');
@@ -154,7 +210,7 @@ export function clusterPdf(c: Cluster, mode: ReportMode): { bytes: Uint8Array; f
     didDrawPage: footer(doc, `${docId}  |  ${c.device}  |  ${dateRange}`),
   });
 
-  totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', 'EUR ' + (isPay ? n2(grandTotal) : n2(c.totalFee)));
+  totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', eur(isPay ? grandTotal : c.totalFee));
   return { bytes: new Uint8Array(doc.output('arraybuffer')), filename: `${safe(docId)}.pdf` };
 }
 
@@ -167,7 +223,7 @@ export function monthPdf(key: string, all: Cluster[], mode: ReportMode): { bytes
   const accent: RGB = isPay ? [34, 139, 87] : [185, 55, 53];
   const docId = `PN_${key}_${isPay ? 'P' : 'F'}`;
   const [yr, mo] = key.split('_') as [string, string];
-  const monthLabel = new Date(+yr, +mo - 1, 1).toLocaleDateString('nl-BE', { month: 'long', year: 'numeric' }).toUpperCase();
+  const monthLabel = new Date(+yr, +mo - 1, 1).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' }).toUpperCase();
 
   const totalPay = clusters.reduce((s, c) => s + c.totalPay, 0);
   const totalCash = clusters.reduce((s, c) => s + (c.cashAmount || 0), 0);
@@ -176,26 +232,38 @@ export function monthPdf(key: string, all: Cluster[], mode: ReportMode): { bytes
 
   header(doc, accent, docId, `${isPay ? 'PAYMENTS' : 'FEES'} - ${monthLabel}`, `${clusters.length} cluster${clusters.length !== 1 ? 's' : ''}  |  ${allTxns.length} transactions`, '');
 
-  let y = 42;
+  const grossByRate = new Map<number, number>();
+  for (const c of clusters) {
+    const rate = isPay ? rateOf(c) : 0;
+    grossByRate.set(rate, round2((grossByRate.get(rate) ?? 0) + (isPay ? c.totalPay + (c.cashAmount || 0) : c.totalFee)));
+  }
+  const monthStart = new Date(+yr, +mo - 1, 1).getTime();
+  const monthEnd = new Date(+yr, +mo, 0).getTime();
+  let y = voucherBlock(
+    doc,
+    42,
+    isPay ? 'Eigenbeleg - Einnahmen' : 'Eigenbeleg - Gebühren Zahlungsanbieter',
+    voucherLines({ number: docId, date: monthEnd, start: monthStart, end: monthEnd, grossByRate }),
+  );
   const bW = (CW - 8) / 3;
   if (isPay) {
     const avg = allTxns.length ? totalPay / allTxns.length : 0;
     const hi = allTxns.length ? Math.max(...allTxns.map((t) => t.amount)) : 0;
     if (totalCash) {
-      box(doc, MG, y, bW, 'Card Revenue', 'EUR ' + n2(totalPay), `${allTxns.length} transactions`, accent);
-      box(doc, MG + bW + 4, y, bW, 'Cash Sales', 'EUR ' + n2(totalCash), 'manual entries', C_CASH);
-      box(doc, MG + (bW + 4) * 2, y, bW, 'Total Revenue', 'EUR ' + n2(totalPay + totalCash), 'card + cash', accent);
+      box(doc, MG, y, bW, 'Card Revenue', eur(totalPay), `${allTxns.length} transactions`, accent);
+      box(doc, MG + bW + 4, y, bW, 'Cash Sales', eur(totalCash), 'manual entries', C_CASH);
+      box(doc, MG + (bW + 4) * 2, y, bW, 'Total Revenue', eur(totalPay + totalCash), 'card + cash', accent);
     } else {
-      box(doc, MG, y, bW, 'Total Revenue', 'EUR ' + n2(totalPay), `${allTxns.length} transactions`, accent);
-      box(doc, MG + bW + 4, y, bW, 'Average', 'EUR ' + n2(avg), 'per transaction', C_DARK);
-      box(doc, MG + (bW + 4) * 2, y, bW, 'Highest', 'EUR ' + n2(hi), 'single transaction', C_DARK);
+      box(doc, MG, y, bW, 'Total Revenue', eur(totalPay), `${allTxns.length} transactions`, accent);
+      box(doc, MG + bW + 4, y, bW, 'Average', eur(avg), 'per transaction', C_DARK);
+      box(doc, MG + (bW + 4) * 2, y, bW, 'Highest', eur(hi), 'single transaction', C_DARK);
     }
   } else {
     const grand = totalPay + totalCash;
     const rate = grand > 0 ? ((totalFee / grand) * 100).toFixed(2) + '%' : '0.00%';
-    box(doc, MG, y, bW, 'Total Fees', 'EUR ' + n2(totalFee), `${allTxns.length} entries`, accent);
+    box(doc, MG, y, bW, 'Total Fees', eur(totalFee), `${allTxns.length} entries`, accent);
     box(doc, MG + bW + 4, y, bW, 'Fee Rate', rate, 'of total revenue', C_DARK);
-    box(doc, MG + (bW + 4) * 2, y, bW, 'Net Revenue', 'EUR ' + n2(grand - totalFee), 'after fees', C_BLUE);
+    box(doc, MG + (bW + 4) * 2, y, bW, 'Net Revenue', eur(grand - totalFee), 'after fees', C_BLUE);
   }
   y = sectionTitle(doc, y + 32, 'CLUSTER BREAKDOWN') - 1;
 
@@ -211,7 +279,7 @@ export function monthPdf(key: string, all: Cluster[], mode: ReportMode): { bytes
     doc.setFont('helvetica', 'normal').setFontSize(6.5).setTextColor(...C_MUTED);
     doc.text(dr + (c.isOnlineCluster ? '' : '  |  ' + c.device), MG + 4, y + 10.5);
     doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(...accent);
-    doc.text(`EUR ${n2(cTotal)}  (${cTxns.length})`, MW - MG - 3, y + 8, { align: 'right' });
+    doc.text(`${eur(cTotal)}  (${cTxns.length})`, MW - MG - 3, y + 8, { align: 'right' });
     y += 13;
   }
   y = sectionTitle(doc, y + 6, 'FULL TRANSACTION DETAIL');
@@ -253,7 +321,7 @@ export function monthPdf(key: string, all: Cluster[], mode: ReportMode): { bytes
     didDrawPage: footer(doc, `${docId}  |  ${monthLabel}`),
   });
 
-  totalBar(doc, accent, `${isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES'} FOR ${monthLabel}`, 'EUR ' + (isPay ? n2(totalPay + totalCash) : n2(totalFee)));
+  totalBar(doc, accent, `${isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES'} FOR ${monthLabel}`, eur(isPay ? totalPay + totalCash : totalFee));
   return { bytes: new Uint8Array(doc.output('arraybuffer')), filename: `${safe(docId)}.pdf` };
 }
 

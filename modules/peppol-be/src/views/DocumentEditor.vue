@@ -183,6 +183,10 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
 <style scoped>
 .editor { display: flex; flex-direction: column; gap: .7rem; }
 fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+/* Once issued nothing can change, and it should not look as if it could: the boxes go, the values stay. */
+fieldset:disabled :deep(:is(input, select, textarea)) { background: transparent; border-color: transparent; border-bottom-color: var(--zfy-line, #d6dde4); border-radius: 0; padding-left: 0; opacity: 1; appearance: none; resize: none; }
+fieldset:disabled :deep(::placeholder) { color: transparent; }
+fieldset:disabled :deep(button) { display: none; }
 h3 { margin: .3rem 0 0; font-size: .9rem; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem .7rem; }
 .grid label, .block { display: flex; flex-direction: column; gap: .2rem; font-size: .84rem; }

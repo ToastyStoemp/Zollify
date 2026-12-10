@@ -76,7 +76,7 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
 </script>
 
 <template>
-  <ModalShell :title="title" @close="emit('close')">
+  <ModalShell :title="title" wide @close="emit('close')">
     <div class="editor">
       <p v-if="!draft" class="state">
         {{ STATUS[doc.status] }}<template v-if="doc.sentVia"> over Peppol on {{ new Date(doc.sentVia.at).toLocaleDateString() }}</template>

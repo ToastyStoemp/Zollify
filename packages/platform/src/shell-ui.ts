@@ -1,5 +1,5 @@
 import { reactive } from 'vue';
-import { openDocument, saveFile } from './native';
+import { openDocument, saveFile, shareFile } from './native';
 import type { ShellUi, ToastOptions } from '@zollify/sdk';
 
 export interface Toast {
@@ -57,6 +57,7 @@ export function createShellUi(moduleId: string): ShellUi {
     },
 
     saveFile: (filename, content, mimeType) => saveFile(filename, content, mimeType),
+    shareFile: (filename, content, mimeType) => shareFile(filename, content, mimeType),
     openDocument: (filename, content, mimeType) => openDocument(filename, content, mimeType),
 
     confirm(message: string, title = 'Confirm', labels: { confirm?: string; cancel?: string } = {}) {

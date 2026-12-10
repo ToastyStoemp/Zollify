@@ -18,7 +18,7 @@ import PartyFields from './PartyFields.vue';
  * One invoice or credit note. A draft is edited freely; an issued document
  * is shown as it was issued, with what can still be done to it.
  */
-const props = defineProps<{ doc: PeppolDocument; problems: PeppolProblem[]; customers: Customer[]; smallBusiness: boolean; country: string; busy: boolean; preview: string | null }>();
+const props = defineProps<{ doc: PeppolDocument; problems: PeppolProblem[]; customers: Customer[]; smallBusiness: boolean; country: string; busy: boolean; preview: string | null; emailEnabled: boolean }>();
 const emit = defineEmits<{
   close: [];
   save: [input: PeppolDocumentInput];
@@ -27,6 +27,8 @@ const emit = defineEmits<{
   credit: [];
   /** A new draft with this invoice's buyer and lines. */
   copy: [];
+  email: [];
+  share: [];
   send: [];
   download: [];
   /** Show or hide the PDF beside the form; a draft is saved first so the preview shows what is typed. */
@@ -87,7 +89,7 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
   <ModalShell :title="title" wide @close="emit('close')">
     <div class="editor">
       <p v-if="!draft" class="state">
-        {{ STATUS[doc.status] }}<template v-if="doc.sentVia"> over Peppol on {{ new Date(doc.sentVia.at).toLocaleDateString() }}</template>
+        {{ STATUS[doc.status] }}<template v-if="doc.sentVia"> {{ doc.sentVia.provider === 'email' ? 'by email' : 'over Peppol' }} on {{ new Date(doc.sentVia.at).toLocaleDateString() }}</template>
         <template v-if="doc.paymentReference"> · payment reference {{ doc.paymentReference }}</template>
       </p>
       <ul v-if="draft && problems.length" class="problems" role="alert">
@@ -163,6 +165,8 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
           <span class="grow" />
           <button type="button" :class="{ on: preview }" @click="emit('preview', input())">Preview</button>
           <button type="button" @click="emit('pdf')">PDF</button>
+          <button type="button" @click="emit('share')">Share</button>
+          <button v-if="emailEnabled" type="button" :disabled="busy" @click="emit('email')">Email</button>
           <button type="button" @click="emit('download')">XML</button>
           <button v-if="country === 'DE'" type="button" @click="emit('xrechnung')">XRechnung</button>
           <button v-if="doc.status !== 'paid'" type="button" @click="emit('status', 'paid')">Mark paid</button>

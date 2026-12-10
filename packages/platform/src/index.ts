@@ -96,7 +96,7 @@ export { createShellUi, toasts, pendingConfirm, shellConfirm, type Toast, type C
 export { guardUnsyncedOnClose, leaveOnPurpose, shouldGuardLeave, resetLeaveGuard } from './leave-guard';
 export { theme, setTheme, applyStoredTheme, type Theme } from './theme';
 export * from './core';
-export { isNative, getServerUrl, setServerUrl, saveFile, openFileSink, openDocument, openFileBlob, copyText, clearSharedFiles, type FileSink } from './native';
+export { isNative, getServerUrl, setServerUrl, saveFile, shareFile, openFileSink, openDocument, openFileBlob, copyText, clearSharedFiles, type FileSink } from './native';
 export { nativeHeaders } from './session';
 export { selfUpdates, currentAppVersion, checkForUpdate, downloadUpdate, installDownloadedUpdate, updateDownload, updateRefusal, deviceRefusal, type UpdateCheck, type Flavor } from './updates';
 export { notifyShellUpdateReady, checkAndQueueShellUpdate, announceShellUpdate, currentShellVersion, shellUpdaterStatus, checkShellUpdate, queueShellUpdate, shellUpdateQueued, reloadShellNow, shellUpdateRefusal, type ShellUpdateCheck } from './shell-updates';

@@ -27,6 +27,7 @@ export interface ProviderInfo {
   name: string;
   site: string;
   note: string;
+  manual?: boolean;
 }
 export type Customer = PeppolParty & { id: string };
 
@@ -40,7 +41,7 @@ export interface SettingsReply {
   overrides: PeppolSettings;
   fromProfile: PeppolSeller;
 }
-export const loadSettings = (): Promise<SettingsReply & { accessPoint: AccessPointInfo | null; providers: ProviderInfo[] }> => sdk().http.get('settings');
+export const loadSettings = (): Promise<SettingsReply & { accessPoint: AccessPointInfo | null; providers: ProviderInfo[]; emailEnabled: boolean }> => sdk().http.get('settings');
 export const saveSettings = (s: PeppolSettings): Promise<SettingsReply> => sdk().http.put('settings', s);
 export const saveAccessPoint = (ap: { provider: string; apiKey: string; accountRef: string; sandbox: boolean } | null): Promise<{ accessPoint: AccessPointInfo | null }> =>
   sdk().http.put('access-point', ap ?? { provider: null });
@@ -63,6 +64,7 @@ export const issueDocument = (id: string): Promise<{ document: PeppolDocument }>
 export const creditDocument = (id: string): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/credit`);
 export const setStatus = (id: string, status: 'sent' | 'paid' | 'issued'): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/status`, { status });
 export const sendDocument = (id: string): Promise<{ document: PeppolDocument; reference: string | null }> => sdk().http.post(`documents/${encodeURIComponent(id)}/send`);
+export const emailDocument = (id: string, to: string): Promise<{ document: PeppolDocument }> => sdk().http.post(`documents/${encodeURIComponent(id)}/email`, { to });
 export const fromSale = (saleId: string, customerId?: string): Promise<{ document: PeppolDocument; problems: PeppolProblem[] }> =>
   sdk().http.post(`from-sale/${encodeURIComponent(saleId)}`, customerId ? { customerId } : {});
 type Drafted = Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>;

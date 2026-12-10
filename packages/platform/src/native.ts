@@ -260,6 +260,28 @@ export async function openFileBlob(name: string, blob: Blob, mimeType: string): 
 }
 
 /**
+ * Hands a file to another app - mail, a messenger, a drive: the Android share
+ * sheet in the app, the browser's own share dialog where it has one. False
+ * when there is neither (a desk browser), so the caller saves it instead.
+ */
+export async function shareFile(name: string, blob: Blob, mimeType: string): Promise<boolean> {
+  const share = nativePlugin('FileShare');
+  if (share?.shareFile) {
+    await share.shareFile({ filename: safeFileName(name), content: await toBase64(blob), mimeType, encoding: 'base64' });
+    return true;
+  }
+  const data = { files: [new File([blob], name, { type: mimeType })], title: name };
+  if (typeof navigator.share !== 'function' || !navigator.canShare?.(data)) return false;
+  try {
+    await navigator.share(data);
+  } catch (err) {
+    // Closing the dialog is not a failure.
+    if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+  }
+  return true;
+}
+
+/**
  * Deletes the files handed to other apps (receipts, exports, tickets) from the
  * app's cache. An APK before 6.0 has no such call: its files stay in the
  * cache until Android clears it, as before.

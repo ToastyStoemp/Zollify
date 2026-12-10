@@ -18,6 +18,8 @@ export interface AccessPointInfo {
   name: string;
   site: string;
   note: string;
+  /** No connection from here (yet): its invoices are uploaded there by hand. */
+  manual?: boolean;
 }
 
 export const ACCESS_POINTS: AccessPointInfo[] = [
@@ -27,10 +29,17 @@ export const ACCESS_POINTS: AccessPointInfo[] = [
     site: 'https://www.storecove.com',
     note: 'Needs your Storecove API key and the id of your legal entity there (Storecove registers you on Peppol). Use a sandbox key to test.',
   },
+  {
+    id: 'peppolsoft',
+    name: 'PeppolSoft',
+    site: 'https://www.peppolsoft.com',
+    note: 'No direct connection yet. Issue the invoice here, download its XML and upload it in PeppolSoft, which sends it over Peppol.',
+    manual: true,
+  },
 ];
 
 export const AccessPointSchema = z.object({
-  provider: z.string().min(1).max(40).refine((p) => ACCESS_POINTS.some((a) => a.id === p), 'Unknown access point.'),
+  provider: z.string().min(1).max(40).refine((p) => ACCESS_POINTS.some((a) => a.id === p && !a.manual), 'There is no connection to this access point - upload the XML there.'),
   apiKey: z.string().trim().max(500).default(''),
   /** The provider's own id for the sending business (Storecove: the legal entity id). */
   accountRef: z.string().trim().max(60).default(''),

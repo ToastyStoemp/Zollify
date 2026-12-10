@@ -28,8 +28,8 @@ import {
   type WholesaleOrder,
   type Transaction,
 } from '@zollify/shared';
-import { erased, makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule, withoutCredentials, exportFileName, keptAsBooks, type BooksRecords, dayToMs } from '@zollify/server-core';
-import { invoicePdf } from './invoice-pdf';
+import { erased, isPlainEmail, makeSecretBox, parseProfile, reduceMerges, reduceTransactions, reportProblem, resolveProblem, type ModuleContext, type ServerModule, withoutCredentials, exportFileName, keptAsBooks, type BooksRecords, dayToMs } from '@zollify/server-core';
+import { invoiceLanguage, invoicePdf } from './invoice-pdf';
 import { ACCESS_POINTS, AccessPointSchema, sendViaAccessPoint, type AccessPointConfig } from './peppol-access-points';
 
 /** An invoice is dated by the seller's calendar, whatever the server's clock zone. Belgium and Germany keep the same time. */
@@ -133,6 +133,30 @@ const summary = (d: PeppolDocument) => ({
   sentVia: d.sentVia ?? null,
 });
 
+const EmailBody = z.object({ to: z.string().trim().max(254).default(''), message: z.string().trim().max(4000).default('') });
+/** The few words of the mail an invoice travels in, in the invoice's language. */
+const MAIL_WORDS = {
+  de: { invoice: 'Rechnung', credit: 'Rechnungskorrektur', from: 'von', text: (what: string) => `Guten Tag,
+
+anbei erhalten Sie ${what} als PDF.
+
+Mit freundlichen Grüßen` },
+  en: { invoice: 'Invoice', credit: 'Credit note', from: 'from', text: (what: string) => `Hello,
+
+please find ${what} attached as a PDF.
+
+Kind regards` },
+  nl: { invoice: 'Factuur', credit: 'Creditnota', from: 'van', text: (what: string) => `Beste,
+
+in bijlage vindt u ${what} als pdf.
+
+Met vriendelijke groeten` },
+  fr: { invoice: 'Facture', credit: 'Note de crédit', from: 'de', text: (what: string) => `Bonjour,
+
+veuillez trouver ${what} en pièce jointe (PDF).
+
+Cordialement` },
+};
 const StatusBody = z.object({ status: z.enum(['sent', 'paid', 'issued']) });
 const CustomerBody = PeppolPartySchema;
 
@@ -217,7 +241,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
       app.get('/settings', async (req) => {
         const ap = accessPointOf(who(req));
         // The key never leaves the server; the screen only learns one is set.
-        return { settings: settingsOf(db, who(req)), overrides: storedOf(db, who(req)), fromProfile: peppolSellerFromProfile(artistOf(db, who(req))), accessPoint: ap ? { provider: ap.provider, sandbox: ap.sandbox, accountRef: ap.accountRef, hasKey: !!ap.apiKey } : null, providers: ACCESS_POINTS };
+        return { settings: settingsOf(db, who(req)), overrides: storedOf(db, who(req)), fromProfile: peppolSellerFromProfile(artistOf(db, who(req))), accessPoint: ap ? { provider: ap.provider, sandbox: ap.sandbox, accountRef: ap.accountRef, hasKey: !!ap.apiKey } : null, providers: ACCESS_POINTS, emailEnabled: ctx.mail.enabled };
       });
 
       app.put('/settings', async (req, reply) => {
@@ -472,6 +496,41 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
         const doc: PeppolDocument = { ...found.doc, status: found.doc.status === 'paid' ? 'paid' : 'sent', sentVia: { provider: ap.provider, at: Date.now(), reference: result.reference ?? null }, updatedAt: Date.now() };
         saveDoc(db, accountId, doc);
         return { document: doc, reference: result.reference ?? null };
+      });
+
+      /**
+       * Emails an issued document to the buyer: the PDF, which carries the
+       * invoice data inside it, from the server's own mail account with the
+       * seller as the address to reply to.
+       */
+      app.post<{ Params: { id: string } }>('/documents/:id/email', async (req, reply) => {
+        const accountId = who(req);
+        const found = docOf(db, accountId, req.params.id);
+        if (!found) return reply.code(404).send({ error: 'not_found' });
+        if (found.doc.status === 'draft' || !found.doc.number) return reply.code(409).send({ error: 'draft', message: 'Issue it first.' });
+        if (!ctx.mail.enabled) return reply.code(409).send({ error: 'no_mail', message: 'This server cannot send email - download the PDF and send it yourself.' });
+        const body = EmailBody.safeParse(req.body ?? {});
+        if (!body.success) return reply.code(400).send({ error: 'invalid_request' });
+        const to = body.data.to || found.doc.buyer.email;
+        if (!isPlainEmail(to)) return reply.code(400).send({ error: 'no_address', message: "Enter the buyer's email address." });
+        const seller = found.doc.seller ?? settingsOf(db, accountId);
+        const t = MAIL_WORDS[invoiceLanguage(found.doc, seller)];
+        const what = `${found.doc.kind === 'credit' ? t.credit : t.invoice} ${found.doc.number}`;
+        const sent = await ctx.mail.send({
+          to,
+          accountId,
+          subject: `${what} ${t.from} ${seller.name}`,
+          text: `${body.data.message || t.text(what)}
+
+${seller.name}
+`,
+          ...(isPlainEmail(seller.email) ? { replyTo: seller.email } : {}),
+          attachments: [{ filename: `${found.doc.number}.pdf`, content: await invoicePdf(found.doc, seller), contentType: 'application/pdf' }],
+        });
+        if (!sent) return reply.code(502).send({ error: 'send_failed', message: 'The email could not be sent - try again, or download the PDF and send it yourself.' });
+        const doc: PeppolDocument = { ...found.doc, status: found.doc.status === 'paid' ? 'paid' : 'sent', sentVia: { provider: 'email', at: Date.now(), reference: to }, updatedAt: Date.now() };
+        saveDoc(db, accountId, doc);
+        return { document: doc };
       });
 
       /** A draft invoice from a sale at the till - a business customer who wants a proper invoice. */

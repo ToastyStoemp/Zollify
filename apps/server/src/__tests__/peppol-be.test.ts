@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { buildGateway, setEnabled } from '@zollify/server-core';
+import { buildGateway, setEnabled, type MailMessage } from '@zollify/server-core';
 import type { PeppolDocument } from '@zollify/shared';
 import { peppolServerModule } from '../modules/peppol-be';
 
@@ -35,6 +35,8 @@ const invoice = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+const mails: MailMessage[] = [];
+
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'zollify-peppol-'));
   process.env.OWNER_EMAIL = 'owner@peppol.test';
@@ -50,6 +52,7 @@ beforeAll(async () => {
     requireHttps: false,
     trustProxy: false,
     logLevel: 'silent',
+    mailer: { enabled: true, send: async (m) => (mails.push(m), true) },
   });
   await app.ready();
   const login = (await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'owner@peppol.test', password: PASSWORD } })).json();
@@ -307,6 +310,18 @@ describe('an invoice from something else', () => {
     const piece = (await call(token, 'POST', '/from-commission/c1')).json().document;
     expect(piece.buyer).toMatchObject({ name: 'Erika Muster', email: 'erika@muster.test', country: 'DE' });
     expect(piece.lines).toEqual([{ description: 'Portrait', quantity: 1, unitCode: 'C62', unitPrice: 100, vatCategory: 'S', vatRate: 19 }]);
+
+    // By email: the PDF goes to the buyer, replies go to the seller, and the invoice counts as sent.
+    expect((await call(token, 'POST', `/documents/${piece.id}/email`)).statusCode).toBe(409);
+    await call(token, 'POST', `/documents/${piece.id}/issue`);
+    const mailed = await call(token, 'POST', `/documents/${piece.id}/email`);
+    expect(mailed.statusCode, mailed.body).toBe(200);
+    expect(mailed.json().document).toMatchObject({ status: 'sent', sentVia: { provider: 'email', reference: 'erika@muster.test' } });
+    const mail = mails.at(-1)!;
+    expect(mail).toMatchObject({ to: 'erika@muster.test', subject: `Rechnung ${mailed.json().document.number} von Atelier Fuchs` });
+    expect(mail.attachments![0]).toMatchObject({ filename: `${mailed.json().document.number}.pdf`, contentType: 'application/pdf' });
+    expect(Buffer.from(mail.attachments![0]!.content as Uint8Array).subarray(0, 5).toString()).toBe('%PDF-');
+    expect((await call(token, 'POST', `/documents/${piece.id}/email`, { to: 'not an address' })).statusCode).toBe(400);
 
     // A copy of an issued invoice is a fresh draft: no number, nothing of the old issue.
     const issued = (await call(token, 'POST', `/documents/${home.id}/issue`)).json().document;

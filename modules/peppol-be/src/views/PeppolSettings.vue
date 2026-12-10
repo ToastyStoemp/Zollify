@@ -17,6 +17,8 @@ const fromProfile = ref<PeppolSeller>(peppolSellerFromProfile(sdk().account()?.p
 const providers = ref<ProviderInfo[]>([]);
 const access = ref<AccessPointInfo | null>(null);
 const ap = reactive({ provider: '', apiKey: '', accountRef: '', sandbox: true });
+/** The chosen provider has no connection from here: there is nothing to fill in, only its note to read. */
+const manual = computed(() => !!providers.value.find((p) => p.id === ap.provider)?.manual);
 /** The seller's country: typed here, or the profile's. It picks the rules and the wording. */
 const country = computed(() => (settings.value.country || fromProfile.value.country || 'BE').toUpperCase());
 const error = ref<string | null>(null);
@@ -99,12 +101,14 @@ async function removeAp(): Promise<void> {
         <span>Access point</span>
         <select v-model="ap.provider"><option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }}</option></select>
       </label>
-      <label><span>API key{{ access ? ' (leave empty to keep)' : '' }}</span><input v-model="ap.apiKey" type="password" autocomplete="off" /></label>
-      <label><span>Your account id there</span><input v-model="ap.accountRef" type="text" placeholder="Storecove legal entity id" /></label>
+      <template v-if="!manual">
+        <label><span>API key{{ access ? ' (leave empty to keep)' : '' }}</span><input v-model="ap.apiKey" type="password" autocomplete="off" /></label>
+        <label><span>Your account id there</span><input v-model="ap.accountRef" type="text" placeholder="Storecove legal entity id" /></label>
+      </template>
     </div>
     <p v-if="providers.find((p) => p.id === ap.provider)" class="hint">{{ providers.find((p) => p.id === ap.provider)!.note }} <a :href="providers.find((p) => p.id === ap.provider)!.site" target="_blank" rel="noopener noreferrer">Website</a></p>
     <div class="row">
-      <button type="button" class="primary" :disabled="!ap.provider" @click="saveAp">Save access point</button>
+      <button v-if="!manual" type="button" class="primary" :disabled="!ap.provider" @click="saveAp">Save access point</button>
       <button v-if="access" type="button" class="quiet" @click="removeAp">Disconnect</button>
     </div>
   </section>

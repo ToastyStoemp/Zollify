@@ -8,6 +8,7 @@ import {
   creditDocument,
   deleteDocument,
   documentPdf,
+  emailDocument,
   documentXml,
   documentXrechnung,
   errorText,
@@ -41,6 +42,7 @@ import DocumentEditor from './DocumentEditor.vue';
 const docs = ref<DocumentSummary[] | null>(null);
 const customers = ref<Customer[]>([]);
 const settings = ref<PeppolSettings | null>(null);
+const emailEnabled = ref(false);
 const error = ref<string | null>(null);
 const busy = ref(false);
 const filter = ref<'all' | 'draft' | 'open' | 'paid'>('all');
@@ -51,6 +53,7 @@ async function refresh(): Promise<void> {
     docs.value = d;
     customers.value = c;
     settings.value = s.settings;
+    emailEnabled.value = s.emailEnabled;
   } catch (err) {
     error.value = errorText(err, 'Could not load invoices.');
   }
@@ -208,6 +211,32 @@ async function savePdf(): Promise<void> {
     sdk().ui.toast(errorText(err, 'Could not make the PDF.'), { kind: 'error' });
   }
 }
+/** The PDF to another app - mail, a messenger - through the share sheet; saved as a file where there is none. */
+async function sharePdf(): Promise<void> {
+  try {
+    const { filename, blob } = await documentPdf(open.value!.doc.id);
+    if (!(await sdk().ui.shareFile(filename, blob, 'application/pdf'))) await sdk().ui.saveFile(filename, blob, 'application/pdf');
+  } catch (err) {
+    sdk().ui.toast(errorText(err, 'Could not share the PDF.'), { kind: 'error' });
+  }
+}
+async function emailPdf(): Promise<void> {
+  const d = open.value!.doc;
+  // ponytail: the browser's own prompt confirms and corrects the address; a form of its own when a message or a copy to yourself is wanted.
+  const to = window.prompt(`Email ${d.number} as a PDF to:`, d.buyer.email)?.trim();
+  if (!to) return;
+  busy.value = true;
+  try {
+    const r = await emailDocument(d.id, to);
+    open.value = { doc: r.document, problems: [] };
+    await refresh();
+    sdk().ui.toast(`${d.number} sent to ${to}.`, { kind: 'success' });
+  } catch (err) {
+    sdk().ui.toast(errorText(err, 'Could not send the email.'), { kind: 'error' });
+  } finally {
+    busy.value = false;
+  }
+}
 async function saveXrechnung(): Promise<void> {
   const d = open.value!.doc;
   try {
@@ -320,6 +349,9 @@ const showCustomers = ref(false);
       @download="download"
       @preview="togglePreview"
       @pdf="savePdf"
+      @share="sharePdf"
+      @email="emailPdf"
+      :email-enabled="emailEnabled"
       @xrechnung="saveXrechnung"
       @status="status"
       @save-customer="saveAsCustomer"

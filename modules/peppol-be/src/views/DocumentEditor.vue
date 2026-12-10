@@ -18,7 +18,7 @@ import PartyFields from './PartyFields.vue';
  * One invoice or credit note. A draft is edited freely; an issued document
  * is shown as it was issued, with what can still be done to it.
  */
-const props = defineProps<{ doc: PeppolDocument; problems: PeppolProblem[]; customers: Customer[]; smallBusiness: boolean; country: string; busy: boolean }>();
+const props = defineProps<{ doc: PeppolDocument; problems: PeppolProblem[]; customers: Customer[]; smallBusiness: boolean; country: string; busy: boolean; preview: string | null }>();
 const emit = defineEmits<{
   close: [];
   save: [input: PeppolDocumentInput];
@@ -27,6 +27,10 @@ const emit = defineEmits<{
   credit: [];
   send: [];
   download: [];
+  /** Show or hide the PDF beside the form; a draft is saved first so the preview shows what is typed. */
+  preview: [input: PeppolDocumentInput];
+  pdf: [];
+  xrechnung: [];
   status: [status: 'sent' | 'paid' | 'issued'];
   'save-customer': [];
 }>();
@@ -139,19 +143,25 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
         <dt class="big">{{ doc.kind === 'credit' ? 'Credited' : 'To pay' }}</dt><dd class="big">{{ money(totals.payable) }}</dd>
       </dl>
     </div>
+    <template v-if="preview" #side>
+      <iframe class="pdf" :src="preview" title="Invoice preview" />
+    </template>
     <template #footer>
       <div class="footer">
         <template v-if="draft">
           <button v-if="doc.createdAt" type="button" class="quiet danger" @click="emit('remove')">Discard draft</button>
           <span class="grow" />
-          <button type="button" @click="emit('download')">Preview XML</button>
+          <button type="button" :class="{ on: preview }" :disabled="busy" @click="emit('preview', input())">Preview</button>
           <button type="button" :disabled="busy" @click="emit('save', input())">Save draft</button>
           <button type="button" class="primary" :disabled="busy" @click="emit('issue', input())">Issue</button>
         </template>
         <template v-else>
           <button v-if="doc.kind === 'invoice'" type="button" class="quiet" @click="emit('credit')">Credit note</button>
           <span class="grow" />
-          <button type="button" @click="emit('download')">Download XML</button>
+          <button type="button" :class="{ on: preview }" @click="emit('preview', input())">Preview</button>
+          <button type="button" @click="emit('pdf')">PDF</button>
+          <button type="button" @click="emit('download')">XML</button>
+          <button v-if="country === 'DE'" type="button" @click="emit('xrechnung')">XRechnung</button>
           <button v-if="doc.status !== 'paid'" type="button" @click="emit('status', 'paid')">Mark paid</button>
           <button v-else type="button" @click="emit('status', doc.sentVia ? 'sent' : 'issued')">Not paid</button>
           <button v-if="doc.buyer.peppolId" type="button" class="primary" :disabled="busy" @click="emit('send')">{{ doc.sentVia ? 'Send again' : 'Send over Peppol' }}</button>
@@ -183,6 +193,8 @@ h3 { margin: .3rem 0 0; font-size: .9rem; }
 .totals dt { color: var(--zfy-muted, #5a6472); }
 .totals dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .totals .big { font-weight: 700; color: var(--zfy-ink, #1a2230); font-size: 1rem; }
+.pdf { flex: 1; width: 100%; border: 0; border-radius: 0 16px 16px 0; background: var(--zfy-bg, #f1f4f6); }
+.footer button.on { border-color: var(--zfy-accent, #0a7a64); color: var(--zfy-accent-ink, #0a5a4a); }
 .footer { display: flex; gap: .5rem; align-items: center; width: 100%; flex-wrap: wrap; }
 .grow { flex: 1; }
 @media (max-width: 640px) {

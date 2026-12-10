@@ -71,6 +71,16 @@ const kboHint = (): string | null => {
     <label><span>{{ land() === 'BE' ? 'Enterprise number (KBO/BCE)' : 'Company number (optional)' }}</span><input v-model="party.companyId" type="text" :placeholder="ph('companyId', land() === 'BE' ? '0123.456.749' : '')" @blur="fromEnterpriseNumber" /></label>
     <label><span>{{ land() === 'DE' ? 'USt-IdNr.' : 'VAT number' }}</span><input v-model="party.vatNumber" type="text" :placeholder="ph('vatNumber', land() === 'DE' ? 'DE123456789' : land() === 'BE' ? 'BE0123456749' : '')" /></label>
     <p v-if="kboHint()" class="warn wide">{{ kboHint() }}</p>
+    <label v-if="!profile">
+      <span>Invoice language</span>
+      <select v-model="party.language">
+        <option value="">As usual for your country</option>
+        <option value="de">Deutsch</option>
+        <option value="en">English</option>
+        <option value="nl">Nederlands</option>
+        <option value="fr">Français</option>
+      </select>
+    </label>
     <fieldset class="wide">
       <legend>Peppol address{{ land() === 'BE' ? '' : ' (only to send over Peppol)' }}</legend>
       <div class="row">

@@ -65,6 +65,13 @@ export const setStatus = (id: string, status: 'sent' | 'paid' | 'issued'): Promi
 export const sendDocument = (id: string): Promise<{ document: PeppolDocument; reference: string | null }> => sdk().http.post(`documents/${encodeURIComponent(id)}/send`);
 export const fromSale = (saleId: string, customerId?: string): Promise<{ document: PeppolDocument; problems: PeppolProblem[] }> =>
   sdk().http.post(`from-sale/${encodeURIComponent(saleId)}`, customerId ? { customerId } : {});
+/** The invoice PDF (Factur-X: the invoice data travels inside it), as a file to show or save. */
+export async function documentPdf(id: string): Promise<{ filename: string; blob: Blob }> {
+  const r = await sdk().http.get<{ filename: string; pdf: string }>(`documents/${encodeURIComponent(id)}/pdf`);
+  return { filename: r.filename, blob: new Blob([Uint8Array.from(atob(r.pdf), (c) => c.charCodeAt(0))], { type: 'application/pdf' }) };
+}
+/** The invoice as XRechnung XML. Fails with the list of what it lacks when it cannot be one. */
+export const documentXrechnung = (id: string): Promise<string> => sdk().http.get<string>(`documents/${encodeURIComponent(id)}/xrechnung`);
 /** The UBL as text, for saving as a file. */
 export const documentXml = (id: string): Promise<string> => sdk().http.get<string>(`documents/${encodeURIComponent(id)}/xml`);
 

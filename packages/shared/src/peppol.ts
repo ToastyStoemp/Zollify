@@ -391,6 +391,9 @@ export function validatePeppol(doc: PeppolDocumentInput, seller: PeppolSettings)
     }
   });
   if (doc.kind === 'invoice' && totals.payable < 0) add('BR-CO-16', 'The invoice total is negative - make a credit note instead.');
+  // A German business buyer may ask for an XRechnung - a German format, so only a buyer in Germany. What it would lack is said now, as a note: once issued, nothing can be added.
+  // A consumer never asks for one, so a buyer without any company number is left in peace.
+  if (de && b.country === 'DE' && (b.vatNumber || b.companyId || b.peppolId)) for (const p of xrechnungProblems(doc, seller)) warn(p.rule, `If this buyer wants an XRechnung: ${p.message[0]!.toLowerCase()}${p.message.slice(1)}`);
   return out;
 }
 /** The problems that stop issuing; the rest are warnings. */

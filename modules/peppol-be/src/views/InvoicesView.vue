@@ -286,10 +286,16 @@ async function pick(): Promise<void> {
   sources.value = await loadSources().catch(() => ({ orders: [], commissions: [] }));
 }
 /** Opens the draft a source gave: from a sale, an order, a commission, or a copy of the open invoice. */
-async function draftFrom(make: () => Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>): Promise<void> {
+async function draftFrom(make: (again?: boolean) => Promise<{ document: PeppolDocument; problems: PeppolProblem[] }>): Promise<void> {
   picking.value = false;
   try {
-    const r = await make();
+    const r = await make().catch(async (err: unknown) => {
+      // Invoiced before: a second one only when the seller means it.
+      const body = (err as { body?: { error?: string; message?: string } } | null)?.body;
+      if (body?.error !== 'already_invoiced') throw err;
+      return (await sdk().ui.confirm(`${body.message} Make another invoice for it?`, 'Already invoiced', { confirm: 'Make another' })) ? make(true) : null;
+    });
+    if (!r) return;
     open.value = { doc: r.document, problems: r.problems };
     await refresh();
   } catch (err) {
@@ -363,9 +369,9 @@ const showCustomers = ref(false);
         <p class="hint">The trade customer becomes the buyer; the lines carry the order's trade prices, without VAT.</p>
         <ul class="sales">
           <li v-for="o in sources.orders" :key="o.id">
-            <button type="button" @click="draftFrom(() => fromOrder(o.id))">
+            <button type="button" @click="draftFrom((again) => fromOrder(o.id, again))">
               <span>Order {{ o.number }} · {{ o.status }}</span>
-              <span class="items">{{ o.customer }}</span>
+              <span class="items">{{ o.customer }}<template v-if="o.invoiced"> · {{ o.invoiced === 'draft' ? 'draft invoice' : o.invoiced }}</template></span>
               <strong>{{ fmtPrice(o.total, o.currency) }}</strong>
             </button>
           </li>
@@ -376,9 +382,9 @@ const showCustomers = ref(false);
         <p class="hint">One line: the piece at its price, which includes VAT. Add the buyer's address next.</p>
         <ul class="sales">
           <li v-for="c in sources.commissions" :key="c.id">
-            <button type="button" @click="draftFrom(() => fromCommission(c.id))">
+            <button type="button" @click="draftFrom((again) => fromCommission(c.id, again))">
               <span>{{ c.customer || 'Customer' }}</span>
-              <span class="items">{{ c.title }} · {{ c.status.replace('_', ' ') }}</span>
+              <span class="items">{{ c.title }} · {{ c.status.replace('_', ' ') }}<template v-if="c.invoiced"> · {{ c.invoiced === 'draft' ? 'draft invoice' : c.invoiced }}</template></span>
               <strong>{{ fmtPrice(c.total, c.currency) }}</strong>
             </button>
           </li>
@@ -388,7 +394,7 @@ const showCustomers = ref(false);
       <p class="hint">For a business customer who paid at the till and needs a proper invoice. The lines and VAT come from the sale; add the buyer next.</p>
       <ul class="sales">
         <li v-for="t in sales" :key="t.id">
-          <button type="button" @click="draftFrom(() => fromSale(t.id))">
+          <button type="button" @click="draftFrom((again) => fromSale(t.id, again))">
             <span>{{ new Date(t.timestamp).toLocaleString() }}</span>
             <span class="items">{{ t.items.map((i) => `${i.qty} × ${i.title}`).join(', ') }}</span>
             <strong>{{ fmtPrice(t.total, t.currency) }}</strong>

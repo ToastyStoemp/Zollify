@@ -264,6 +264,8 @@ export interface PeppolDocument extends PeppolDocumentInput {
    * before this was kept.
    */
   seller?: PeppolSettings;
+  /** The wholesale order or commission this invoice was made from, so it is not invoiced twice by accident. A till sale is `saleId`. */
+  source?: { kind: 'order' | 'commission'; id: string };
   /** Set once sent over Peppol: through which access point, when, and its reference. */
   sentVia?: { provider: string; at: number; reference: string | null };
 }

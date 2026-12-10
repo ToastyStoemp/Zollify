@@ -167,7 +167,9 @@ export async function clusterPdf(c: Cluster, mode: ReportMode): Promise<PdfFile>
   const dateRange = range(c);
   const displayName = c.customName || dateRange;
 
-  header(doc, accent, isPay ? 'PAYMENTS REPORT' : 'FEES REPORT', `${displayName} | ${c.device}`);
+  // The card reader's name stays off a revenue report: Lexware took "SumUp Solo" for the supplier and booked an expense.
+  // On a fees report it belongs - the reader's company is who charged them.
+  header(doc, accent, isPay ? 'PAYMENTS REPORT' : 'FEES REPORT', isPay ? `Revenue - ${displayName}` : `${displayName} | ${c.device}`);
 
   const cash = c.cashAmount || 0;
   const grandTotal = c.totalPay + cash;
@@ -221,7 +223,7 @@ export async function clusterPdf(c: Cluster, mode: ReportMode): Promise<PdfFile>
         data.cell.styles.fontStyle = 'bold';
       }
     },
-    didDrawPage: footer(doc, `${docId}  |  ${c.device}  |  ${dateRange}`),
+    didDrawPage: footer(doc, isPay ? `${docId}  |  ${dateRange}` : `${docId}  |  ${c.device}  |  ${dateRange}`),
   });
 
   totalBar(doc, accent, isPay ? 'TOTAL PAYMENTS' : 'TOTAL FEES', eur(isPay ? grandTotal : c.totalFee));

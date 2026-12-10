@@ -201,6 +201,15 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
       const who = (req: Parameters<ModuleContext['identity']>[0]) => ctx.identity(req).accountId;
       /** A table of another module, when that module is on this server. */
       const hasTable = (name: string): boolean => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+      /**
+       * The logo set under POS, Receipts, for the invoice PDF. Taken as it is now, not as it was at issue.
+       * ponytail: an issued invoice drawn again after the logo changed shows the new one; freeze it in the issued document if that ever matters.
+       */
+      const logoOf = (accountId: string): Buffer | null => {
+        if (!hasTable('pos_branding')) return null;
+        const row = db.prepare('SELECT logo FROM pos_branding WHERE accountId = ?').get(accountId) as { logo: string | null } | undefined;
+        return row?.logo ? Buffer.from(row.logo, 'base64') : null;
+      };
       /** Saves a new draft invoice made from something else - a sale, an order, a commission, an earlier invoice. */
       const newDraft = (accountId: string, from: Pick<PeppolDocument, 'currency' | 'buyer' | 'lines' | 'note'> & Partial<PeppolDocument>): { document: PeppolDocument; problems: ReturnType<typeof validatePeppol> } => {
         const settings = settingsOf(db, accountId);
@@ -444,7 +453,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
       app.get<{ Params: { id: string } }>('/documents/:id/pdf', async (req, reply) => {
         const found = docOf(db, who(req), req.params.id);
         if (!found) return reply.code(404).send({ error: 'not_found' });
-        const bytes = await invoicePdf(found.doc, found.doc.seller ?? settingsOf(db, who(req)));
+        const bytes = await invoicePdf(found.doc, found.doc.seller ?? settingsOf(db, who(req)), logoOf(who(req)));
         return { filename: `${(found.doc.number ?? 'draft').replace(/[^\w-]+/g, '-')}.pdf`, pdf: Buffer.from(bytes).toString('base64') };
       });
 
@@ -546,7 +555,7 @@ export function peppolServerModule(jwtSecret: string): ServerModule {
 ${seller.name}
 `,
           ...(isPlainEmail(seller.email) ? { replyTo: seller.email } : {}),
-          attachments: [{ filename: `${found.doc.number}.pdf`, content: await invoicePdf(found.doc, seller), contentType: 'application/pdf' }],
+          attachments: [{ filename: `${found.doc.number}.pdf`, content: await invoicePdf(found.doc, seller, logoOf(accountId)), contentType: 'application/pdf' }],
         };
         const sent = await ctx.mail.send({ ...mail, to });
         // The seller's own copy is a courtesy: the invoice went out whether or not it arrives.

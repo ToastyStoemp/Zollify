@@ -390,5 +390,16 @@ describe('an invoice from something else', () => {
     expect(again.json().document.id).toBe(draft.id);
     expect((await call(token, 'POST', '/from-sale/sale-2')).statusCode).toBe(409);
     expect((await call(token, 'POST', '/from-sale/nope')).statusCode).toBe(404);
+
+    // The receipt logo, where the POS module keeps it, is drawn on the PDF; a broken one is left out.
+    const pdf = async (): Promise<string> => Buffer.from((await call(token, 'GET', `/documents/${draft.id}/pdf`)).json().pdf, 'base64').toString('latin1');
+    expect(await pdf()).not.toContain('/Subtype /Image');
+    const db = app.zollify.db;
+    db.exec('CREATE TABLE IF NOT EXISTS pos_branding (accountId TEXT PRIMARY KEY, logo TEXT, footer TEXT, updatedAt INTEGER)');
+    const brand = db.prepare('INSERT OR REPLACE INTO pos_branding (accountId, logo, footer, updatedAt) VALUES (?, ?, NULL, 0)');
+    brand.run(reg.user.accountId, 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+    expect(await pdf()).toContain('/Subtype /Image');
+    brand.run(reg.user.accountId, Buffer.from('not a png').toString('base64'));
+    expect(await pdf()).toMatch(/^%PDF-/);
   });
 });

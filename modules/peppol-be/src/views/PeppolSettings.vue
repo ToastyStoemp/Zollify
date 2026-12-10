@@ -77,6 +77,8 @@ async function removeAp(): Promise<void> {
       Name, address, VAT number, enterprise number and email come from your Business profile - change them once, there.
       <router-link :to="{ name: 'settings', query: { panel: 'core.profile' } }">Edit Business profile</router-link>
       Fill in a field below only when your invoices must say something different; a blank field follows the profile.
+      The logo on the PDF is your receipt logo.
+      <router-link :to="{ name: 'settings', query: { panel: 'pos.receipts' } }">Change the logo</router-link>
     </p>
     <PartyFields v-model="settings" :profile="fromProfile" />
     <div class="grid">

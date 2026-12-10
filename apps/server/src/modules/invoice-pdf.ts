@@ -141,8 +141,11 @@ const INK = rgb(0.1, 0.1, 0.12);
 const MUTED = rgb(0.4, 0.42, 0.46);
 const RULE = rgb(0.82, 0.84, 0.87);
 
-/** The invoice as Factur-X PDF bytes. A draft is marked as one and carries the number DRAFT. */
-export async function invoicePdf(doc: PeppolDocument, seller: PeppolSettings): Promise<Uint8Array> {
+/**
+ * The invoice as Factur-X PDF bytes. A draft is marked as one and carries the number DRAFT.
+ * `logo` is a PNG drawn above the seller's name; one that cannot be read is left out, never a reason to fail.
+ */
+export async function invoicePdf(doc: PeppolDocument, seller: PeppolSettings, logo?: Uint8Array | null): Promise<Uint8Array> {
   const t = WORDS[invoiceLanguage(doc, seller)];
   const credit = doc.kind === 'credit';
   const draft = doc.status === 'draft';
@@ -198,11 +201,17 @@ export async function invoicePdf(doc: PeppolDocument, seller: PeppolSettings): P
 
   newPage();
 
-  // Seller, and what this document is.
-  text(seller.name, M, y - 4, { font: bold, size: 14 });
-  [seller.street, `${seller.postalCode} ${seller.city}`.trim(), seller.country !== doc.buyer.country ? seller.country : ''].filter(Boolean).forEach((l, i) => text(l, M, y - 20 - i * 12, { color: MUTED }));
+  // Seller, and what this document is. The logo, if any, sits above the name, no taller than 48 pt nor wider than 180 pt.
   text(credit ? t.credit : t.invoice, W - M, y - 6, { font: bold, size: 18, right: true });
   if (draft) text(t.draft, W - M, y - 24, { font: bold, size: 11, color: rgb(0.75, 0.3, 0.15), right: true });
+  const image = logo?.length ? await pdf.embedPng(logo).catch(() => null) : null;
+  if (image) {
+    const { width, height } = image.scaleToFit(180, 48);
+    page.drawImage(image, { x: M, y: y - height, width, height });
+    y -= height + 14;
+  }
+  text(seller.name, M, y - 4, { font: bold, size: 14 });
+  [seller.street, `${seller.postalCode} ${seller.city}`.trim(), seller.country !== doc.buyer.country ? seller.country : ''].filter(Boolean).forEach((l, i) => text(l, M, y - 20 - i * 12, { color: MUTED }));
   y -= 80;
 
   // Buyer on the left, the invoice's own details on the right.

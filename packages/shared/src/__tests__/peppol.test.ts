@@ -4,7 +4,11 @@ import {
   isBelgianEnterpriseNumber,
   isIban,
   isStructuredReference,
+  PeppolDocumentInputSchema,
+  blocking,
   normaliseBelgianVat,
+  partyFromTradeCustomer,
+  resolvePeppolSettings,
   peppolTotals,
   peppolUbl,
   structuredReference,
@@ -133,5 +137,78 @@ describe('UBL', () => {
     const supplier = xml.slice(xml.indexOf('<cac:AccountingSupplierParty>'), xml.indexOf('</cac:AccountingSupplierParty>'));
     expect(supplier).toContain(`<cbc:CompanyID>BE${SELLER_KBO}</cbc:CompanyID>`);
     expect(xml.match(/<cbc:Note>/g)).toHaveLength(1);
+  });
+});
+
+describe('a German seller', () => {
+  const german = PeppolSettingsSchema.parse({ name: 'Atelier Fuchs', taxNumber: '12/345/67890', street: 'Torstr. 1', city: 'Berlin', postalCode: '10115', country: 'DE', iban: 'DE89 3704 0044 0532 0130 00', smallBusinessExempt: true });
+  const consumer = { name: 'Erika Muster', vatNumber: '', companyId: '', street: '', city: '', postalCode: '', country: 'DE', email: 'erika@example.test', peppolScheme: '9930', peppolId: '' };
+  const sale: PeppolDocument = { ...doc, buyer: consumer, buyerReference: '', deliveryDate: '2026-10-06', paymentReference: doc.number, lines: [{ description: 'Fox print', quantity: 1, unitCode: 'C62', unitPrice: 40, vatCategory: 'E', vatRate: 0 }] };
+
+  it('invoices a consumer without Peppol, by §14 and §19 UStG', () => {
+    expect(validatePeppol(sale, german)).toEqual([]);
+    const rules = (d: PeppolDocument, s = german): string[] => validatePeppol(d, s).map((p) => p.rule);
+    expect(rules(sale, { ...german, taxNumber: '' })).toContain('DE-14-TAX');
+    expect(rules({ ...sale, deliveryDate: undefined })).toContain('DE-14-DELIVERY');
+    expect(rules({ ...sale, lines: [{ ...sale.lines[0]!, vatCategory: 'S', vatRate: 19 }] })).toContain('DE-19');
+    // Above 250 EUR the buyer's address is needed.
+    expect(rules({ ...sale, lines: [{ ...sale.lines[0]!, unitPrice: 300 }] })).toContain('DE-14-BUYER');
+    // A buyer with a Peppol address brings the Peppol rules back, as warnings: the invoice can still go as a file.
+    const peppolBuyer = validatePeppol({ ...sale, buyer: { ...consumer, peppolId: 'DE123456789' } }, german);
+    expect(peppolBuyer.map((p) => p.rule)).toEqual(['PEPPOL-EN16931-R020', 'PEPPOL-EN16931-R003']);
+    expect(blocking(peppolBuyer)).toEqual([]);
+    // No bank account is needed; a wrong one is still caught.
+    expect(rules(sale, { ...german, iban: '' })).toEqual([]);
+    expect(rules(sale, { ...german, iban: 'DE00 0000' })).toContain('BR-50');
+  });
+
+  it('writes the Steuernummer, the §19 mention and an email address where there is no Peppol one', () => {
+    const xml = peppolUbl(sale, german);
+    expect(xml).toContain('<cbc:CompanyID>12/345/67890</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>FC</cbc:ID></cac:TaxScheme>');
+    expect(xml).toContain('§19 UStG');
+    expect(xml).not.toContain('56bis');
+    expect(xml).toContain('<cbc:EndpointID schemeID="EM">erika@example.test</cbc:EndpointID>');
+    expect(xml).toContain(`<cbc:PaymentID>${doc.number}</cbc:PaymentID>`);
+  });
+
+  it('checks where reverse-charge supplies and exports go', () => {
+    const vat = { ...german, smallBusinessExempt: false, vatNumber: 'DE123456789' };
+    const line = (vatCategory: 'K' | 'G') => [{ ...sale.lines[0]!, vatCategory, vatRate: 0 }];
+    const to = (country: string, vatNumber = '') => ({ ...consumer, country, vatNumber, street: 'x', city: 'y', postalCode: 'z' });
+    const rules = (d: PeppolDocument): string[] => validatePeppol(d, vat).map((p) => p.rule);
+    expect(rules({ ...sale, lines: line('K'), buyer: to('NL', 'NL123456789B01') })).toEqual([]);
+    expect(rules({ ...sale, lines: line('K'), buyer: to('CH', 'CHE123') })).toContain('BR-IC-02');
+    expect(rules({ ...sale, lines: line('G'), buyer: to('CH') })).toEqual([]);
+    expect(rules({ ...sale, lines: line('G'), buyer: to('FR') })).toContain('BR-G-EU');
+    const xml = peppolUbl({ ...sale, lines: line('G'), buyer: to('CH') }, vat);
+    expect(xml).toContain('Steuerfreie Ausfuhrlieferung');
+  });
+
+  it('reads the profile: a tax field that is no USt-IdNr. is the Steuernummer', () => {
+    const base = { companyName: 'Atelier Fuchs', countryOfOrigin: 'Germany' };
+    expect(resolvePeppolSettings({}, { ...base, vatId: '12/345/67890' })).toMatchObject({ country: 'DE', vatNumber: '', taxNumber: '12/345/67890', peppolScheme: '9930' });
+    expect(resolvePeppolSettings({}, { ...base, vatId: 'DE 123456789' })).toMatchObject({ vatNumber: 'DE123456789', taxNumber: '' });
+  });
+});
+
+describe('a half-filled draft', () => {
+  it('saves as it is, and is held back only when issued', () => {
+    const half = PeppolDocumentInputSchema.parse({ issueDate: '2026-10-06', dueDate: '', deliveryDate: '', buyer: { name: '', country: '' }, lines: [{ description: '', quantity: 0, unitPrice: 0 }] });
+    expect(half).toMatchObject({ dueDate: undefined, deliveryDate: undefined });
+    expect(validatePeppol(half, seller).map((p) => p.rule)).toEqual(expect.arrayContaining(['BR-07', 'BR-11', 'BR-25', 'BR-22']));
+  });
+});
+
+describe('a wholesale customer as a buyer', () => {
+  it('takes street, postcode and city from the address text', () => {
+    expect(partyFromTradeCustomer({ company: 'Laden GmbH', email: 'a@b.test', vatNumber: 'DE123456789', enterpriseNumber: '', address: 'Hauptstr. 5\n10115 Berlin', country: 'DE' })).toMatchObject({
+      name: 'Laden GmbH',
+      street: 'Hauptstr. 5',
+      postalCode: '10115',
+      city: 'Berlin',
+      country: 'DE',
+      peppolId: '',
+    });
+    expect(partyFromTradeCustomer({ company: 'Winkel', email: '', vatNumber: '', enterpriseNumber: BUYER_KBO, address: '', country: 'BE' })).toMatchObject({ peppolScheme: '0208', peppolId: BUYER_KBO });
   });
 });

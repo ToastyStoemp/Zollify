@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import {
-  BELGIAN_VAT_RATES,
   VAT_CATEGORIES,
   VAT_CATEGORY_LABELS,
   fmtPrice,
   peppolTotals,
+  vatRatesFor,
   type PeppolDocument,
   type PeppolDocumentInput,
   type PeppolProblem,
@@ -18,7 +18,7 @@ import PartyFields from './PartyFields.vue';
  * One invoice or credit note. A draft is edited freely; an issued document
  * is shown as it was issued, with what can still be done to it.
  */
-const props = defineProps<{ doc: PeppolDocument; problems: PeppolProblem[]; customers: Customer[]; smallBusiness: boolean; busy: boolean }>();
+const props = defineProps<{ doc: PeppolDocument; problems: PeppolProblem[]; customers: Customer[]; smallBusiness: boolean; country: string; busy: boolean }>();
 const emit = defineEmits<{
   close: [];
   save: [input: PeppolDocumentInput];
@@ -48,15 +48,20 @@ const form = ref<PeppolDocumentInput>(JSON.parse(JSON.stringify({
   saleId: props.doc.saleId,
 })) as PeppolDocumentInput);
 const totals = computed(() => peppolTotals(form.value.lines));
+/** The form as it is sent: an emptied number box holds '', which is no number - it counts as 0 so the draft still saves. */
+const input = (): PeppolDocumentInput => ({ ...form.value, lines: form.value.lines.map((l) => ({ ...l, quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0, vatRate: Number(l.vatRate) || 0 })) });
 const money = (n: number): string => fmtPrice(n, form.value.currency);
 
+/** The seller country's rates, offered in the rate box; any other rate can be typed (a consumer abroad under the One-Stop-Shop). */
+const rates = computed(() => vatRatesFor(props.country));
+const usualRate = computed(() => rates.value[0] ?? 0);
 function addLine(): void {
-  form.value.lines.push({ description: '', quantity: 1, unitCode: 'C62', unitPrice: 0, vatCategory: props.smallBusiness ? 'E' : 'S', vatRate: props.smallBusiness ? 0 : 21 });
+  form.value.lines.push({ description: '', quantity: 1, unitCode: 'C62', unitPrice: 0, vatCategory: props.smallBusiness ? 'E' : 'S', vatRate: props.smallBusiness ? 0 : usualRate.value });
 }
 function categoryChanged(i: number): void {
   const l = form.value.lines[i]!;
   if (l.vatCategory !== 'S') l.vatRate = 0;
-  else if (!l.vatRate) l.vatRate = 21;
+  else if (!l.vatRate) l.vatRate = usualRate.value;
 }
 const customerId = ref('');
 function pickCustomer(): void {
@@ -73,14 +78,14 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
 </script>
 
 <template>
-  <ModalShell :title="title" @close="emit('close')">
+  <ModalShell :title="title" wide @close="emit('close')">
     <div class="editor">
       <p v-if="!draft" class="state">
         {{ STATUS[doc.status] }}<template v-if="doc.sentVia"> over Peppol on {{ new Date(doc.sentVia.at).toLocaleDateString() }}</template>
         <template v-if="doc.paymentReference"> · payment reference {{ doc.paymentReference }}</template>
       </p>
       <ul v-if="draft && problems.length" class="problems" role="alert">
-        <li v-for="p in problems" :key="p.rule + p.message"><code>{{ p.rule }}</code> {{ p.message }}</li>
+        <li v-for="p in problems" :key="p.rule + p.message" :class="{ soft: p.level === 'warning' }"><code>{{ p.level === 'warning' ? 'Note' : p.rule }}</code> {{ p.message }}</li>
       </ul>
       <p v-if="doc.kind === 'credit' && form.invoiceRef" class="hint">Corrects invoice {{ form.invoiceRef.number }} of {{ form.invoiceRef.issueDate }}. Enter what is credited - all of it, or the part that changes.</p>
 
@@ -105,7 +110,7 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
 
         <h3>Lines</h3>
         <div class="lines">
-          <div class="line head" aria-hidden="true"><span class="desc">Description</span><span>Qty</span><span>Unit price excl. VAT</span><span>VAT</span><span></span><span class="net">Net</span></div>
+          <div class="line head" aria-hidden="true"><span class="desc">Description</span><span>Qty</span><span>Unit price excl. VAT</span><span>VAT</span><span>Rate %</span><span class="net">Net</span></div>
           <div v-for="(l, i) in form.lines" :key="i" class="line">
             <input v-model="l.description" class="desc" type="text" placeholder="Description" aria-label="Description" />
             <input v-model.number="l.quantity" type="number" step="any" aria-label="Quantity" />
@@ -113,13 +118,13 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
             <select v-model="l.vatCategory" aria-label="VAT" @change="categoryChanged(i)">
               <option v-for="c in VAT_CATEGORIES" :key="c" :value="c">{{ VAT_CATEGORY_LABELS[c] }}</option>
             </select>
-            <select v-if="l.vatCategory === 'S'" v-model.number="l.vatRate" aria-label="VAT rate">
-              <option v-for="r in BELGIAN_VAT_RATES.filter((r) => r > 0)" :key="r" :value="r">{{ r }}%</option>
-            </select>
+            <input v-if="l.vatCategory === 'S'" v-model.number="l.vatRate" type="number" min="0" max="100" step="any" list="vat-rates" aria-label="VAT rate in percent" title="VAT rate in percent" />
+            <span v-else />
             <span class="net">{{ money(totals.lines[i] ?? 0) }}</span>
             <button v-if="draft && form.lines.length > 1" type="button" class="quiet" aria-label="Remove line" @click="form.lines.splice(i, 1)">×</button>
           </div>
         </div>
+        <datalist id="vat-rates"><option v-for="r in rates" :key="r" :value="r" /></datalist>
         <button v-if="draft" type="button" class="quiet small" @click="addLine">+ Add line</button>
 
         <label class="block"><span>Note</span><textarea v-model="form.note" rows="2" /></label>
@@ -140,8 +145,8 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
           <button v-if="doc.createdAt" type="button" class="quiet danger" @click="emit('remove')">Discard draft</button>
           <span class="grow" />
           <button type="button" @click="emit('download')">Preview XML</button>
-          <button type="button" :disabled="busy" @click="emit('save', form)">Save draft</button>
-          <button type="button" class="primary" :disabled="busy" @click="emit('issue', form)">Issue</button>
+          <button type="button" :disabled="busy" @click="emit('save', input())">Save draft</button>
+          <button type="button" class="primary" :disabled="busy" @click="emit('issue', input())">Issue</button>
         </template>
         <template v-else>
           <button v-if="doc.kind === 'invoice'" type="button" class="quiet" @click="emit('credit')">Credit note</button>
@@ -149,7 +154,7 @@ const STATUS: Record<PeppolDocument['status'], string> = { draft: 'Draft', issue
           <button type="button" @click="emit('download')">Download XML</button>
           <button v-if="doc.status !== 'paid'" type="button" @click="emit('status', 'paid')">Mark paid</button>
           <button v-else type="button" @click="emit('status', doc.sentVia ? 'sent' : 'issued')">Not paid</button>
-          <button type="button" class="primary" :disabled="busy" @click="emit('send')">{{ doc.sentVia ? 'Send again' : 'Send over Peppol' }}</button>
+          <button v-if="doc.buyer.peppolId" type="button" class="primary" :disabled="busy" @click="emit('send')">{{ doc.sentVia ? 'Send again' : 'Send over Peppol' }}</button>
         </template>
       </div>
     </template>
@@ -165,6 +170,7 @@ h3 { margin: .3rem 0 0; font-size: .9rem; }
 .hint, .state { margin: 0; color: var(--zfy-muted, #5a6472); font-size: .84rem; }
 .state { font-weight: 600; color: var(--zfy-accent-ink, #0a5a4a); }
 .problems { margin: 0; padding: .5rem .7rem .5rem 1.6rem; border-radius: 8px; background: var(--zfy-signal-soft, #f6e5df); font-size: .82rem; display: flex; flex-direction: column; gap: .2rem; }
+.problems .soft { color: var(--zfy-muted, #5a6472); }
 .problems code { font-size: .72rem; color: var(--zfy-muted, #5a6472); }
 .pick select { width: 100%; }
 .lines { display: flex; flex-direction: column; gap: .35rem; }

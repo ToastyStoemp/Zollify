@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { COUNTRY_CODES } from './countries';
-import { formatEnterpriseNumber, isBelgianEnterpriseNumber, normaliseBelgianVat, PeppolSettingsSchema, type PeppolParty, type PeppolSettings } from './peppol';
+import { formatEnterpriseNumber, isBelgianEnterpriseNumber, isGermanVat, normaliseBelgianVat, PeppolSettingsSchema, type PeppolParty, type PeppolSettings } from './peppol';
 import type { ArtistDetails } from './protocol';
 import { cleanProfileLinks, hasProfileLinks, type ProfileLinks } from './receipt-socials';
 
@@ -111,7 +111,12 @@ export function resolvePeppolSettings(stored: Partial<PeppolSettings> | null | u
     if (typeof v !== 'string' || !v.trim()) merged[k] = from[k];
   }
   if (!merged.country) merged.country = 'BE';
-  if (!merged.peppolScheme) merged.peppolScheme = '0208';
+  // A German profile's one tax field holds either number: what is not a USt-IdNr. is the Steuernummer.
+  if (merged.country === 'DE' && typeof merged.vatNumber === 'string' && merged.vatNumber && !isGermanVat(merged.vatNumber) && !merged.taxNumber) {
+    merged.taxNumber = merged.vatNumber;
+    merged.vatNumber = '';
+  }
+  if (!merged.peppolScheme) merged.peppolScheme = merged.country === 'DE' ? '9930' : '0208';
   const parsed = PeppolSettingsSchema.safeParse(merged);
   return parsed.success ? parsed.data : PeppolSettingsSchema.parse({});
 }

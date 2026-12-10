@@ -1,10 +1,13 @@
 import { z } from 'zod';
+import { EU_COUNTRIES } from './vat';
+import type { TradeCustomer } from './wholesale';
 
 /**
- * Belgian e-invoices over Peppol: Peppol BIS Billing 3.0 (UBL 2.1), the
- * format Belgian B2B invoices must use from 2026.
+ * Invoices as EN 16931 documents: Peppol BIS Billing 3.0 (UBL 2.1), the
+ * format Belgian B2B invoices must use from 2026, with the Belgian and German
+ * rules for what an invoice must say. The seller's country picks the rules.
  *
- * Everything here is pure - checking Belgian numbers, computing totals by
+ * Everything here is pure - checking numbers, computing totals by
  * the EN 16931 rules, validating a document against the rules that most
  * often reject one, and writing the UBL XML - so it is tested on its own and
  * the server only stores and numbers documents.
@@ -75,7 +78,8 @@ export function isIban(raw: string): boolean {
 /** Peppol participant identifier schemes most used here: Belgian enterprise number, Belgian VAT, Dutch KVK, GLN. */
 export const PEPPOL_SCHEMES = ['0208', '9925', '0106', '0088', '9944', '0007', '0184', '9930'] as const;
 
-const Country = z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/);
+// Blank is allowed so a half-filled draft saves; issuing asks for it (BR-11).
+const Country = z.string().trim().toUpperCase().regex(/^([A-Z]{2})?$/);
 export const PeppolPartySchema = z.object({
   /** Required to issue (BR-06/BR-07), not to save a draft. */
   name: z.string().trim().max(200).default(''),
@@ -94,13 +98,38 @@ export const PeppolPartySchema = z.object({
 });
 export type PeppolParty = z.infer<typeof PeppolPartySchema>;
 
+/**
+ * A wholesale trade customer as an invoice party. Its address is one free
+ * text: the first line is taken as the street and a second line like
+ * "10115 Berlin" as postcode and city - anything else is left to correct by hand.
+ */
+export function partyFromTradeCustomer(c: Pick<TradeCustomer, 'company' | 'email' | 'vatNumber' | 'enterpriseNumber' | 'address' | 'country'>): PeppolParty {
+  const [street = '', second = ''] = c.address.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const place = /^(\S+)\s+(.+)$/.exec(second);
+  const country = /^[A-Z]{2}$/.test(c.country) ? c.country : 'BE';
+  const kbo = country === 'BE' && isBelgianEnterpriseNumber(c.enterpriseNumber) ? enterpriseDigits(c.enterpriseNumber) : '';
+  return PeppolPartySchema.parse({
+    name: c.company,
+    vatNumber: c.vatNumber.slice(0, 30),
+    companyId: c.enterpriseNumber.slice(0, 30),
+    street: street.slice(0, 200),
+    postalCode: (place?.[1] ?? '').slice(0, 20),
+    city: (place?.[2] ?? '').slice(0, 100),
+    country,
+    email: c.email,
+    ...(kbo ? { peppolScheme: '0208', peppolId: kbo } : {}),
+  });
+}
+
 export const PeppolSettingsSchema = PeppolPartySchema.extend({
+  /** German Steuernummer, for a seller without a USt-IdNr (§14 UStG asks for one of the two). */
+  taxNumber: z.string().trim().max(30).default(''),
   iban: z.string().trim().max(40).default(''),
   bic: z.string().trim().max(15).default(''),
   invoicePrefix: z.string().trim().max(12).regex(/^[\w-]*$/).default('INV'),
   creditPrefix: z.string().trim().max(12).regex(/^[\w-]*$/).default('CN'),
   paymentDays: z.number().int().min(0).max(365).default(30),
-  /** Belgian small-business VAT exemption (art. 56bis): every line exempt, with the legal mention. */
+  /** Small-business VAT exemption (Belgium art. 56bis, Germany §19 UStG): every line exempt, with the legal mention. */
   smallBusinessExempt: z.boolean().default(false),
   /** A note printed on every invoice, e.g. terms. */
   defaultNote: z.string().max(1000).default(''),
@@ -124,21 +153,42 @@ export const VAT_CATEGORY_LABELS: Record<VatCategory, string> = {
   G: 'Export outside the EU',
   O: 'Not subject to VAT',
 };
-/** Belgian VAT rates. */
-export const BELGIAN_VAT_RATES = [21, 12, 6, 0] as const;
+/**
+ * The seller country's own VAT rates, offered first. Any rate can be typed:
+ * a sale to a consumer in another EU country under the One-Stop-Shop carries
+ * that country's rate.
+ */
+export const vatRatesFor = (country: string): number[] => (country === 'DE' ? [19, 7] : country === 'BE' ? [21, 12, 6] : []);
 
-/** Why a line carries no VAT, as the invoice must say. */
-export const EXEMPTION_REASONS: Partial<Record<VatCategory, { code: string; text: string }>> = {
-  AE: { code: 'VATEX-EU-AE', text: 'Verlegging van heffing - autoliquidation (art. 51 §2 WBTW/Code TVA)' },
-  K: { code: 'VATEX-EU-IC', text: 'Intracommunautaire levering - livraison intracommunautaire (art. 39bis WBTW/Code TVA)' },
-  G: { code: 'VATEX-EU-G', text: 'Export outside the EU (art. 39 WBTW/Code TVA)' },
-  O: { code: 'VATEX-EU-O', text: 'Not subject to VAT' },
+type Reason = { code: string; text: string };
+/** Why a line carries no VAT, as the invoice must say - in the words of the seller's country. */
+const REASONS: Record<'BE' | 'DE', Partial<Record<VatCategory, Reason>>> = {
+  BE: {
+    AE: { code: 'VATEX-EU-AE', text: 'Verlegging van heffing - autoliquidation (art. 51 §2 WBTW/Code TVA)' },
+    K: { code: 'VATEX-EU-IC', text: 'Intracommunautaire levering - livraison intracommunautaire (art. 39bis WBTW/Code TVA)' },
+    G: { code: 'VATEX-EU-G', text: 'Export outside the EU (art. 39 WBTW/Code TVA)' },
+    O: { code: 'VATEX-EU-O', text: 'Not subject to VAT' },
+  },
+  DE: {
+    AE: { code: 'VATEX-EU-AE', text: 'Steuerschuldnerschaft des Leistungsempfängers - Reverse charge (§13b UStG)' },
+    K: { code: 'VATEX-EU-IC', text: 'Steuerfreie innergemeinschaftliche Lieferung - Tax-free intra-community supply (§4 Nr. 1b, §6a UStG)' },
+    G: { code: 'VATEX-EU-G', text: 'Steuerfreie Ausfuhrlieferung - Tax-free export (§4 Nr. 1a, §6 UStG)' },
+    O: { code: 'VATEX-EU-O', text: 'Nicht steuerbar - Not subject to VAT' },
+  },
 };
-export const SMALL_BUSINESS_MENTION = 'Bijzondere vrijstellingsregeling kleine ondernemingen - Régime particulier de franchise des petites entreprises (art. 56bis WBTW/Code TVA)';
+const SMALL_BUSINESS: Record<'BE' | 'DE', string> = {
+  BE: 'Bijzondere vrijstellingsregeling kleine ondernemingen - Régime particulier de franchise des petites entreprises (art. 56bis WBTW/Code TVA)',
+  DE: 'Gemäß §19 UStG wird keine Umsatzsteuer berechnet (Kleinunternehmer).',
+};
+/** The country whose wording applies: Germany's for a German seller, Belgium's otherwise (as before Germany was added). */
+const rulesOf = (country: string): 'BE' | 'DE' => (country === 'DE' ? 'DE' : 'BE');
+export const smallBusinessMention = (country: string): string => SMALL_BUSINESS[rulesOf(country)];
+export const isGermanVat = (raw: string): boolean => /^DE\d{9}$/.test(raw.replace(/\s+/g, '').toUpperCase());
 
 export const PeppolLineSchema = z.object({
-  description: z.string().trim().min(1).max(300),
-  quantity: z.number().min(-1_000_000).max(1_000_000).refine((q) => q !== 0, 'Quantity cannot be zero.'),
+  // A draft saves with an empty description or a zero quantity; issuing does not (BR-25, BR-22).
+  description: z.string().trim().max(300).default(''),
+  quantity: z.number().min(-1_000_000).max(1_000_000),
   /** UN/ECE Rec 20: C62 one/unit, H87 piece, HUR hour, DAY day, KGM kilogram, MTR metre, LS lump sum. */
   unitCode: z.string().trim().regex(/^[A-Z0-9]{1,3}$/).default('C62'),
   /** Net unit price, excluding VAT. */
@@ -149,10 +199,12 @@ export const PeppolLineSchema = z.object({
 export type PeppolLine = z.infer<typeof PeppolLineSchema>;
 
 const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A date field that was emptied in the form arrives as '' - that is "no date", not a bad one. */
+const OptionalDate = z.preprocess((v) => (v === '' || v === null ? undefined : v), IsoDate.optional());
 export const PeppolDocumentInputSchema = z.object({
   kind: z.enum(['invoice', 'credit']).default('invoice'),
   issueDate: IsoDate,
-  dueDate: IsoDate.optional(),
+  dueDate: OptionalDate,
   currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('EUR'),
   buyer: PeppolPartySchema,
   /** The buyer's reference (BT-10) - Peppol needs it or an order reference. */
@@ -161,7 +213,7 @@ export const PeppolDocumentInputSchema = z.object({
   lines: z.array(PeppolLineSchema).min(1).max(500),
   note: z.string().max(1000).default(''),
   /** When the goods or services were delivered, if not the invoice date (needed for intra-EU supplies). */
-  deliveryDate: IsoDate.optional(),
+  deliveryDate: OptionalDate,
   /** For a credit note: the invoice it corrects. */
   invoiceRef: z.object({ number: z.string().max(60), issueDate: IsoDate }).nullable().default(null),
   /** The till sale it was made from, if any. */
@@ -180,6 +232,12 @@ export interface PeppolDocument extends PeppolDocumentInput {
   createdAt: number;
   updatedAt: number;
   issuedAt: number | null;
+  /**
+   * The seller as it was when issued, so every later rendering of the invoice
+   * says what the issued one said. Absent on drafts and on invoices issued
+   * before this was kept.
+   */
+  seller?: PeppolSettings;
   /** Set once sent over Peppol: through which access point, when, and its reference. */
   sentVia?: { provider: string; at: number; reference: string | null };
 }
@@ -228,58 +286,87 @@ export interface PeppolProblem {
   /** The rule it breaks: a Peppol/EN 16931 rule id where there is one. */
   rule: string;
   message: string;
+  /** A warning does not stop issuing: the invoice is valid, but could not go over Peppol as it is. */
+  level?: 'warning';
 }
 
 /**
  * What would get the document rejected, checked before it is issued: the
- * Peppol and EN 16931 rules that most often fail, and Belgian number checks.
- * Not a full Schematron run - the receiving access point does that - but it
- * catches what a person can fix in the form.
+ * Peppol and EN 16931 rules that most often fail, and the seller country's
+ * own checks. Not a full Schematron run - the receiving access point does
+ * that - but it catches what a person can fix in the form.
+ *
+ * A Belgian invoice always goes over Peppol, so the Peppol rules stop it.
+ * A German one may go as a file: for it they are warnings, and only raised
+ * when the buyer has a Peppol address at all.
  */
 export function validatePeppol(doc: PeppolDocumentInput, seller: PeppolSettings): PeppolProblem[] {
   const out: PeppolProblem[] = [];
   const add = (rule: string, message: string): void => void out.push({ rule, message });
+  const warn = (rule: string, message: string): void => void out.push({ rule, message, level: 'warning' });
 
   if (!seller.name) add('BR-06', 'Your business name is missing (Settings).');
   if (!seller.street || !seller.city || !seller.postalCode) add('BR-08', 'Your address is incomplete (Settings).');
-  if (!seller.peppolId) add('PEPPOL-EN16931-R020', 'Your Peppol identifier is missing (Settings) - for Belgium usually your enterprise number.');
-  if (seller.country === 'BE') {
+  const be = seller.country === 'BE';
+  const de = seller.country === 'DE';
+  if (de && doc.buyer.peppolId) {
+    if (!seller.peppolId) warn('PEPPOL-EN16931-R020', 'To send this over Peppol you need a Peppol address of your own (Settings). As a PDF or XML file it is fine without.');
+    if (!doc.buyerReference && !doc.orderReference) warn('PEPPOL-EN16931-R003', "To send this over Peppol, add the buyer's reference or an order number first - it cannot be added once issued.");
+  }
+  if (!de && !seller.peppolId) add('PEPPOL-EN16931-R020', 'Your Peppol identifier is missing (Settings) - for Belgium usually your enterprise number.');
+  if (de) {
+    if (seller.vatNumber && !isGermanVat(seller.vatNumber)) add('BR-CO-09', 'Your USt-IdNr. is not valid (DE and 9 digits).');
+    if (!seller.vatNumber && !seller.taxNumber) add('DE-14-TAX', 'Add your Steuernummer or USt-IdNr. (Settings) - §14 UStG asks for one of them.');
+  }
+  if (be) {
     if (!isBelgianEnterpriseNumber(seller.companyId)) add('BE-KBO', 'Your enterprise number (KBO/BCE) is not valid.');
     // Small businesses under the franchise still have a VAT number (BE + enterprise number), and must state it.
     if (!sellerVat(seller)) add('BR-CO-09', 'Your Belgian VAT number is not valid.');
   }
   if (seller.peppolScheme === '0208' && seller.peppolId && !isBelgianEnterpriseNumber(seller.peppolId)) add('PEPPOL-COMMON-R043', 'Your Peppol identifier (scheme 0208) must be a valid enterprise number.');
   if (seller.iban && !isIban(seller.iban)) add('BR-50', 'Your IBAN is not valid.');
-  if (!seller.iban) add('BR-50', 'Add your IBAN (Settings) so the buyer can pay by transfer.');
+  // A German invoice need not name a bank account: many are paid at the till or online.
+  if (!seller.iban && !de) add('BR-50', 'Add your IBAN (Settings) so the buyer can pay by transfer.');
 
   const b = doc.buyer;
   if (!b.name) add('BR-07', "The buyer's name is missing.");
   if (!b.country) add('BR-11', "The buyer's country is missing.");
-  if (!b.peppolId) add('PEPPOL-EN16931-R010', "The buyer's Peppol identifier is missing - for a Belgian company, its enterprise number.");
+  if (!de && !b.peppolId) add('PEPPOL-EN16931-R010', "The buyer's Peppol identifier is missing - for a Belgian company, its enterprise number.");
   if (b.peppolScheme === '0208' && b.peppolId && !isBelgianEnterpriseNumber(b.peppolId)) add('PEPPOL-COMMON-R043', "The buyer's Peppol identifier (scheme 0208) must be a valid enterprise number.");
   if (b.country === 'BE' && b.vatNumber && !normaliseBelgianVat(b.vatNumber)) add('BR-CO-09', "The buyer's Belgian VAT number is not valid.");
-  if (!doc.buyerReference && !doc.orderReference) add('PEPPOL-EN16931-R003', "Add the buyer's reference or an order number - Peppol needs one of them (if the buyer gave none, their name or your customer number will do).");
+  if (!de && !doc.buyerReference && !doc.orderReference) add('PEPPOL-EN16931-R003', "Add the buyer's reference or an order number - Peppol needs one of them (if the buyer gave none, their name or your customer number will do).");
 
   if (doc.dueDate && doc.dueDate < doc.issueDate) add('BR-CO-25', 'The due date is before the invoice date.');
   if (doc.kind === 'credit' && !doc.invoiceRef) add('BR-55', 'A credit note must name the invoice it corrects.');
-  if (doc.currency !== 'EUR' && seller.country === 'BE') add('BE-CUR', 'Belgian invoices are normally in EUR; VAT must then also be stated in EUR, which this module does not do.');
+  if (be && doc.currency !== 'EUR') add('BE-CUR', 'Belgian invoices are normally in EUR; VAT must then also be stated in EUR, which this module does not do.');
+
+  const totals = peppolTotals(doc.lines);
+  if (de) {
+    if (!doc.deliveryDate) add('DE-14-DELIVERY', 'Add the delivery date ("Delivered on") - §14 UStG asks for it, also when it is the invoice date.');
+    // Up to 250 EUR an invoice may leave the buyer out (Kleinbetragsrechnung, §33 UStDV).
+    if (totals.taxInclusive > 250 && (!b.street || !b.city || !b.postalCode)) add('DE-14-BUYER', "The buyer's address is incomplete - needed on invoices above 250 EUR.");
+  }
 
   doc.lines.forEach((l, i) => {
     const n = i + 1;
-    if (seller.smallBusinessExempt && l.vatCategory !== 'E') add('BE-56BIS', `Line ${n}: under the small-business exemption every line is exempt (E).`);
+    if (!l.description) add('BR-25', `Line ${n}: add a description.`);
+    if (!l.quantity) add('BR-22', `Line ${n}: the quantity cannot be zero.`);
+    if (seller.smallBusinessExempt && l.vatCategory !== 'E') add(de ? 'DE-19' : 'BE-56BIS', `Line ${n}: under the small-business exemption every line is exempt (E).`);
     if (l.vatCategory === 'S' && !(l.vatRate > 0)) add('BR-S-05', `Line ${n}: standard-rated lines need a VAT rate above 0.`);
     if (l.vatCategory !== 'S' && l.vatRate !== 0) add('BR-Z-05', `Line ${n}: only standard-rated lines carry a VAT rate.`);
     if (l.vatCategory === 'AE' && (!b.vatNumber || !seller.vatNumber)) add('BR-AE-02', `Line ${n}: reverse charge needs both your and the buyer's VAT numbers.`);
-    if (l.vatCategory === 'K' && (!b.vatNumber || b.country === seller.country)) add('BR-IC-02', `Line ${n}: an intra-EU supply needs a buyer in another EU country with a VAT number.`);
-    if (doc.kind === 'invoice' && l.quantity < 0 && l.unitPrice > 0 && !seller.smallBusinessExempt) {
+    if (l.vatCategory === 'K' && (!b.vatNumber || b.country === seller.country || !EU_COUNTRIES.includes(b.country))) add('BR-IC-02', `Line ${n}: an intra-EU supply needs a buyer in another EU country with a VAT number.`);
+    if (l.vatCategory === 'G' && EU_COUNTRIES.includes(b.country)) add('BR-G-EU', `Line ${n}: an export needs a buyer outside the EU.`);
+    if (be && doc.kind === 'invoice' && l.quantity < 0 && l.unitPrice > 0 && !seller.smallBusinessExempt) {
       // Allowed in UBL, but a negative invoice is a credit note in Belgian practice.
       add('BE-NEG', `Line ${n}: use a credit note to take something back.`);
     }
   });
-  const totals = peppolTotals(doc.lines);
   if (doc.kind === 'invoice' && totals.payable < 0) add('BR-CO-16', 'The invoice total is negative - make a credit note instead.');
   return out;
 }
+/** The problems that stop issuing; the rest are warnings. */
+export const blocking = (problems: PeppolProblem[]): PeppolProblem[] => problems.filter((p) => p.level !== 'warning');
 
 /** The seller's VAT number as stated: for a Belgian seller, BE + the enterprise number when none was entered. */
 export function sellerVat(seller: Pick<PeppolSettings, 'country' | 'vatNumber' | 'companyId'>): string | null {
@@ -293,17 +380,22 @@ const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;',
 const amt = (n: number): string => r2(n).toFixed(2);
 const qty = (n: number): string => String(Math.round(n * 10000) / 10000);
 
-function party(p: PeppolParty, role: 'supplier' | 'customer', vatOverride?: string | null): string {
+function party(p: PeppolParty, role: 'supplier' | 'customer', vatOverride?: string | null, taxNumber = ''): string {
   const vat = vatOverride ?? (p.country === 'BE' ? (normaliseBelgianVat(p.vatNumber) ?? p.vatNumber) : p.vatNumber);
   const companyId = p.companyId ? (p.country === 'BE' ? enterpriseDigits(p.companyId) : p.companyId) : '';
   const tag = role === 'supplier' ? 'cac:AccountingSupplierParty' : 'cac:AccountingCustomerParty';
+  // Without a Peppol address the email is the electronic address (scheme EM), as XRechnung accepts.
+  const endpoint = p.peppolId
+    ? `      <cbc:EndpointID schemeID="${esc(p.peppolScheme)}">${esc(p.peppolScheme === '0208' ? enterpriseDigits(p.peppolId) : p.peppolId)}</cbc:EndpointID>\n`
+    : p.email
+      ? `      <cbc:EndpointID schemeID="EM">${esc(p.email)}</cbc:EndpointID>\n`
+      : '';
   return `  <${tag}>
     <cac:Party>
-      <cbc:EndpointID schemeID="${esc(p.peppolScheme)}">${esc(p.peppolScheme === '0208' ? enterpriseDigits(p.peppolId) : p.peppolId)}</cbc:EndpointID>
-      <cac:PostalAddress>
+${endpoint}${!vat && !companyId && taxNumber ? `      <cac:PartyIdentification><cbc:ID>${esc(taxNumber)}</cbc:ID></cac:PartyIdentification>\n` : ''}      <cac:PostalAddress>
 ${p.street ? `        <cbc:StreetName>${esc(p.street)}</cbc:StreetName>\n` : ''}${p.city ? `        <cbc:CityName>${esc(p.city)}</cbc:CityName>\n` : ''}${p.postalCode ? `        <cbc:PostalZone>${esc(p.postalCode)}</cbc:PostalZone>\n` : ''}        <cac:Country><cbc:IdentificationCode>${esc(p.country)}</cbc:IdentificationCode></cac:Country>
       </cac:PostalAddress>
-${vat ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(vat)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}      <cac:PartyLegalEntity>
+${vat ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(vat)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}${taxNumber ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(taxNumber)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>FC</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}      <cac:PartyLegalEntity>
         <cbc:RegistrationName>${esc(p.name)}</cbc:RegistrationName>
 ${companyId ? `        <cbc:CompanyID${p.country === 'BE' ? ' schemeID="0208"' : ''}>${esc(companyId)}</cbc:CompanyID>\n` : ''}      </cac:PartyLegalEntity>
 ${p.email ? `      <cac:Contact><cbc:ElectronicMail>${esc(p.email)}</cbc:ElectronicMail></cac:Contact>\n` : ''}    </cac:Party>
@@ -311,8 +403,8 @@ ${p.email ? `      <cac:Contact><cbc:ElectronicMail>${esc(p.email)}</cbc:Electro
 `;
 }
 
-function taxCategory(tag: string, category: VatCategory, rate: number, withReason: boolean, smallBusiness: boolean): string {
-  const reason = category === 'E' ? (smallBusiness ? { code: '', text: SMALL_BUSINESS_MENTION } : { code: '', text: 'Exempt from VAT' }) : EXEMPTION_REASONS[category];
+function taxCategory(tag: string, category: VatCategory, rate: number, withReason: boolean, smallBusiness: boolean, country: string): string {
+  const reason = category === 'E' ? { code: '', text: smallBusiness ? smallBusinessMention(country) : 'Exempt from VAT' } : REASONS[rulesOf(country)][category];
   return `<${tag}>
           <cbc:ID>${category}</cbc:ID>
 ${category === 'O' ? '' : `          <cbc:Percent>${qty(rate)}</cbc:Percent>\n`}${withReason && reason ? `${reason.code ? `          <cbc:TaxExemptionReasonCode>${reason.code}</cbc:TaxExemptionReasonCode>\n` : ''}          <cbc:TaxExemptionReason>${esc(reason.text)}</cbc:TaxExemptionReason>\n` : ''}          <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
@@ -326,7 +418,7 @@ export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings): string {
   const totals = peppolTotals(doc.lines);
   const small = seller.smallBusinessExempt;
   // Peppol allows one document note (PEPPOL-EN16931-R002): everything goes in it.
-  const note = [doc.note, seller.defaultNote, small ? SMALL_BUSINESS_MENTION : ''].filter(Boolean).join('\n');
+  const note = [doc.note, seller.defaultNote, small ? smallBusinessMention(seller.country) : ''].filter(Boolean).join('\n');
   const intraEu = doc.lines.some((l) => l.vatCategory === 'K');
   const deliveryDate = doc.deliveryDate ?? (intraEu ? doc.issueDate : undefined);
   const cur = esc(doc.currency);
@@ -341,7 +433,7 @@ export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings): string {
     <cbc:LineExtensionAmount currencyID="${cur}">${amt(totals.lines[i]!)}</cbc:LineExtensionAmount>
     <cac:Item>
       <cbc:Name>${esc(l.description.slice(0, 200))}</cbc:Name>
-      ${taxCategory('cac:ClassifiedTaxCategory', l.vatCategory, l.vatCategory === 'S' ? l.vatRate : 0, false, small)}
+      ${taxCategory('cac:ClassifiedTaxCategory', l.vatCategory, l.vatCategory === 'S' ? l.vatRate : 0, false, small, seller.country)}
     </cac:Item>
     <cac:Price>
       <cbc:PriceAmount currencyID="${cur}">${l.unitPrice.toFixed(Math.max(2, (String(l.unitPrice).split('.')[1] ?? '').length))}</cbc:PriceAmount>
@@ -356,7 +448,7 @@ export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings): string {
       (g) => `    <cac:TaxSubtotal>
       <cbc:TaxableAmount currencyID="${cur}">${amt(g.taxable)}</cbc:TaxableAmount>
       <cbc:TaxAmount currencyID="${cur}">${amt(g.tax)}</cbc:TaxAmount>
-      ${taxCategory('cac:TaxCategory', g.category, g.rate, g.category !== 'S' && g.category !== 'Z', small)}
+      ${taxCategory('cac:TaxCategory', g.category, g.rate, g.category !== 'S' && g.category !== 'Z', small, seller.country)}
     </cac:TaxSubtotal>
 `,
     )
@@ -370,7 +462,7 @@ export function peppolUbl(doc: PeppolDocument, seller: PeppolSettings): string {
   <cbc:IssueDate>${doc.issueDate}</cbc:IssueDate>
 ${!credit && doc.dueDate ? `  <cbc:DueDate>${doc.dueDate}</cbc:DueDate>\n` : ''}  <cbc:${root}TypeCode>${credit ? '381' : '380'}</cbc:${root}TypeCode>
 ${note ? `  <cbc:Note>${esc(note)}</cbc:Note>\n` : ''}  <cbc:DocumentCurrencyCode>${cur}</cbc:DocumentCurrencyCode>
-${doc.buyerReference ? `  <cbc:BuyerReference>${esc(doc.buyerReference)}</cbc:BuyerReference>\n` : ''}${doc.orderReference ? `  <cac:OrderReference><cbc:ID>${esc(doc.orderReference)}</cbc:ID></cac:OrderReference>\n` : ''}${credit && doc.invoiceRef ? `  <cac:BillingReference>\n    <cac:InvoiceDocumentReference>\n      <cbc:ID>${esc(doc.invoiceRef.number)}</cbc:ID>\n      <cbc:IssueDate>${doc.invoiceRef.issueDate}</cbc:IssueDate>\n    </cac:InvoiceDocumentReference>\n  </cac:BillingReference>\n` : ''}${party(seller, 'supplier', sellerVat(seller))}${party(doc.buyer, 'customer')}${
+${doc.buyerReference ? `  <cbc:BuyerReference>${esc(doc.buyerReference)}</cbc:BuyerReference>\n` : ''}${doc.orderReference ? `  <cac:OrderReference><cbc:ID>${esc(doc.orderReference)}</cbc:ID></cac:OrderReference>\n` : ''}${credit && doc.invoiceRef ? `  <cac:BillingReference>\n    <cac:InvoiceDocumentReference>\n      <cbc:ID>${esc(doc.invoiceRef.number)}</cbc:ID>\n      <cbc:IssueDate>${doc.invoiceRef.issueDate}</cbc:IssueDate>\n    </cac:InvoiceDocumentReference>\n  </cac:BillingReference>\n` : ''}${party(seller, 'supplier', sellerVat(seller), seller.taxNumber)}${party(doc.buyer, 'customer')}${
     deliveryDate
       ? `  <cac:Delivery>\n    <cbc:ActualDeliveryDate>${deliveryDate}</cbc:ActualDeliveryDate>\n${intraEu ? `    <cac:DeliveryLocation>\n      <cac:Address>\n        <cac:Country><cbc:IdentificationCode>${esc(doc.buyer.country)}</cbc:IdentificationCode></cac:Country>\n      </cac:Address>\n    </cac:DeliveryLocation>\n` : ''}  </cac:Delivery>\n`
       : ''

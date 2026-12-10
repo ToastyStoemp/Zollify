@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { PeppolPartySchema, fmtPrice, localIsoDay, type PeppolDocument, type PeppolDocumentInput, type PeppolProblem, type PeppolSettings } from '@zollify/shared';
+import { PeppolPartySchema, blocking, fmtPrice, localIsoDay, vatRatesFor, type PeppolDocument, type PeppolDocumentInput, type PeppolProblem, type PeppolSettings } from '@zollify/shared';
 import { Icon, ModalShell } from '@zollify/ui';
 import {
   createDocument,
   creditDocument,
-  deleteCustomer,
   deleteDocument,
   documentXml,
   errorText,
@@ -25,11 +24,12 @@ import {
   type DocumentSummary,
 } from '../api';
 import { sdk } from '../runtime';
+import CustomersModal from './CustomersModal.vue';
 import DocumentEditor from './DocumentEditor.vue';
 
 /**
- * E-invoices: Belgian B2B invoices and credit notes over Peppol. Drafts,
- * then issued (numbered and frozen), sent through the access point, paid.
+ * Invoices and credit notes by the seller country's rules. Drafts, then
+ * issued (numbered and frozen), sent over Peppol or as a file, paid.
  */
 const docs = ref<DocumentSummary[] | null>(null);
 const customers = ref<Customer[]>([]);
@@ -53,7 +53,8 @@ onMounted(refresh);
 const shown = computed(() =>
   (docs.value ?? []).filter((d) => filter.value === 'all' || (filter.value === 'draft' ? d.status === 'draft' : filter.value === 'paid' ? d.status === 'paid' : d.status === 'issued' || d.status === 'sent')),
 );
-const ready = computed(() => !!settings.value?.name && !!settings.value?.peppolId);
+// A Belgian invoice goes over Peppol, so the seller needs its Peppol address before the first one.
+const ready = computed(() => !!settings.value?.name && (settings.value.country !== 'BE' || !!settings.value.peppolId));
 const overdue = (d: DocumentSummary): boolean => d.kind === 'invoice' && (d.status === 'issued' || d.status === 'sent') && !!d.dueDate && d.dueDate < today();
 const STATUS: Record<DocumentSummary['status'], string> = { draft: 'Draft', issued: 'Issued', sent: 'Sent', paid: 'Paid' };
 
@@ -79,11 +80,13 @@ function newInvoice(): void {
       issueDate: today(),
       dueDate: due,
       currency: 'EUR',
-      buyer: PeppolPartySchema.parse({ name: '' }),
+      buyer: PeppolPartySchema.parse({ name: '', country: s.country, peppolScheme: s.country === 'DE' ? '9930' : '0208' }),
       buyerReference: '',
       orderReference: '',
-      lines: [{ description: '', quantity: 1, unitCode: 'C62', unitPrice: 0, vatCategory: s.smallBusinessExempt ? 'E' : 'S', vatRate: s.smallBusinessExempt ? 0 : 21 }],
+      lines: [{ description: '', quantity: 1, unitCode: 'C62', unitPrice: 0, vatCategory: s.smallBusinessExempt ? 'E' : 'S', vatRate: s.smallBusinessExempt ? 0 : (vatRatesFor(s.country)[0] ?? 0) }],
       note: '',
+      // A German invoice must say when it was delivered, also when that is today.
+      ...(s.country === 'DE' ? { deliveryDate: today() } : {}),
       invoiceRef: null,
       saleId: null,
       paymentReference: null,
@@ -113,7 +116,7 @@ async function save(input: PeppolDocumentInput): Promise<PeppolDocument | null> 
 async function issue(input: PeppolDocumentInput): Promise<void> {
   const saved = await save(input);
   if (!saved) return;
-  if (open.value!.problems.length) return void sdk().ui.toast('Fix the points listed first.', { kind: 'error' });
+  if (blocking(open.value!.problems).length) return void sdk().ui.toast('Fix the points listed first.', { kind: 'error' });
   if (!(await sdk().ui.confirm('Issuing takes the next number and freezes the document - corrections are made with a credit note.', 'Issue now?'))) return;
   busy.value = true;
   try {
@@ -198,17 +201,12 @@ async function invoiceSale(id: string): Promise<void> {
 
 // ── Customers ───────────────────────────────────────────────────────────────
 const showCustomers = ref(false);
-async function removeCustomer(c: Customer): Promise<void> {
-  if (!(await sdk().ui.confirm(`${c.name} is removed from your saved customers. Invoices already made keep their details.`, 'Remove customer?'))) return;
-  await deleteCustomer(c.id);
-  customers.value = await loadCustomers();
-}
 </script>
 
 <template>
   <section class="page invoices">
     <header>
-      <h1>E-invoices</h1>
+      <h1>Invoices</h1>
       <div class="seg" role="group" aria-label="Show">
         <button v-for="f in (['all', 'draft', 'open', 'paid'] as const)" :key="f" type="button" :class="{ on: filter === f }" @click="filter = f">{{ { all: 'All', draft: 'Drafts', open: 'Unpaid', paid: 'Paid' }[f] }}</button>
       </div>
@@ -218,7 +216,7 @@ async function removeCustomer(c: Customer): Promise<void> {
       <button type="button" class="primary" :disabled="!ready" @click="newInvoice"><Icon name="plus" :size="14" /> New invoice</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="settings && !ready" class="warn">Add your business name and Belgian enterprise number to your Business profile first (Settings → Business profile). Payment details and the access point are under Settings → E-invoices (Peppol).</p>
+    <p v-if="settings && !ready" class="warn">Add your business name{{ settings.country === 'BE' ? ' and Belgian enterprise number' : '' }} to your Business profile first (Settings → Business profile). Payment details and the access point are under Settings → Invoices.</p>
 
     <p v-if="docs && !shown.length" class="empty">No invoices here yet.</p>
     <ul v-else-if="docs" class="list">
@@ -240,6 +238,7 @@ async function removeCustomer(c: Customer): Promise<void> {
       :problems="open.problems"
       :customers="customers"
       :small-business="!!settings?.smallBusinessExempt"
+      :country="settings?.country ?? 'BE'"
       :busy="busy"
       @close="open = null"
       @save="save"
@@ -265,15 +264,7 @@ async function removeCustomer(c: Customer): Promise<void> {
       </ul>
     </ModalShell>
 
-    <ModalShell v-if="showCustomers" title="Customers" @close="showCustomers = false">
-      <p v-if="!customers.length" class="hint">Save a buyer from an invoice ("Save as customer") to reuse their details.</p>
-      <ul class="sales">
-        <li v-for="c in customers" :key="c.id" class="cust">
-          <span><strong>{{ c.name }}</strong><small>{{ c.vatNumber || c.companyId }} · Peppol {{ c.peppolScheme }}:{{ c.peppolId || '-' }}</small></span>
-          <button type="button" class="quiet" @click="removeCustomer(c)">Remove</button>
-        </li>
-      </ul>
-    </ModalShell>
+    <CustomersModal v-if="showCustomers" :customers="customers" :country="settings?.country ?? 'BE'" @close="showCustomers = false" @changed="customers = $event" />
   </section>
 </template>
 
@@ -303,8 +294,5 @@ header button { display: inline-flex; align-items: center; gap: .35rem; min-heig
 .sales { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; max-height: 60vh; overflow-y: auto; }
 .sales button { width: 100%; display: grid; grid-template-columns: 10rem 1fr auto; gap: .6rem; text-align: left; font-size: .84rem; padding: .5rem .6rem; }
 .sales .items { color: var(--zfy-muted, #5a6472); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cust { display: flex; align-items: center; gap: .5rem; padding: .4rem .5rem; border-radius: 8px; background: var(--zfy-bg, #f1f4f6); }
-.cust span { flex: 1; display: flex; flex-direction: column; }
-.cust small { color: var(--zfy-muted, #5a6472); font-size: .76rem; }
 @media (max-width: 720px) { .row { grid-template-columns: 1fr auto; } .row .when { display: none; } }
 </style>

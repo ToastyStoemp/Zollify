@@ -1,0 +1,66 @@
+name: iOS
+
+# Builds the iOS shell (ios/) on a macOS runner and uploads an UNSIGNED .ipa
+# as a workflow artifact. It is not installable as it is: a sideloading tool
+# (Sideloadly, AltStore, xtool install) signs it with your Apple ID on the way
+# to the device. See docs/ios.md.
+#
+# macOS minutes cost ten times Linux minutes, so this runs only when something
+# native could be different, and by hand.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'ios/**'
+      - 'capacitor.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build web and sync
+        run: npm run ios:sync
+
+      - name: Build unsigned archive
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Pack .ipa
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry Zollify-unsigned.ipa Payload)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zollify-unsigned-ipa
+          path: ${{ runner.temp }}/ipa/Zollify-unsigned.ipa
+          retention-days: 14

@@ -679,6 +679,8 @@ serving the built shell. See *Deploying on a VPS* below.
 *Android shell* - `android/`, three flavours, self-update for compat/full via
 `/api/updates/*`; see `.github/workflows/android.yml`.
 
+*iOS shell* - `ios/`, for testing on an iPhone or iPad; see `docs/ios.md`.
+
 *Oldest browser* - Chrome or Android System WebView 89. The APK installs from
 Android 7 (minSdk 24), but what runs the app is the device's WebView, and on a
 device without the Play Store that can be far older than the Android version

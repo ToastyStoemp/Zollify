@@ -35,6 +35,7 @@ export * from './goods-doc';
 export * from './proforma-doc';
 export * from './event-links';
 export * from './bundle';
+export * from './declarant';
 
 /** Numeric-ish: state sometimes stores a number as a string. */
 export type NumLike = number | string | null | undefined;

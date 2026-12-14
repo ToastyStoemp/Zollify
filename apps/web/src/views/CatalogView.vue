@@ -111,7 +111,7 @@ function customsIssues(p: Product): string[] {
 }
 
 /** Customs fields and checks only exist for a business with a customs module switched on. */
-const customsOn = computed(() => contributions.routes.some((r) => r.moduleId === 'customs-ch' || r.moduleId === 'customs-de'));
+const customsOn = computed(() => contributions.routes.some((r) => r.moduleId === 'customs-ch' || r.moduleId === 'customs-de' || r.moduleId === 'customs-fr'));
 
 // ── Artists: whose product is this ──────────────────────────────────────────
 // A consigned product carries its artist on itself (consignorId/-Name), so

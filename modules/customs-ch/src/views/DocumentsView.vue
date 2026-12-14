@@ -21,7 +21,7 @@ import {
   type CustomsEdec,
   type CustomsForm1174,
 } from '../engine/model';
-import { DECLARANT_KEY } from './declarant';
+import { loadDeclarant } from './declarant';
 import { sdk } from '../runtime';
 import { setEventLink } from '@zollify/customs-core';
 import { EDEC_WEB_URL, autoCompanyCode as autoCodeFor } from '../bundle';
@@ -85,7 +85,7 @@ async function load(ev: SalesEvent): Promise<void> {
   loadedEventId = ev.id;
   const blob = readCustomsBlob(ev);
   // Layered, most specific last: business profile, then the module's declarant.
-  const declarant = await sdk().config.get<Partial<CustomsArtist>>(DECLARANT_KEY);
+  const declarant = await loadDeclarant();
   artistDefault.value = { ...defaultCustomsArtist(), ...stripEmpty<CustomsArtist>(sdk().account()?.profile.artist), ...stripEmpty<CustomsArtist>(declarant ?? undefined) };
   // This event's own record only - left blank wherever it never had its own value,
   // so an unedited field keeps following the account default instead of freezing

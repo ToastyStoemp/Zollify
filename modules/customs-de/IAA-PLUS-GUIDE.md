@@ -8,7 +8,7 @@ every time a step turns out different from what's written here.
 - Have the export packing list and IAA-Plus filing sheet open (Customs
   (Germany) → the event → generate both).
 - EORI number and precheck office (Hauptzollamt) should already be set once
-  under Settings → Customs declarant (Germany), not typed fresh here.
+  under Settings → Customs declarant, not typed fresh here.
 
 ## Steps confirmed so far
 
@@ -395,7 +395,7 @@ Dienststellenschlüssel **2152** → matches `Berlin-Dreilinden (DE002152)` in
 IAA-Plus's picker exactly.
 
 **Fix for Settings**: "Hauptzollamt Berlin" alone isn't specific enough to
-save in Customs declarant (Germany) settings - a Hauptzollamt has several
+save in Customs declarant settings - a Hauptzollamt has several
 subordinate Zollämter and only one is correct. Save the specific office name
 (e.g. "Zollamt Dreilinden") and code (2152) instead, found once via the
 Dienststellensuche above.

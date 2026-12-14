@@ -15,7 +15,6 @@ interface CountryCard {
   description: string;
   indexRoute: string;
   documentsRoute: string;
-  declarantPanel: string;
 }
 
 const COUNTRIES: CountryCard[] = [
@@ -27,7 +26,6 @@ const COUNTRIES: CountryCard[] = [
     description: 'e-dec XML, Forms 11.74 and 11.87, sold/return goods lists, proforma invoices.',
     indexRoute: 'customs-ch:index',
     documentsRoute: 'customs-ch:documents',
-    declarantPanel: 'customs-ch.declarant',
   },
   {
     key: 'de',
@@ -37,7 +35,15 @@ const COUNTRIES: CountryCard[] = [
     description: 'Export/re-import packing lists, DEXPDF XML, IAA-Plus filing sheet, proforma invoice.',
     indexRoute: 'customs-de:index',
     documentsRoute: 'customs-de:documents',
-    declarantPanel: 'customs-de.declarant',
+  },
+  {
+    key: 'fr',
+    code: 'FR',
+    flag: '🇫🇷',
+    title: 'France',
+    description: 'Export/re-import packing lists, DELTA IE (DTI) filing sheet, proforma invoice.',
+    indexRoute: 'customs-fr:index',
+    documentsRoute: 'customs-fr:documents',
   },
 ];
 
@@ -139,7 +145,7 @@ async function exportAll(phase: CustomsPhase): Promise<void> {
       <p v-else-if="guidance.kind === 'border' && !relevant.length && countries.length" class="lede">No module for that border is on; the installed ones are listed below.</p>
     </template>
     <p v-else-if="eventId" class="lede">Which country's paperwork do you need?</p>
-    <p v-else class="lede">Pick a country to open its events and generate paperwork, or jump to its declarant settings.</p>
+    <p v-else class="lede">Pick a country to open its events and generate paperwork, or set up the customs declarant.</p>
 
     <p v-if="countries.length === 0" class="empty">
       Neither the Switzerland nor Germany customs module is installed. Add one under Settings → Modules.
@@ -187,7 +193,7 @@ async function exportAll(phase: CustomsPhase): Promise<void> {
         <p class="desc">{{ c.description }}</p>
         <div class="actions">
           <router-link :to="openTarget(c)" class="primary">Open documents</router-link>
-          <router-link :to="{ name: 'settings', query: { panel: c.declarantPanel } }" class="secondary">Declarant settings</router-link>
+          <router-link :to="{ name: 'settings', query: { panel: 'customs-hub.declarant' } }" class="secondary">Declarant settings</router-link>
         </div>
       </article>
     </div>
@@ -199,7 +205,7 @@ async function exportAll(phase: CustomsPhase): Promise<void> {
         <p class="desc">{{ c.description }}</p>
         <div class="actions">
           <router-link :to="openTarget(c)" class="primary">{{ eventId ? 'Open documents' : 'Open events' }}</router-link>
-          <router-link :to="{ name: 'settings', query: { panel: c.declarantPanel } }" class="secondary">Declarant settings</router-link>
+          <router-link :to="{ name: 'settings', query: { panel: 'customs-hub.declarant' } }" class="secondary">Declarant settings</router-link>
         </div>
       </article>
     </div>

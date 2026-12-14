@@ -51,7 +51,7 @@ export const LOCAL_PANEL_FOR: Record<string, string> = {
  * one to be useful (checked by a test that reads their sources). The till
  * first; the rest by the owner's list.
  */
-export const LOCAL_MODULES = ['pos', 'label-printer', 'customs-hub', 'customs-ch', 'customs-de', 'costs', 'convention-checklist', 'multi-storage', 'print-stories', 'sme-scheme'] as const;
+export const LOCAL_MODULES = ['pos', 'label-printer', 'customs-hub', 'customs-ch', 'customs-de', 'customs-fr', 'costs', 'convention-checklist', 'multi-storage', 'print-stories', 'sme-scheme'] as const;
 
 /** Module titles and a line each, for the phone-only module list (the server's list is not there to ask). */
 export const LOCAL_MODULE_INFO: Record<string, { title: string; description: string }> = {
@@ -60,6 +60,7 @@ export const LOCAL_MODULE_INFO: Record<string, { title: string; description: str
   'customs-hub': { title: 'Customs', description: 'Goods lists and paperwork for taking stock across a border.' },
   'customs-ch': { title: 'Customs (Switzerland)', description: 'EDEC, forms 1174 and 1187.' },
   'customs-de': { title: 'Customs (Germany)', description: 'ATLAS paperwork.' },
+  'customs-fr': { title: 'Customs (France)', description: 'DELTA IE paperwork.' },
   costs: { title: 'Costs', description: 'What each event cost you, next to what it took.' },
   'convention-checklist': { title: 'Convention Checklist', description: 'What to pack and do before each event.' },
   'multi-storage': { title: 'Storage locations', description: 'Stock in more than one place, and what to fetch for each event.' },
@@ -108,7 +109,7 @@ export function localEnabledModules(accountId: string): string[] {
 export function setLocalEnabledModules(accountId: string, ids: Iterable<string>): void {
   const clean = [...new Set([...ids].filter(isLocalModule))];
   // A country's customs paperwork needs the customs plumbing under it.
-  if (clean.some((id) => id === 'customs-ch' || id === 'customs-de') && !clean.includes('customs-hub')) clean.push('customs-hub');
+  if (clean.some((id) => id === 'customs-ch' || id === 'customs-de' || id === 'customs-fr') && !clean.includes('customs-hub')) clean.push('customs-hub');
   try {
     localStorage.setItem(enabledKey(accountId), JSON.stringify(clean));
   } catch {

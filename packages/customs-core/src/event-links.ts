@@ -5,7 +5,7 @@ import type { SalesEvent } from '@zollify/shared';
  * other events"). A link describes a trip - the same stock taken across the
  * border once and sold at back-to-back shows - so linked events form a
  * group, and every event in a group lists every other one, in both the
- * Swiss (`customs`) and German (`customsDe`) records.
+ * Swiss (`customs`), German (`customsDe`) and French (`customsFr`) records.
  *
  * Linking two events joins their groups: A-B linked to C makes A, B and C
  * all linked. Unlinking takes one event out of its group; the rest stay
@@ -13,7 +13,7 @@ import type { SalesEvent } from '@zollify/shared';
  */
 
 /** The customs record keys that carry a `combinedEventIds` list. */
-const CUSTOMS_KEYS = ['customs', 'customsDe'] as const;
+const CUSTOMS_KEYS = ['customs', 'customsDe', 'customsFr'] as const;
 
 export interface EventStore {
   list(): SalesEvent[];

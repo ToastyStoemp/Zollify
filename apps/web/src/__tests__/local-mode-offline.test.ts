@@ -137,7 +137,7 @@ describe('a shop on this phone only, with the network blocked', () => {
       visited.push(`${path} -> ${router.currentRoute.value.fullPath}`);
     }
     // Every Settings panel, opened one by one.
-    for (const panel of ['core.profile', 'core.vat', 'core.data', 'core.phone', 'core.team', 'core.webhooks', 'core.problems', 'core.modules', 'core.admin', 'core.device', 'core.sync-account', 'core.move', 'pos.payments', 'pos.receipts', 'customs-ch.declarant', 'customs-de.declarant']) {
+    for (const panel of ['core.profile', 'core.vat', 'core.data', 'core.phone', 'core.team', 'core.webhooks', 'core.problems', 'core.modules', 'core.admin', 'core.device', 'core.sync-account', 'core.move', 'pos.payments', 'pos.receipts', 'customs-hub.declarant']) {
       await router.push({ name: 'settings', query: { panel } }).catch(() => undefined);
       await flush();
       visited.push(`settings ${panel}`);
@@ -164,7 +164,7 @@ describe('the phone-only modules', () => {
   it('have no server routes and never ask a server', () => {
     const root = resolve(__dirname, '../../../..');
     const serverModules = readdirSync(join(root, 'apps/server/src/modules')).map((f) => f.replace(/\.ts$/, ''));
-    const LOCAL = ['label-printer', 'customs-hub', 'customs-ch', 'customs-de', 'costs', 'convention-checklist', 'multi-storage', 'print-stories', 'sme-scheme'];
+    const LOCAL = ['label-printer', 'customs-hub', 'customs-ch', 'customs-de', 'customs-fr', 'costs', 'convention-checklist', 'multi-storage', 'print-stories', 'sme-scheme'];
     for (const id of LOCAL) {
       expect(serverModules.some((s) => s === id || s.startsWith(`${id}-`)), `${id} has server routes`).toBe(false);
       const files: string[] = [];

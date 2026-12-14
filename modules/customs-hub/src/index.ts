@@ -2,21 +2,20 @@ import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
 
 /**
- * Customs hub - one entry point in front of customs-ch and customs-de.
+ * Customs hub - one entry point in front of customs-ch, customs-de and customs-fr.
  *
- * Those two modules keep their own routes, storage, and declarant settings
- * (deliberately separate - different legal forms, different data). This
- * module contributes nothing but a single "Customs" nav entry and a picker
- * view that routes into whichever of the two is actually installed, so a
- * user isn't hunting between two near-identical sidebar entries to find
- * either country's paperwork.
+ * The country modules keep their own routes and storage (different legal
+ * forms, different data). This module adds a single "Customs" nav entry, a
+ * picker view that routes into whichever country modules are installed, and
+ * the one customs declarant they all use (Settings -> Customs declarant,
+ * stored by customs-core's CUSTOMS_DECLARANT_KEY).
  */
 export default defineModule({
   id: 'customs-hub',
-  version: '0.1.3',
+  version: '0.1.5',
   sdk: '^0.1.0',
   title: 'Customs',
-  description: 'One place to pick Swiss or German customs paperwork and jump to declarant settings.',
+  description: 'One place to pick Swiss, German or French customs paperwork and set the one customs declarant they all use.',
   requires: ['catalog'],
   minRole: 'admin',
 
@@ -27,6 +26,13 @@ export default defineModule({
       name: 'index',
       title: 'Customs',
       component: () => import('./views/HubView.vue'),
+    });
+
+    sdk.settings.panel({
+      id: 'declarant',
+      label: 'Customs declarant',
+      component: () => import('./views/DeclarantSettings.vue'),
+      order: 121,
     });
 
     sdk.nav.add({ routeName: 'index', group: 'events', label: 'Customs', icon: 'file-text', order: 120 });

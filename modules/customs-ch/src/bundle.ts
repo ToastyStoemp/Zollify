@@ -8,7 +8,7 @@ import { buildGoodsListHtml } from './engine/goods-list';
 import { buildPackingListHtml } from './engine/packing-list';
 import { buildProformaHtml } from './engine/proforma';
 import { defaultCustomsArtist, defaultCustomsEdec, defaultCustomsForm1174, type CustomsArtist, type CustomsState } from './engine/model';
-import { DECLARANT_KEY } from './views/declarant';
+import { loadDeclarant } from './views/declarant';
 import { sdk } from './runtime';
 
 /** The Swiss customs office's (BAZG) own e-dec web portal, where the XML is filed. */
@@ -39,7 +39,7 @@ export function autoCompanyCode(artist: Pick<CustomsArtist, 'companyName' | 'ful
  */
 export async function storedCustomsState(ev: SalesEvent): Promise<CustomsState> {
   const blob = readCustomsBlob(ev);
-  const declarant = await sdk().config.get<Partial<CustomsArtist>>(DECLARANT_KEY);
+  const declarant = await loadDeclarant();
   const artist: CustomsArtist = {
     ...defaultCustomsArtist(),
     ...stripEmpty<CustomsArtist>(sdk().account()?.profile.artist),

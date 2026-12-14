@@ -10,7 +10,7 @@ import { buildProformaHtml } from '../engine/proforma';
 import { buildIaaPlusSheetData, buildIaaPlusSheetHtml } from '../engine/iaa-plus-sheet';
 import { buildDexpdfXml } from '../engine/dexpdf-xml';
 import { defaultCustomsDeDeclarant, type CustomsDeDeclarant } from '../engine/model';
-import { DECLARANT_KEY, type StoredDeclarant } from './declarant';
+import { loadDeclarant, type StoredDeclarant } from './declarant';
 import { sdk } from '../runtime';
 import { setEventLink } from '@zollify/customs-core';
 
@@ -65,7 +65,7 @@ async function load(ev: SalesEvent): Promise<void> {
   loading = true;
   loadedEventId = ev.id;
   const blob = readCustomsDeBlob(ev);
-  const stored = await sdk().config.get<Partial<StoredDeclarant>>(DECLARANT_KEY);
+  const stored = await loadDeclarant();
   // Layered, most specific last: business profile, then the module's saved declarant.
   declarantDefault.value = {
     ...defaultCustomsDeDeclarant(),

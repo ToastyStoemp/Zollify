@@ -1,6 +1,9 @@
+import { loadCustomsDeclarant } from '@zollify/customs-core';
+import { sdk } from '../runtime';
 import { defaultCustomsFrDeclarant, type CustomsFrDeclarant } from '../engine/model';
 
-/** Module config key holding the declarant shown on every generated document. */
+/** Module config key the declarant was kept under before the customs hub held one for every country; read once to copy it over.
+ * Was: the key holding the declarant shown on every generated document. */
 export const DECLARANT_KEY = 'declarant';
 
 /**
@@ -17,4 +20,9 @@ export interface StoredDeclarant extends CustomsFrDeclarant {
 
 export function defaultStoredDeclarant(): StoredDeclarant {
   return { ...defaultCustomsFrDeclarant(), eori: '', deco: '', exportOffice: '' };
+}
+
+/** The account's customs declarant (Settings -> Customs declarant), with this country's own fields. */
+export function loadDeclarant(): Promise<Partial<StoredDeclarant>> {
+  return loadCustomsDeclarant(sdk(), 'fr', ['deco', 'exportOffice']) as Promise<Partial<StoredDeclarant>>;
 }

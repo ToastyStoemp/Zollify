@@ -189,7 +189,7 @@ async function saveWho(): Promise<void> {
     // Rent and Workshop till tiles. Customs paperwork is for taking stock to fairs across a
     // border, so a stores-only business starts without it.
     const next = new Set(wanted.value);
-    if (!runsEvents.value) for (const id of ['customs-hub', 'customs-ch', 'customs-de']) next.delete(id);
+    if (!runsEvents.value) for (const id of ['customs-hub', 'customs-ch', 'customs-de', 'customs-fr']) next.delete(id);
     if (runsEvents.value && shareEvents.value && modules.value.some((m) => m.moduleId === 'public-events')) next.add('public-events');
     if (scheme.value === 'sme' && modules.value.some((m) => m.moduleId === 'sme-scheme')) next.add('sme-scheme');
     wanted.value = next;
@@ -366,6 +366,7 @@ const GROUPS: { title: string; ids: string[] }[] = [
 const CUSTOMS: { id: string; label: string }[] = [
   { id: 'customs-ch', label: 'Switzerland (EDEC, forms 1174/1187)' },
   { id: 'customs-de', label: 'Germany (ATLAS)' },
+  { id: 'customs-fr', label: 'France (DELTA IE)' },
 ];
 /** Names a seller would use; the module's own title otherwise. */
 const TITLES: Record<string, string> = { pos: 'Till' };

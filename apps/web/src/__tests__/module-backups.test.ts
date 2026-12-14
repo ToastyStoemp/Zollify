@@ -44,6 +44,7 @@ const MODULES: { id: string; load: () => Promise<{ default: ModuleDefinition }>;
   { id: 'price-cards', load: () => import('@zollify/price-cards'), set: { cardSize: 'large', showSku: true } },
   { id: 'customs-ch', load: () => import('@zollify/customs-ch'), set: { declarant: { companyName: 'Fox Prints', eori: 'CH123' } } },
   { id: 'customs-de', load: () => import('@zollify/customs-de'), set: { declarant: { companyName: 'Fox Prints', eori: 'DE123' } } },
+  { id: 'customs-fr', load: () => import('@zollify/customs-fr'), set: { declarant: { companyName: 'Fox Prints', eori: 'FR123' } } },
 ];
 
 beforeEach(() => {

@@ -1,6 +1,6 @@
 {
   "name": "@zollify/web",
-  "version": "6.13.0",
+  "version": "6.14.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -22,6 +22,7 @@
     "@zollify/sme-scheme": "*",
     "@zollify/customs-ch": "*",
     "@zollify/customs-de": "*",
+    "@zollify/customs-fr": "*",
     "@zollify/customs-hub": "*",
     "@zollify/label-printer": "*",
     "@zollify/migration": "*",

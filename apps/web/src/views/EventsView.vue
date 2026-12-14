@@ -76,7 +76,7 @@ const error = ref<string | null>(null);
 const hasRoute = (name: string): boolean => router.hasRoute(name);
 // One Customs button per event; the hub opens the paperwork for the border being crossed.
 const customsOn = (): boolean =>
-  hasRoute('customs-hub:index') && (hasRoute('customs-ch:documents') || hasRoute('customs-de:documents'));
+  hasRoute('customs-hub:index') && (hasRoute('customs-ch:documents') || hasRoute('customs-de:documents') || hasRoute('customs-fr:documents'));
 /**
  * Customs in one line, from home country and event country: "No customs
  * papers: EU to EU", or which direction the border is crossed. The app knows

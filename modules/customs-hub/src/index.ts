@@ -2,7 +2,7 @@ import { defineModule, type Sdk } from '@zollify/sdk';
 import { clearSdk, setSdk } from './runtime';
 
 /**
- * Customs hub - one entry point in front of customs-ch and customs-de.
+ * Customs hub - one entry point in front of customs-ch, customs-de and customs-fr.
  *
  * Those two modules keep their own routes, storage, and declarant settings
  * (deliberately separate - different legal forms, different data). This
@@ -13,10 +13,10 @@ import { clearSdk, setSdk } from './runtime';
  */
 export default defineModule({
   id: 'customs-hub',
-  version: '0.1.3',
+  version: '0.1.4',
   sdk: '^0.1.0',
   title: 'Customs',
-  description: 'One place to pick Swiss or German customs paperwork and jump to declarant settings.',
+  description: 'One place to pick Swiss, German or French customs paperwork and jump to declarant settings.',
   requires: ['catalog'],
   minRole: 'admin',
 

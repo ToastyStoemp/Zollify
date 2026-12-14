@@ -21,6 +21,7 @@ COPY packages/ui/package.json packages/ui/
 COPY modules/pos/package.json modules/pos/
 COPY modules/customs-ch/package.json modules/customs-ch/
 COPY modules/customs-de/package.json modules/customs-de/
+COPY modules/customs-fr/package.json modules/customs-fr/
 COPY modules/sourcing/package.json modules/sourcing/
 COPY modules/shopify-sync/package.json modules/shopify-sync/
 COPY modules/price-cards/package.json modules/price-cards/

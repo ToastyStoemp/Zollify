@@ -35,6 +35,7 @@
   --zfy-signal-soft: #f6e5df;   /* danger tint (short rows, hover on danger) */
   --zfy-warning: #c08a2e;
   --zfy-warning-ink: #8a5a1e;
+  --zfy-warning-soft: #fdf3e3;   /* warning tint (notice cards) */
 
   /* ── Overlay ──────────────────────────────────────────── */
   --zfy-scrim: rgba(20, 26, 34, .45);
@@ -86,6 +87,7 @@
     --zfy-signal-soft: rgba(248, 113, 113, .16);
     --zfy-warning: #fbbf24;
     --zfy-warning-ink: #fcd34d;
+    --zfy-warning-soft: rgba(251, 191, 36, .12);
 
     --zfy-scrim: rgba(2, 6, 23, .7);
     --zfy-shadow: rgba(0, 0, 0, .6);
@@ -114,6 +116,7 @@
   --zfy-signal-soft: rgba(248, 113, 113, .16);
   --zfy-warning: #fbbf24;
   --zfy-warning-ink: #fcd34d;
+  --zfy-warning-soft: rgba(251, 191, 36, .12);
 
   --zfy-scrim: rgba(2, 6, 23, .7);
   --zfy-shadow: rgba(0, 0, 0, .6);

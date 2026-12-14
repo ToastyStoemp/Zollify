@@ -33,6 +33,7 @@ modules/
   pos/            cart, checkout, receipts + nested payment provider plugins
   customs-ch/     Swiss EDEC XML, Forms 1174/1187, proforma, goods lists  (ported)
   customs-de/     German customs paperwork
+  customs-fr/     French customs paperwork (DELTA IE)
   customs-hub/    one Customs entry point over the country modules
   sourcing/       suppliers and reorder drafts (client + server half)
   shopify-sync/   catalogue matching against a storefront (client + server half)
@@ -173,7 +174,7 @@ instead of a rewrite. It is enforced in review, so it belongs in every PR.
   sale returns the stock with no compensating write.
 - Charging in a local currency while the books stay in the base one.
 
-*Modules* - POS, Customs (Switzerland, Germany and the hub over them), Sourcing,
+*Modules* - POS, Customs (Switzerland, Germany, France and the hub over them), Sourcing,
 Shopify sync, Price Cards, Label Printer, Costs, Convention Checklist, Migration,
 Public events, Tax & books, Consignment (and the artist's own view), Commissions,
 Storage locations, E-invoices for Belgium (Peppol), Tax deadlines, Wholesale,

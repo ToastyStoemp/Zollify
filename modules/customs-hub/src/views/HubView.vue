@@ -39,6 +39,16 @@ const COUNTRIES: CountryCard[] = [
     documentsRoute: 'customs-de:documents',
     declarantPanel: 'customs-de.declarant',
   },
+  {
+    key: 'fr',
+    code: 'FR',
+    flag: '🇫🇷',
+    title: 'France',
+    description: 'Export/re-import packing lists, DELTA IE (DTI) filing sheet, proforma invoice.',
+    indexRoute: 'customs-fr:index',
+    documentsRoute: 'customs-fr:documents',
+    declarantPanel: 'customs-fr.declarant',
+  },
 ];
 
 const router = useRouter();

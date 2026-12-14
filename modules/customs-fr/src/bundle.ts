@@ -25,7 +25,6 @@ export async function storedCustomsFrState(ev: SalesEvent): Promise<CustomsFrSta
     ...defaultCustomsFrDeclarant(),
     ...stripEmpty<CustomsFrDeclarant>(profile),
     ...stripEmpty<CustomsFrDeclarant>(stored ?? undefined),
-    ...stripEmpty<CustomsFrDeclarant>(blob.declarant),
   };
   const m = blob.meta;
   const combined = Array.isArray(blob.combinedEventIds) ? blob.combinedEventIds : [];

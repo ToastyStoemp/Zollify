@@ -24,12 +24,22 @@ const eventId = computed(() => String(route.params.eventId ?? ''));
 const event = computed(() => sdk().data.events.get(eventId.value) ?? null);
 const error = ref<string | null>(null);
 
-/** This event's own override only - blank means "inherit the account default", not "was blank when I last opened this page". */
-const declarantOverride = ref<CustomsFrDeclarant>(defaultCustomsFrDeclarant());
-/** Booth profile + Settings declarant layered under the override, shown as placeholders so an untouched field keeps tracking them. */
-const declarantDefault = ref<CustomsFrDeclarant>(defaultCustomsFrDeclarant());
-/** What the generators actually use: the override wherever it's filled in, the default everywhere else. */
-const declarant = computed<CustomsFrDeclarant>(() => ({ ...declarantDefault.value, ...stripEmpty<CustomsFrDeclarant>(declarantOverride.value) }));
+/**
+ * Business profile with the declarant from Settings → Customs declarant (France) on top. The
+ * declarant belongs to the business, not to one event, so it is edited there only - this page
+ * shows it, with a link to change it.
+ */
+const declarant = ref<CustomsFrDeclarant>(defaultCustomsFrDeclarant());
+const declarantRows = computed(() => {
+  const d = declarant.value;
+  return [
+    { label: 'Name', value: [d.companyName, d.fullName].filter(Boolean).join(' · ') },
+    { label: 'Address', value: [d.street, d.postCodeCity].filter(Boolean).join(', ') },
+    { label: 'Country', value: d.countryOfOrigin },
+    { label: 'Contact', value: [d.email, d.phone].filter(Boolean).join(' · ') },
+    { label: 'VAT / tax ID', value: d.vatId },
+  ];
+});
 const exportOffice = ref('');
 const eori = ref('');
 const deco = ref('');
@@ -67,14 +77,11 @@ async function load(ev: SalesEvent): Promise<void> {
   const blob = readCustomsFrBlob(ev);
   const stored = await sdk().config.get<Partial<StoredDeclarant>>(DECLARANT_KEY);
   // Layered, most specific last: business profile, then the module's saved declarant.
-  declarantDefault.value = {
+  declarant.value = {
     ...defaultCustomsFrDeclarant(),
     ...stripEmpty<CustomsFrDeclarant>(sdk().account()?.profile.artist),
     ...stripEmpty<CustomsFrDeclarant>(stored ?? undefined),
   };
-  // This event's own record only, so an unedited field keeps following the
-  // account default instead of freezing whatever it was when this page was first opened.
-  declarantOverride.value = { ...defaultCustomsFrDeclarant(), ...(blob.declarant ?? {}) };
   // EORI and the export office belong to the company, not the event - the event can still override.
   // `||`, not `??`: an event that autosaved these blank (every save writes every field) must
   // still fall through to the settings/profile default, not get stuck on its own empty string.
@@ -120,7 +127,6 @@ async function save(): Promise<void> {
       ...ev,
       customsFr: {
         ...ev.customsFr,
-        declarant: stripEmpty<CustomsFrDeclarant>(declarantOverride.value),
         combinedEventIds: [...combinedEventIds.value],
         meta: {
           ...blob.meta,
@@ -146,7 +152,7 @@ async function save(): Promise<void> {
   }
 }
 watch(
-  [declarantOverride, exportOffice, eori, deco, exportMrn, destinationCountry, transportMode, vehicleReg, totalPackages, referenceNumber, transportNationality, exitOffice, placeOfDeclaration, incoterms, combinedEventIds],
+  [exportOffice, eori, deco, exportMrn, destinationCountry, transportMode, vehicleReg, totalPackages, referenceNumber, transportNationality, exitOffice, placeOfDeclaration, incoterms, combinedEventIds],
   scheduleSave,
   { deep: true },
 );
@@ -417,19 +423,17 @@ const sheet = computed(() => (state.value ? buildDtiSheetData(state.value) : nul
       </article>
 
       <article class="card">
-        <h2>Declarant</h2>
-        <div class="grid">
-          <label><span>Company name</span><input v-model="declarantOverride.companyName" type="text" :placeholder="declarantDefault.companyName" /></label>
-          <label><span>Full name</span><input v-model="declarantOverride.fullName" type="text" :placeholder="declarantDefault.fullName" /></label>
-          <label><span>Street &amp; house number</span><input v-model="declarantOverride.street" type="text" :placeholder="declarantDefault.street" /></label>
-          <label><span>Postcode &amp; city</span><input v-model="declarantOverride.postCodeCity" type="text" :placeholder="declarantDefault.postCodeCity || '69002 Lyon'" /></label>
-          <label><span>Country</span><input v-model="declarantOverride.countryOfOrigin" type="text" :placeholder="declarantDefault.countryOfOrigin" /></label>
-          <label><span>Phone</span><input v-model="declarantOverride.phone" type="tel" :placeholder="declarantDefault.phone" /></label>
-          <label><span>Email</span><input v-model="declarantOverride.email" type="email" :placeholder="declarantDefault.email" /></label>
-          <label><span>VAT / tax ID</span><input v-model="declarantOverride.vatId" type="text" class="mono" :placeholder="declarantDefault.vatId || 'FR12345678901'" /></label>
+        <div class="sheet-head">
+          <h2>Declarant</h2>
+          <router-link :to="{ name: 'settings', query: { panel: 'customs-fr.declarant' } }" class="ghost-link">Declarant settings</router-link>
         </div>
-        <p class="hint">Prefilled from the business profile and the declarant under Settings; what you change here applies to this event only.</p>
-        <p class="hint">VAT/tax ID is only shown on the proforma invoice, as a seller identifier distinct from the EORI.</p>
+        <dl class="declarant">
+          <template v-for="row in declarantRows" :key="row.label">
+            <dt>{{ row.label }}</dt>
+            <dd :class="{ missing: !row.value }">{{ row.value || 'missing' }}</dd>
+          </template>
+        </dl>
+        <p class="hint">From your business profile and Settings → Customs declarant (France), the same for every event.</p>
       </article>
 
       <article class="card">
@@ -570,6 +574,11 @@ h3 { margin: .2rem 0 0; font-size: .85rem; }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .875rem; }
 label > span { font-size: .78rem; color: var(--zfy-muted, #5a6472); }
 label.wide { grid-column: 1 / -1; }
+dl.declarant { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: .25rem 0 .5rem; font-size: .9rem; }
+dl.declarant dt { color: var(--zfy-muted, #5a6472); }
+dl.declarant dd { margin: 0; }
+dl.declarant dd.missing { color: var(--zfy-danger, #c6512f); }
+.ghost-link { font-size: .875rem; color: var(--zfy-accent, #2f8f6f); text-decoration: none; }
 dl.codes { margin: .25rem 0 .75rem; display: grid; gap: .5rem; }
 dl.codes dt { font-weight: 600; font-family: ui-monospace, monospace; }
 dl.codes dt span { font-family: inherit; font-weight: 400; color: var(--zfy-muted, #5a6472); font-size: .85rem; margin-left: .35rem; }

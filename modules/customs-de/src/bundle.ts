@@ -4,7 +4,7 @@ import { buildCustomsDeState, readCustomsDeBlob } from './engine/adapter';
 import { buildPackingListHtml } from './engine/packing-list';
 import { buildProformaHtml } from './engine/proforma';
 import { defaultCustomsDeDeclarant, type CustomsDeDeclarant, type CustomsDeState } from './engine/model';
-import { DECLARANT_KEY, type StoredDeclarant } from './views/declarant';
+import { loadDeclarant, type StoredDeclarant } from './views/declarant';
 import { sdk } from './runtime';
 
 function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
@@ -19,7 +19,7 @@ function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
  */
 export async function storedCustomsDeState(ev: SalesEvent): Promise<CustomsDeState> {
   const blob = readCustomsDeBlob(ev);
-  const stored = await sdk().config.get<Partial<StoredDeclarant>>(DECLARANT_KEY);
+  const stored = await loadDeclarant();
   const profile = sdk().account()?.profile.artist;
   const declarant: CustomsDeDeclarant = {
     ...defaultCustomsDeDeclarant(),

@@ -9,7 +9,7 @@ import { buildPackingListHtml, type PackingListFormat } from '../engine/packing-
 import { buildProformaHtml } from '../engine/proforma';
 import { buildDtiSheetData, buildDtiSheetHtml } from '../engine/dti-sheet';
 import { defaultCustomsFrDeclarant, type CustomsFrDeclarant } from '../engine/model';
-import { DECLARANT_KEY, type StoredDeclarant } from './declarant';
+import { loadDeclarant, type StoredDeclarant } from './declarant';
 import { sdk } from '../runtime';
 import { setEventLink } from '@zollify/customs-core';
 
@@ -25,7 +25,7 @@ const event = computed(() => sdk().data.events.get(eventId.value) ?? null);
 const error = ref<string | null>(null);
 
 /**
- * Business profile with the declarant from Settings → Customs declarant (France) on top. The
+ * Business profile with the declarant from Settings → Customs declarant on top. The
  * declarant belongs to the business, not to one event, so it is edited there only - this page
  * shows it, with a link to change it.
  */
@@ -75,7 +75,7 @@ async function load(ev: SalesEvent): Promise<void> {
   loading = true;
   loadedEventId = ev.id;
   const blob = readCustomsFrBlob(ev);
-  const stored = await sdk().config.get<Partial<StoredDeclarant>>(DECLARANT_KEY);
+  const stored = await loadDeclarant();
   // Layered, most specific last: business profile, then the module's saved declarant.
   declarant.value = {
     ...defaultCustomsFrDeclarant(),
@@ -317,7 +317,7 @@ const sheet = computed(() => (state.value ? buildDtiSheetData(state.value) : nul
             <li>
               Get your DECO number (numéro de relation de dédouanement) from the customs office your business is attached to -
               ask its advisory cell (PAE). It ties your EORI to that office, is the first field of every DELTA IE declaration,
-              and decides which office your exports are declared at. Save it under Settings → Customs declarant (France).
+              and decides which office your exports are declared at. Save it under Settings → Customs declarant.
             </li>
           </ol>
 
@@ -425,7 +425,7 @@ const sheet = computed(() => (state.value ? buildDtiSheetData(state.value) : nul
       <article class="card">
         <div class="sheet-head">
           <h2>Declarant</h2>
-          <router-link :to="{ name: 'settings', query: { panel: 'customs-fr.declarant' } }" class="ghost-link">Declarant settings</router-link>
+          <router-link :to="{ name: 'settings', query: { panel: 'customs-hub.declarant' } }" class="ghost-link">Declarant settings</router-link>
         </div>
         <dl class="declarant">
           <template v-for="row in declarantRows" :key="row.label">
@@ -433,7 +433,7 @@ const sheet = computed(() => (state.value ? buildDtiSheetData(state.value) : nul
             <dd :class="{ missing: !row.value }">{{ row.value || 'missing' }}</dd>
           </template>
         </dl>
-        <p class="hint">From your business profile and Settings → Customs declarant (France), the same for every event.</p>
+        <p class="hint">From your business profile and Settings → Customs declarant, the same for every event.</p>
       </article>
 
       <article class="card">

@@ -1,7 +1,7 @@
 import { defineModule, type Sdk } from '@zollify/sdk';
 import { CUSTOMS_BUNDLE_REQUEST, type CustomsBundleRequest } from '@zollify/customs-core';
 import { swissBundleProvider } from './bundle';
-import { DECLARANT_KEY } from './views/declarant';
+import { DECLARANT_KEY, loadDeclarant } from './views/declarant';
 import { clearSdk, setSdk } from './runtime';
 
 /** What a backup carries: the declarant, typed in once on this device. Events, products and their customs data are core's. */
@@ -16,7 +16,7 @@ export const BACKUP_CONFIG_KEYS: readonly string[] = [DECLARANT_KEY];
  */
 export default defineModule({
   id: 'customs-ch',
-  version: '0.1.26',
+  version: '0.1.27',
   sdk: '^0.1.0',
   title: 'Customs (Switzerland)',
   description: 'EDEC XML, Forms 1174 and 1187, proforma invoices and goods lists.',
@@ -26,6 +26,8 @@ export default defineModule({
 
   setup(sdk: Sdk) {
     setSdk(sdk);
+    // Copies this module's old declarant setting into the shared one, so Settings shows it.
+    void loadDeclarant().catch(() => undefined);
     sdk.routes.addAll([
       {
         path: '',
@@ -41,12 +43,6 @@ export default defineModule({
       },
     ]);
 
-    sdk.settings.panel({
-      id: 'declarant',
-      label: 'Customs declarant (Switzerland)',
-      component: () => import('./views/DeclarantSettings.vue'),
-      order: 120,
-    });
 
     // The customs hub's "export all documents" buttons ask each country module for its documents.
     sdk.events.on(CUSTOMS_BUNDLE_REQUEST, (req) => (req as CustomsBundleRequest).providers.push(swissBundleProvider));

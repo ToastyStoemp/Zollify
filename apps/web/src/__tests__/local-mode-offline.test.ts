@@ -137,7 +137,7 @@ describe('a shop on this phone only, with the network blocked', () => {
       visited.push(`${path} -> ${router.currentRoute.value.fullPath}`);
     }
     // Every Settings panel, opened one by one.
-    for (const panel of ['core.profile', 'core.vat', 'core.data', 'core.phone', 'core.team', 'core.webhooks', 'core.problems', 'core.modules', 'core.admin', 'core.device', 'core.sync-account', 'core.move', 'pos.payments', 'pos.receipts', 'customs-ch.declarant', 'customs-de.declarant', 'customs-fr.declarant']) {
+    for (const panel of ['core.profile', 'core.vat', 'core.data', 'core.phone', 'core.team', 'core.webhooks', 'core.problems', 'core.modules', 'core.admin', 'core.device', 'core.sync-account', 'core.move', 'pos.payments', 'pos.receipts', 'customs-hub.declarant']) {
       await router.push({ name: 'settings', query: { panel } }).catch(() => undefined);
       await flush();
       visited.push(`settings ${panel}`);

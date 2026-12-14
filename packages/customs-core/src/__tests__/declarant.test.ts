@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest';
+import { CUSTOMS_DECLARANT_KEY, loadCustomsDeclarant, type StoredCustomsDeclarant } from '../declarant';
+
+function fakeSdk(settings: Record<string, unknown>, legacy?: Record<string, string>) {
+  return {
+    data: { settings: { get: async <T>(k: string) => settings[k] as T | undefined, set: async (k: string, v: unknown) => void (settings[k] = v) } },
+    config: { get: async <T>() => legacy as T | undefined },
+  };
+}
+
+describe('loadCustomsDeclarant', () => {
+  it('copies each module’s old declarant in once, without overwriting what is there', async () => {
+    const settings: Record<string, unknown> = {};
+    const ch = await loadCustomsDeclarant(fakeSdk(settings, { companyName: 'Fox Prints', phone: '' }), 'ch');
+    expect(ch.companyName).toBe('Fox Prints');
+
+    const de = await loadCustomsDeclarant(
+      fakeSdk(settings, { companyName: 'Other GmbH', phone: '+49 1', eori: 'DE123', precheckOffice: 'HZA Berlin' }),
+      'de',
+      ['precheckOffice'],
+    );
+    expect(de).toMatchObject({ companyName: 'Fox Prints', phone: '+49 1', eori: 'DE123', precheckOffice: 'HZA Berlin' });
+
+    const stored = settings[CUSTOMS_DECLARANT_KEY] as StoredCustomsDeclarant;
+    expect(stored.migrated).toEqual(['ch', 'de']);
+
+    // Already migrated: an edit in the hub wins over the old module setting.
+    stored.companyName = 'Edited';
+    const again = await loadCustomsDeclarant(fakeSdk(settings, { companyName: 'Other GmbH' }), 'de', ['precheckOffice']);
+    expect(again.companyName).toBe('Edited');
+  });
+
+  it('gives a country only its own extra fields', async () => {
+    const settings = { [CUSTOMS_DECLARANT_KEY]: { companyName: 'A', countries: { fr: { deco: 'X1' }, de: { precheckOffice: 'HZA' } }, migrated: ['fr'] } };
+    const fr = await loadCustomsDeclarant(fakeSdk(settings), 'fr', ['deco', 'exportOffice']);
+    expect(fr).toMatchObject({ companyName: 'A', deco: 'X1', exportOffice: '' });
+    expect(fr.precheckOffice).toBeUndefined();
+  });
+});

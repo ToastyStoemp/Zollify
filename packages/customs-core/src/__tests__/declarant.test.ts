@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CUSTOMS_DECLARANT_KEY, loadCustomsDeclarant, type StoredCustomsDeclarant } from '../declarant';
+import { CUSTOMS_DECLARANT_KEY, loadCustomsDeclarant, stripEmpty, type StoredCustomsDeclarant } from '../declarant';
 
 function fakeSdk(settings: Record<string, unknown>, legacy?: Record<string, string>) {
   return {
@@ -35,5 +35,15 @@ describe('loadCustomsDeclarant', () => {
     const fr = await loadCustomsDeclarant(fakeSdk(settings), 'fr', ['deco', 'exportOffice']);
     expect(fr).toMatchObject({ companyName: 'A', deco: 'X1', exportOffice: '' });
     expect(fr.precheckOffice).toBeUndefined();
+  });
+});
+
+describe('stripEmpty', () => {
+  it('keeps the second address line with its own street', () => {
+    const profile = { street: 'Main 1', street2: 'Unit 4', city: 'Gent' };
+    // The declarant's own street brings its own (blank) second line, not the profile's.
+    expect({ ...stripEmpty(profile), ...stripEmpty({ street: 'Other 9', street2: '', city: '' }) }).toEqual({ street: 'Other 9', street2: '', city: 'Gent' });
+    // No own street: the profile's address stays whole.
+    expect({ ...stripEmpty(profile), ...stripEmpty({ street: '', street2: '' }) }).toEqual(profile);
   });
 });

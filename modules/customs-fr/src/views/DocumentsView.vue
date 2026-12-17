@@ -11,7 +11,7 @@ import { buildDtiSheetData, buildDtiSheetHtml } from '../engine/dti-sheet';
 import { defaultCustomsFrDeclarant, type CustomsFrDeclarant } from '../engine/model';
 import { loadDeclarant, type StoredDeclarant } from './declarant';
 import { sdk } from '../runtime';
-import { setEventLink } from '@zollify/customs-core';
+import { setEventLink, stripEmpty } from '@zollify/customs-core';
 
 /**
  * One event's French-side paperwork. Everything typed here is saved into
@@ -34,7 +34,7 @@ const declarantRows = computed(() => {
   const d = declarant.value;
   return [
     { label: 'Name', value: [d.companyName, d.fullName].filter(Boolean).join(' · ') },
-    { label: 'Address', value: [d.street, d.postCodeCity].filter(Boolean).join(', ') },
+    { label: 'Address', value: [d.street, d.street2, d.postCodeCity].filter(Boolean).join(', ') },
     { label: 'Country', value: d.countryOfOrigin },
     { label: 'Contact', value: [d.email, d.phone].filter(Boolean).join(' · ') },
     { label: 'VAT / tax ID', value: d.vatId },
@@ -65,11 +65,6 @@ const stock = ref<EventStock[]>([]);
 let loadedEventId: string | null = null;
 let loading = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-
-function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
-  if (!obj) return {};
-  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== '' && v != null)) as Partial<T>;
-}
 
 async function load(ev: SalesEvent): Promise<void> {
   loading = true;

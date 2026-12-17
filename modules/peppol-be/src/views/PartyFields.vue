@@ -63,7 +63,8 @@ const kboHint = (): string | null => {
 <template>
   <div class="party">
     <label class="wide"><span>Name</span><input v-model="party.name" type="text" autocomplete="organization" :placeholder="ph('name')" /></label>
-    <label class="wide"><span>Street and number</span><input v-model="party.street" type="text" autocomplete="street-address" :placeholder="ph('street')" /></label>
+    <label class="wide"><span>Street and number</span><input v-model="party.street" type="text" autocomplete="address-line1" :placeholder="ph('street')" /></label>
+    <label class="wide"><span>Building, unit, apt</span><input v-model="party.street2" type="text" autocomplete="address-line2" :placeholder="ph('street2')" /></label>
     <label><span>Postcode</span><input v-model="party.postalCode" type="text" autocomplete="postal-code" :placeholder="ph('postalCode')" /></label>
     <label><span>City</span><input v-model="party.city" type="text" autocomplete="address-level2" :placeholder="ph('city')" /></label>
     <label><span>Country</span><input v-model="party.country" type="text" maxlength="2" :placeholder="ph('country', 'BE')" /></label>

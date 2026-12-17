@@ -121,7 +121,7 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   push(`    <identificationNumber>${escapeXml(m.eori)}</identificationNumber>`);
   push(`    <subsidiaryNumber>0000</subsidiaryNumber>`);
   push(`    <name>${escapeXml(d.companyName || d.fullName)}</name>`);
-  L.push(...address('Address', '    ', d.street, declarantAddr.postCode, declarantAddr.city, declarantCC));
+  L.push(...address('Address', '    ', [d.street, d.street2].filter(Boolean).join(', '), declarantAddr.postCode, declarantAddr.city, declarantCC));
   push(`    <ContactPerson>`);
   push(`      <name>${escapeXml(d.fullName || d.companyName)}</name>`);
   push(`      <phoneNumber>${escapeXml(d.phone)}</phoneNumber>`);
@@ -132,7 +132,7 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   push(`    <Consignment>`);
   push(`      <Consignor>`);
   push(`        <name>${escapeXml(d.companyName || d.fullName)}</name>`);
-  L.push(...address('Address', '        ', d.street, declarantAddr.postCode, declarantAddr.city, declarantCC));
+  L.push(...address('Address', '        ', [d.street, d.street2].filter(Boolean).join(', '), declarantAddr.postCode, declarantAddr.city, declarantCC));
   push(`      </Consignor>`);
   if (m.consigneeName) {
     push(`      <Consignee>`);
@@ -143,7 +143,7 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   push(`      <LocationOfGoods>`);
   push(`        <typeOfLocation>D</typeOfLocation>`);
   push(`        <qualifierOfIdentification>Z</qualifierOfIdentification>`);
-  L.push(...address('Address', '        ', d.street, declarantAddr.postCode, declarantAddr.city, declarantCC));
+  L.push(...address('Address', '        ', [d.street, d.street2].filter(Boolean).join(', '), declarantAddr.postCode, declarantAddr.city, declarantCC));
   push(`      </LocationOfGoods>`);
   push(`    </Consignment>`);
 

@@ -179,6 +179,8 @@ export const ArtistDetailsSchema = z.object({
   companyName: z.string().max(120).default(''),
   fullName: z.string().max(120).default(''),
   street: z.string().max(160).default(''),
+  /** Building, unit, apartment, c/o: the address line after the street. */
+  street2: z.string().max(160).default(''),
   postCodeCity: z.string().max(120).default(''),
   countryOfOrigin: z.string().max(80).default(''),
   phone: z.string().max(40).default(''),

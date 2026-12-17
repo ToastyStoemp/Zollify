@@ -23,12 +23,13 @@ import ReceiptPreview from '../components/ReceiptPreview.vue';
 
 /** The business profile's identity, as the placeholder of each field and the fallback printed when one is left blank. */
 const profile = sdk().account()?.profile.artist;
-const ARTIST_FIELDS = ['companyName', 'fullName', 'street', 'postCodeCity', 'countryOfOrigin', 'phone', 'email'] as const;
+const ARTIST_FIELDS = ['companyName', 'fullName', 'street', 'street2', 'postCodeCity', 'countryOfOrigin', 'phone', 'email'] as const;
 
-const artist = reactive<Required<Pick<ArtistInfo, 'companyName' | 'fullName' | 'street' | 'postCodeCity' | 'countryOfOrigin' | 'phone' | 'email' | 'vatNumber'>> & { vatNumbers: { country: string; vatNumber: string }[] }>({
+const artist = reactive<Required<Pick<ArtistInfo, 'companyName' | 'fullName' | 'street' | 'street2' | 'postCodeCity' | 'countryOfOrigin' | 'phone' | 'email' | 'vatNumber'>> & { vatNumbers: { country: string; vatNumber: string }[] }>({
   companyName: '',
   fullName: '',
   street: '',
+  street2: '',
   postCodeCity: '',
   countryOfOrigin: '',
   phone: '',
@@ -201,7 +202,8 @@ const previewLines = computed<ReceiptLine[]>(() =>
         <div class="grid">
           <label><span>Company / artist name</span><input v-model="artist.companyName" type="text" :placeholder="profile?.companyName" /></label>
           <div class="field"><span class="head">Full name <label class="print"><input v-model="fields.fullName" type="checkbox" /> print</label></span><input v-model="artist.fullName" type="text" :placeholder="profile?.fullName" aria-label="Full name" /></div>
-          <label><span>Street</span><input v-model="artist.street" type="text" autocomplete="street-address" :placeholder="profile?.street" /></label>
+          <label><span>Street</span><input v-model="artist.street" type="text" autocomplete="address-line1" :placeholder="profile?.street" /></label>
+          <label><span>Building, unit, apt</span><input v-model="artist.street2" type="text" autocomplete="address-line2" :placeholder="profile?.street2" /></label>
           <label><span>Postcode + city</span><input v-model="artist.postCodeCity" type="text" :placeholder="profile?.postCodeCity" /></label>
           <div class="field"><span class="head">Country <label class="print"><input v-model="fields.country" type="checkbox" /> print</label></span><CountryPicker v-model="artist.countryOfOrigin" store="name" :placeholder="profile?.countryOfOrigin || undefined" /></div>
           <div class="field"><span class="head">Phone <label class="print"><input v-model="fields.phone" type="checkbox" /> print</label></span><input v-model="artist.phone" type="tel" :placeholder="profile?.phone" aria-label="Phone" /></div>

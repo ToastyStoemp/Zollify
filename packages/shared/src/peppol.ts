@@ -93,6 +93,8 @@ export const PeppolPartySchema = z.object({
   /** Company registration number - for Belgium the enterprise number (KBO/BCE). */
   companyId: z.string().trim().max(30).default(''),
   street: z.string().trim().max(200).default(''),
+  /** Building, unit, apartment: UBL AdditionalStreetName, CII LineTwo. */
+  street2: z.string().trim().max(200).default(''),
   city: z.string().trim().max(100).default(''),
   postalCode: z.string().trim().max(20).default(''),
   country: Country.default('BE'),
@@ -108,11 +110,13 @@ export type PeppolParty = z.infer<typeof PeppolPartySchema>;
 
 /**
  * A wholesale trade customer as an invoice party. Its address is one free
- * text: the first line is taken as the street and a second line like
- * "10115 Berlin" as postcode and city - anything else is left to correct by hand.
+ * text: the first line is taken as the street, the last line like
+ * "10115 Berlin" as postcode and city, and any lines between (building,
+ * unit) as the second address line - anything else is left to correct by hand.
  */
 export function partyFromTradeCustomer(c: Pick<TradeCustomer, 'company' | 'email' | 'vatNumber' | 'enterpriseNumber' | 'address' | 'country'>): PeppolParty {
-  const [street = '', second = ''] = c.address.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const [street = '', ...rest] = c.address.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const second = rest.pop() ?? '';
   const place = /^(\S+)\s+(.+)$/.exec(second);
   const country = /^[A-Z]{2}$/.test(c.country) ? c.country : 'BE';
   const kbo = country === 'BE' && isBelgianEnterpriseNumber(c.enterpriseNumber) ? enterpriseDigits(c.enterpriseNumber) : '';
@@ -121,6 +125,7 @@ export function partyFromTradeCustomer(c: Pick<TradeCustomer, 'company' | 'email
     vatNumber: c.vatNumber.slice(0, 30),
     companyId: c.enterpriseNumber.slice(0, 30),
     street: street.slice(0, 200),
+    street2: rest.join(', ').slice(0, 200),
     postalCode: (place?.[1] ?? '').slice(0, 20),
     city: (place?.[2] ?? '').slice(0, 100),
     country,
@@ -424,7 +429,7 @@ function party(p: PeppolParty, role: 'supplier' | 'customer', vatOverride?: stri
   return `  <${tag}>
     <cac:Party>
 ${endpoint}${!vat && !companyId && taxNumber ? `      <cac:PartyIdentification><cbc:ID>${esc(taxNumber)}</cbc:ID></cac:PartyIdentification>\n` : ''}      <cac:PostalAddress>
-${p.street ? `        <cbc:StreetName>${esc(p.street)}</cbc:StreetName>\n` : ''}${p.city ? `        <cbc:CityName>${esc(p.city)}</cbc:CityName>\n` : ''}${p.postalCode ? `        <cbc:PostalZone>${esc(p.postalCode)}</cbc:PostalZone>\n` : ''}        <cac:Country><cbc:IdentificationCode>${esc(p.country)}</cbc:IdentificationCode></cac:Country>
+${p.street ? `        <cbc:StreetName>${esc(p.street)}</cbc:StreetName>\n` : ''}${p.street2 ? `        <cbc:AdditionalStreetName>${esc(p.street2)}</cbc:AdditionalStreetName>\n` : ''}${p.city ? `        <cbc:CityName>${esc(p.city)}</cbc:CityName>\n` : ''}${p.postalCode ? `        <cbc:PostalZone>${esc(p.postalCode)}</cbc:PostalZone>\n` : ''}        <cac:Country><cbc:IdentificationCode>${esc(p.country)}</cbc:IdentificationCode></cac:Country>
       </cac:PostalAddress>
 ${vat ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(vat)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}${taxNumber ? `      <cac:PartyTaxScheme>\n        <cbc:CompanyID>${esc(taxNumber)}</cbc:CompanyID>\n        <cac:TaxScheme><cbc:ID>FC</cbc:ID></cac:TaxScheme>\n      </cac:PartyTaxScheme>\n` : ''}      <cac:PartyLegalEntity>
         <cbc:RegistrationName>${esc(p.name)}</cbc:RegistrationName>
@@ -551,7 +556,7 @@ ${companyId ? `        <ram:SpecifiedLegalOrganization><ram:ID${p.country === 'B
     supplier && (phone || p.email)
       ? `        <ram:DefinedTradeContact><ram:PersonName>${esc(p.name)}</ram:PersonName>${phone ? `<ram:TelephoneUniversalCommunication><ram:CompleteNumber>${esc(phone)}</ram:CompleteNumber></ram:TelephoneUniversalCommunication>` : ''}${p.email ? `<ram:EmailURIUniversalCommunication><ram:URIID>${esc(p.email)}</ram:URIID></ram:EmailURIUniversalCommunication>` : ''}</ram:DefinedTradeContact>\n`
       : ''
-  }        <ram:PostalTradeAddress>${p.postalCode ? `<ram:PostcodeCode>${esc(p.postalCode)}</ram:PostcodeCode>` : ''}${p.street ? `<ram:LineOne>${esc(p.street)}</ram:LineOne>` : ''}${p.city ? `<ram:CityName>${esc(p.city)}</ram:CityName>` : ''}<ram:CountryID>${esc(p.country)}</ram:CountryID></ram:PostalTradeAddress>
+  }        <ram:PostalTradeAddress>${p.postalCode ? `<ram:PostcodeCode>${esc(p.postalCode)}</ram:PostcodeCode>` : ''}${p.street ? `<ram:LineOne>${esc(p.street)}</ram:LineOne>` : ''}${p.street2 ? `<ram:LineTwo>${esc(p.street2)}</ram:LineTwo>` : ''}${p.city ? `<ram:CityName>${esc(p.city)}</ram:CityName>` : ''}<ram:CountryID>${esc(p.country)}</ram:CountryID></ram:PostalTradeAddress>
 ${uri ? `        <ram:URIUniversalCommunication><ram:URIID schemeID="${esc(uri.scheme)}">${esc(uri.id)}</ram:URIID></ram:URIUniversalCommunication>\n` : ''}${vat ? `        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${esc(vat)}</ram:ID></ram:SpecifiedTaxRegistration>\n` : ''}${taxNumber ? `        <ram:SpecifiedTaxRegistration><ram:ID schemeID="FC">${esc(taxNumber)}</ram:ID></ram:SpecifiedTaxRegistration>\n` : ''}      </${tag}>
 `;
 }

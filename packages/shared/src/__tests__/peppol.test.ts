@@ -10,6 +10,7 @@ import {
   normaliseBelgianVat,
   xrechnungProblems,
   partyFromTradeCustomer,
+  peppolSellerFromProfile,
   resolvePeppolSettings,
   peppolTotals,
   peppolUbl,
@@ -43,7 +44,7 @@ const doc: PeppolDocument = {
   issueDate: '2026-10-06',
   dueDate: '2026-11-05',
   currency: 'EUR',
-  buyer: { name: 'Café <Lumière> & Co', vatNumber: `BE${BUYER_KBO}`, companyId: BUYER_KBO, street: 'Meir 2', city: 'Antwerp', postalCode: '2000', country: 'BE', email: '', peppolScheme: '0208', peppolId: BUYER_KBO, language: '' },
+  buyer: { name: 'Café <Lumière> & Co', vatNumber: `BE${BUYER_KBO}`, companyId: BUYER_KBO, street: 'Meir 2', street2: '', city: 'Antwerp', postalCode: '2000', country: 'BE', email: '', peppolScheme: '0208', peppolId: BUYER_KBO, language: '' },
   buyerReference: 'PO-77',
   orderReference: '',
   lines: [
@@ -144,7 +145,7 @@ describe('UBL', () => {
 
 describe('a German seller', () => {
   const german = PeppolSettingsSchema.parse({ name: 'Atelier Fuchs', taxNumber: '12/345/67890', street: 'Torstr. 1', city: 'Berlin', postalCode: '10115', country: 'DE', iban: 'DE89 3704 0044 0532 0130 00', smallBusinessExempt: true });
-  const consumer = { name: 'Erika Muster', vatNumber: '', companyId: '', street: '', city: '', postalCode: '', country: 'DE', email: 'erika@example.test', peppolScheme: '9930', peppolId: '', language: '' as const };
+  const consumer = { name: 'Erika Muster', vatNumber: '', companyId: '', street: '', street2: '', city: '', postalCode: '', country: 'DE', email: 'erika@example.test', peppolScheme: '9930', peppolId: '', language: '' as const };
   const sale: PeppolDocument = { ...doc, buyer: consumer, buyerReference: '', deliveryDate: '2026-10-06', paymentReference: doc.number, lines: [{ description: 'Fox print', quantity: 1, unitCode: 'C62', unitPrice: 40, vatCategory: 'E', vatRate: 0 }] };
 
   it('invoices a consumer without Peppol, by §14 and §19 UStG', () => {
@@ -213,6 +214,28 @@ describe('a wholesale customer as a buyer', () => {
       peppolId: '',
     });
     expect(partyFromTradeCustomer({ company: 'Winkel', email: '', vatNumber: '', enterpriseNumber: BUYER_KBO, address: '', country: 'BE' })).toMatchObject({ peppolScheme: '0208', peppolId: BUYER_KBO });
+  });
+
+  it('takes the lines between street and city as the building or unit', () => {
+    expect(partyFromTradeCustomer({ company: 'Laden', email: '', vatNumber: '', enterpriseNumber: '', address: 'Hauptstr. 5\nGebäude B\n3. OG\n10115 Berlin', country: 'DE' })).toMatchObject({
+      street: 'Hauptstr. 5',
+      street2: 'Gebäude B, 3. OG',
+      postalCode: '10115',
+      city: 'Berlin',
+    });
+  });
+});
+
+describe('a second address line', () => {
+  it('goes into the UBL and the CII after the street', () => {
+    const buyer = { ...doc.buyer, street2: 'Unit 4' };
+    expect(peppolUbl({ ...doc, buyer }, seller)).toContain('<cbc:StreetName>Meir 2</cbc:StreetName>\n        <cbc:AdditionalStreetName>Unit 4</cbc:AdditionalStreetName>');
+    expect(invoiceCii({ ...doc, buyer }, seller)).toContain('<ram:LineOne>Meir 2</ram:LineOne><ram:LineTwo>Unit 4</ram:LineTwo>');
+    expect(peppolUbl(doc, seller)).not.toContain('AdditionalStreetName');
+  });
+
+  it('comes from the business profile with the street', () => {
+    expect(peppolSellerFromProfile({ street: 'Rue Haute 1', street2: 'Bte 3', postCodeCity: '1000 Brussels', countryOfOrigin: 'Belgium' })).toMatchObject({ street: 'Rue Haute 1', street2: 'Bte 3' });
   });
 });
 

@@ -85,7 +85,7 @@ export function buildDtiSheetData(state: CustomsFrState, now: Date = new Date())
     box('1', 'Declaration type', [], ['EX A - export']),
     box('2', 'Exporter', [
       ['name', name],
-      ['street', d.street],
+      ['street', [d.street, d.street2].filter(Boolean).join(', ')],
       ['postcode and city', d.postCodeCity],
       ['country', d.countryOfOrigin],
       ['EORI', m.eori ? `EORI: ${m.eori}` : ''],

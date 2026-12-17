@@ -57,7 +57,7 @@ export function buildProformaHtml(state: CustomsState, now: Date = new Date()): 
     .filter(Boolean)
     .join('<br>');
 
-  const artistLines = [a.companyName || '', a.fullName || '', a.street || '', a.postCodeCity || '', a.countryOfOrigin || '']
+  const artistLines = [a.companyName || '', a.fullName || '', a.street || '', a.street2 || '', a.postCodeCity || '', a.countryOfOrigin || '']
     .filter(Boolean)
     .join('<br>');
 

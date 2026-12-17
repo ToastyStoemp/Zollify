@@ -89,7 +89,7 @@ export function buildEdecXml(state: CustomsState, now: Date = new Date()): EdecR
   lines.push(`    <declarant>`);
   lines.push(`      <traderIdentificationNumber></traderIdentificationNumber>`);
   lines.push(`      <name>${escapeXml(a.fullName || a.companyName || '')}</name>`);
-  lines.push(`      <street>${escapeXml(a.street || '')}</street>`);
+  lines.push(`      <street>${escapeXml([a.street, a.street2].filter(Boolean).join(', '))}</street>`);
   lines.push(`      <postalCode>${escapeXml(declarantAddr.postCode)}</postalCode>`);
   lines.push(`      <city>${escapeXml(declarantAddr.city)}</city>`);
   lines.push(`      <country>${escapeXml(dispatchCountry)}</country>`);

@@ -270,7 +270,7 @@ export function buildAllVersionsHtml(state: CustomsState, onlyDocNum: GoodsDocNu
   const importerInfo = `<table class="info-table">
   <tr><td class="lbl">Artist / Company Name</td><td>${esc(a.companyName || '')}</td>
       <td class="lbl">Name &amp; Surname</td><td>${esc(a.fullName || '')}</td></tr>
-  <tr><td class="lbl">Street &amp; House Number</td><td>${esc(a.street || '')}</td>
+  <tr><td class="lbl">Street &amp; House Number</td><td>${esc([a.street, a.street2].filter(Boolean).join(', '))}</td>
       <td class="lbl">Postcode &amp; City</td><td>${esc(a.postCodeCity || '')}</td></tr>
   <tr><td class="lbl">Country of Origin</td><td>${esc(a.countryOfOrigin || '')}</td>
       <td class="lbl">Phone / Mobile</td><td>${esc(a.phone || '')}</td></tr>

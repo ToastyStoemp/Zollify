@@ -23,7 +23,7 @@ import {
 } from '../engine/model';
 import { loadDeclarant } from './declarant';
 import { sdk } from '../runtime';
-import { setEventLink } from '@zollify/customs-core';
+import { setEventLink, stripEmpty } from '@zollify/customs-core';
 import { EDEC_WEB_URL, autoCompanyCode as autoCodeFor } from '../bundle';
 
 /**
@@ -73,12 +73,6 @@ const stock = ref<EventStock[]>([]);
 let loadedEventId: string | null = null;
 let loading = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** Only filled-in fields, so defaults are not clobbered by blanks. */
-function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
-  if (!obj) return {};
-  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== '' && v != null)) as Partial<T>;
-}
 
 async function load(ev: SalesEvent): Promise<void> {
   loading = true;
@@ -397,6 +391,7 @@ const TRANSPORT_MODES = [
           <label><span>Company name</span><input v-model="artistOverride.companyName" type="text" :placeholder="artistDefault.companyName" /></label>
           <label><span>Full name</span><input v-model="artistOverride.fullName" type="text" :placeholder="artistDefault.fullName" /></label>
           <label><span>Street &amp; house number</span><input v-model="artistOverride.street" type="text" :placeholder="artistDefault.street" /></label>
+          <label><span>Building, unit, apt</span><input v-model="artistOverride.street2" type="text" :placeholder="artistDefault.street2" /></label>
           <label><span>Postcode &amp; city</span><input v-model="artistOverride.postCodeCity" type="text" :placeholder="artistDefault.postCodeCity || '9000 Gent'" /></label>
           <label><span>Country of origin</span><CountryPicker v-model="artistOverride.countryOfOrigin" store="name" :placeholder="artistDefault.countryOfOrigin || 'Belgium'" /></label>
           <label><span>Phone</span><input v-model="artistOverride.phone" type="tel" :placeholder="artistDefault.phone" /></label>

@@ -84,7 +84,7 @@ function voucherBlock(doc: jsPDF, y: number, name: string, income: boolean, line
   // so the id stands alone under the one label it has: a VAT id starts with the country's letters, a tax number does not.
   const id = (a?.vatId ?? '').replace(/\s+/g, '');
   const taxId = id ? (/^[A-Za-z]{2}/.test(id) ? `USt-IdNr.: ${id.toUpperCase()}` : `Steuernummer: ${a!.vatId}`) : '';
-  const me = [a?.companyName || a?.fullName, a?.street, a?.postCodeCity, taxId].filter(Boolean) as string[];
+  const me = [a?.companyName || a?.fullName, a?.street, a?.street2, a?.postCodeCity, taxId].filter(Boolean) as string[];
   doc.setProperties({ title: name });
   doc.setFontSize(9).setTextColor(0, 0, 0);
   let ly = y;

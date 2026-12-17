@@ -67,7 +67,7 @@ export const PeppolStoredSettingsSchema = PeppolSettingsSchema.extend({
   peppolScheme: z.string().trim().regex(/^\d{4}$/).or(z.literal('')).default(''),
 });
 
-const SELLER_KEYS = ['name', 'vatNumber', 'companyId', 'street', 'city', 'postalCode', 'country', 'email', 'peppolScheme', 'peppolId'] as const;
+const SELLER_KEYS = ['name', 'vatNumber', 'companyId', 'street', 'street2', 'city', 'postalCode', 'country', 'email', 'peppolScheme', 'peppolId'] as const;
 export type PeppolSellerKey = (typeof SELLER_KEYS)[number];
 export type PeppolSeller = Pick<PeppolParty, PeppolSellerKey>;
 
@@ -86,6 +86,7 @@ export function peppolSellerFromProfile(artist: Partial<ArtistDetails> | null | 
   return {
     name: a.companyName?.trim() || a.fullName?.trim() || '',
     street: (a.street ?? '').trim(),
+    street2: (a.street2 ?? '').trim(),
     postalCode,
     city,
     country: COUNTRY_CODES[(a.countryOfOrigin ?? '').trim().toLowerCase()] ?? '',
@@ -110,6 +111,8 @@ export function resolvePeppolSettings(stored: Partial<PeppolSettings> | null | u
     const v = own[k];
     if (typeof v !== 'string' || !v.trim()) merged[k] = from[k];
   }
+  // The second address line belongs to its street: an own street never takes the profile's.
+  if (typeof own.street === 'string' && own.street.trim()) merged.street2 = typeof own.street2 === 'string' ? own.street2 : '';
   if (!merged.country) merged.country = 'BE';
   // A German profile's one tax field holds either number: what is not a USt-IdNr. is the Steuernummer.
   if (merged.country === 'DE' && typeof merged.vatNumber === 'string' && merged.vatNumber && !isGermanVat(merged.vatNumber) && !merged.taxNumber) {
@@ -133,5 +136,7 @@ export function peppolOverrides<T extends Partial<PeppolParty>>(settings: T, art
     const v = typeof out[k] === 'string' ? (out[k] as string).trim() : '';
     out[k] = v && v !== from[k] ? v : '';
   }
+  // An own street keeps its own second line, even one the profile happens to share.
+  if (out.street) out.street2 = typeof settings.street2 === 'string' ? settings.street2.trim() : '';
   return out as T;
 }

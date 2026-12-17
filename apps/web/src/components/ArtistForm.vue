@@ -85,7 +85,11 @@ function fillVat(): void {
       </label>
       <label>
         <span>Street</span>
-        <input v-model="model.street" type="text" autocomplete="street-address" />
+        <input v-model="model.street" type="text" autocomplete="address-line1" />
+      </label>
+      <label>
+        <span>Building, unit, apt (optional)</span>
+        <input v-model="model.street2" type="text" autocomplete="address-line2" />
       </label>
       <label>
         <span>Postcode and city</span>

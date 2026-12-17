@@ -216,7 +216,7 @@ describe('account profile', () => {
     const db = app.zollify.db;
     const accountId = (db.prepare('SELECT accountId FROM users LIMIT 1').get() as { accountId: string }).accountId;
     db.prepare('UPDATE accounts SET profile = ? WHERE id = ?').run(
-      JSON.stringify({ setupCompletedAt: 5, artist: { companyName: 'Old Booth', fullName: '', street: '', postCodeCity: '', countryOfOrigin: '', phone: '', email: '', vatId: '', eori: '' }, defaultCurrency: 'EUR' }),
+      JSON.stringify({ setupCompletedAt: 5, artist: { companyName: 'Old Booth', fullName: '', street: '', street2: '', postCodeCity: '', countryOfOrigin: '', phone: '', email: '', vatId: '', eori: '' }, defaultCurrency: 'EUR' }),
       accountId,
     );
     const profile = (await app.inject({ method: 'GET', url: '/api/account/profile', headers: auth() })).json();

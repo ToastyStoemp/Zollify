@@ -268,7 +268,7 @@ export function buildPackingListHtml(state: CustomsDeState, kind: PackingListKin
     cornerLinesHtml: [`EORI: ${esc(m.eori || '-')}`, ...(m.lrn ? [`LRN: ${esc(m.lrn)}`] : []), ...(m.exportMrn ? [`MRN: ${esc(m.exportMrn)}`] : [])],
     infoRows: [
       { label1: 'Company Name', value1: esc(d.companyName || ''), label2: 'Name &amp; Surname', value2: esc(d.fullName || '') },
-      { label1: 'Street &amp; House Number', value1: esc(d.street || ''), label2: 'Postcode &amp; City', value2: esc(d.postCodeCity || '') },
+      { label1: 'Street &amp; House Number', value1: esc([d.street, d.street2].filter(Boolean).join(', ')), label2: 'Postcode &amp; City', value2: esc(d.postCodeCity || '') },
       { label1: 'Country of Origin', value1: esc(d.countryOfOrigin || ''), label2: 'Phone / Mobile', value2: esc(d.phone || '') },
       { label1: 'Email', value1: esc(d.email || ''), label2: 'Precheck Office', value2: esc(m.precheckOffice || '-') },
     ],

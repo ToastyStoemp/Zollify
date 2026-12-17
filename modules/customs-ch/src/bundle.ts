@@ -1,5 +1,5 @@
 import type { SalesEvent } from '@zollify/shared';
-import { fileSafe, type CustomsBundle, type CustomsBundleProvider, type CustomsPhase } from '@zollify/customs-core';
+import { fileSafe, stripEmpty, type CustomsBundle, type CustomsBundleProvider, type CustomsPhase } from '@zollify/customs-core';
 import { buildCustomsState, readCustomsBlob } from './engine/adapter';
 import { buildEdecXml } from './engine/edec-xml';
 import { build1174Html } from './engine/form1174';
@@ -13,12 +13,6 @@ import { sdk } from './runtime';
 
 /** The Swiss customs office's (BAZG) own e-dec web portal, where the XML is filed. */
 export const EDEC_WEB_URL = 'https://e-dec-web.ezv.admin.ch/webdec/main.xhtml';
-
-/** Only filled-in fields, so defaults are not clobbered by blanks. */
-export function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
-  if (!obj) return {};
-  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== '' && v != null)) as Partial<T>;
-}
 
 /** Company code from the artist's initials - "Phuong Ninjin" → "PN". */
 export function autoCompanyCode(artist: Pick<CustomsArtist, 'companyName' | 'fullName'>): string {

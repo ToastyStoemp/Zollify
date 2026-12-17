@@ -70,7 +70,7 @@ export function buildIaaPlusSheetData(state: CustomsDeState, now: Date = new Dat
     };
   });
 
-  const exporterLines = [d.companyName || d.fullName || '', d.street, d.postCodeCity, d.countryOfOrigin, m.eori ? `EORI: ${m.eori}` : ''].filter(Boolean);
+  const exporterLines = [d.companyName || d.fullName || '', d.street, d.street2, d.postCodeCity, d.countryOfOrigin, m.eori ? `EORI: ${m.eori}` : ''].filter(Boolean);
   // Own booth selling at the event - consignee is "self, care of the event" unless a separate importer is known.
   const consigneeLines = [
     d.companyName || d.fullName || '',

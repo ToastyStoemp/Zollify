@@ -18,7 +18,7 @@ export function build1174Html(state: CustomsState, now: Date = new Date()): stri
   // ── Data preparation ──
   const artistCC = countryToCode(a.countryOfOrigin) || '';
   const artistCountryName = COUNTRY_BY_CODE[artistCC] || artistCC;
-  const senderBlock = [a.companyName, a.fullName, a.street, a.postCodeCity, artistCountryName].filter(Boolean).join('\n');
+  const senderBlock = [a.companyName, a.fullName, a.street, a.street2, a.postCodeCity, artistCountryName].filter(Boolean).join('\n');
   const venueLines = [m.event, m.venueStreet, [m.venuePostcode, m.venueCity].filter(Boolean).join(' '), m.venueCountry || '']
     .filter(Boolean)
     .join('\n');

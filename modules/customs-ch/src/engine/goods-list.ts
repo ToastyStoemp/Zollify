@@ -115,7 +115,7 @@ export function buildGoodsListHtml(state: CustomsState, docNum: GoodsDocNum, for
     cornerLinesHtml: [`LRP: ${esc(lrp || '-')}`],
     infoRows: [
       { label1: 'Artist / Company Name', value1: esc(a.companyName || ''), label2: 'Name &amp; Surname', value2: esc(a.fullName || '') },
-      { label1: 'Street &amp; House Number', value1: esc(a.street || ''), label2: 'Postcode &amp; City', value2: esc(a.postCodeCity || '') },
+      { label1: 'Street &amp; House Number', value1: esc([a.street, a.street2].filter(Boolean).join(', ')), label2: 'Postcode &amp; City', value2: esc(a.postCodeCity || '') },
       { label1: 'Country of Origin', value1: esc(a.countryOfOrigin || ''), label2: 'Phone / Mobile', value2: esc(a.phone || '') },
       { label: 'Email', value: esc(a.email || ''), colspan: 3 },
     ],

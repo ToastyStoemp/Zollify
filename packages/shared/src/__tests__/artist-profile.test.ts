@@ -91,6 +91,7 @@ describe('the Peppol seller from the profile', () => {
     expect(peppolSellerFromProfile(rose)).toEqual({
       name: 'Atelier Rose',
       street: 'Rue Haute 1',
+      street2: '',
       postalCode: '1000',
       city: 'Brussels',
       country: 'BE',
@@ -112,7 +113,7 @@ describe('the Peppol seller from the profile', () => {
   it('does not invent Belgian identifiers outside Belgium, or from nothing', () => {
     const s = peppolSellerFromProfile({ ...rose, countryOfOrigin: 'Netherlands' });
     expect(s).toMatchObject({ country: 'NL', companyId: '', vatNumber: '', peppolId: '' });
-    expect(peppolSellerFromProfile(artist())).toEqual({ name: '', street: '', postalCode: '', city: '', country: '', email: '', vatNumber: '', companyId: '', peppolScheme: '', peppolId: '' });
+    expect(peppolSellerFromProfile(artist())).toEqual({ name: '', street: '', street2: '', postalCode: '', city: '', country: '', email: '', vatNumber: '', companyId: '', peppolScheme: '', peppolId: '' });
     expect(peppolSellerFromProfile(undefined).name).toBe('');
   });
 
@@ -140,6 +141,9 @@ describe('Peppol settings: the profile by default, a stored value only when it d
   it('keeps settings saved in full by an older version exactly as they were', () => {
     const old = { ...emptyPeppolSettings(), name: 'Kunsthaus BV', vatNumber: 'BE0403170701', companyId: KBO, street: 'Old Street 9', city: 'Antwerp', postalCode: '2000', country: 'BE', peppolScheme: '0208', peppolId: KBO };
     expect(resolvePeppolSettings(old, rose)).toMatchObject({ name: 'Kunsthaus BV', street: 'Old Street 9', city: 'Antwerp', postalCode: '2000' });
+    // An own street never takes the profile's building or unit.
+    expect(resolvePeppolSettings(old, { ...rose, street2: 'Bte 3' })).toMatchObject({ street: 'Old Street 9', street2: '' });
+    expect(resolvePeppolSettings({}, { ...rose, street2: 'Bte 3' })).toMatchObject({ street: 'Rue Haute 1', street2: 'Bte 3' });
   });
 
   it('works with no profile at all: blank, with the Belgian defaults', () => {

@@ -62,6 +62,7 @@ export function buildProformaHtml(state: CustomsDeState, now: Date = new Date())
     d.companyName || '',
     d.fullName || '',
     d.street || '',
+    d.street2 || '',
     d.postCodeCity || '',
     [d.countryOfOrigin || '', sellerCc ? `(${sellerCc})` : ''].filter(Boolean).join(' '),
     d.vatId ? `VAT/Tax ID: ${d.vatId}` : '',

@@ -69,6 +69,7 @@ export interface CustomsDeDeclarant {
   companyName: string;
   fullName: string;
   street: string;
+  street2: string;
   postCodeCity: string;
   countryOfOrigin: string;
   phone: string;
@@ -158,6 +159,7 @@ export function defaultCustomsDeDeclarant(): CustomsDeDeclarant {
     companyName: '',
     fullName: '',
     street: '',
+    street2: '',
     postCodeCity: '',
     countryOfOrigin: 'Germany',
     phone: '',

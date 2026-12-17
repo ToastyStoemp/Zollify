@@ -1,16 +1,11 @@
 import type { SalesEvent } from '@zollify/shared';
-import { fileSafe, type CustomsBundle, type CustomsBundleProvider, type CustomsPhase } from '@zollify/customs-core';
+import { fileSafe, stripEmpty, type CustomsBundle, type CustomsBundleProvider, type CustomsPhase } from '@zollify/customs-core';
 import { buildCustomsDeState, readCustomsDeBlob } from './engine/adapter';
 import { buildPackingListHtml } from './engine/packing-list';
 import { buildProformaHtml } from './engine/proforma';
 import { defaultCustomsDeDeclarant, type CustomsDeDeclarant, type CustomsDeState } from './engine/model';
 import { loadDeclarant, type StoredDeclarant } from './views/declarant';
 import { sdk } from './runtime';
-
-function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
-  if (!obj) return {};
-  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== '' && v != null)) as Partial<T>;
-}
 
 /**
  * The same state the German documents page builds, from what is saved:

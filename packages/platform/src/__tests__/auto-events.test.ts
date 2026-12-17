@@ -15,7 +15,7 @@ const account: AccountSnapshot = {
   email: 'owner@example.com',
   role: 'member',
   allowedEventIds: null,
-  profile: { setupCompletedAt: 1, artist: { companyName: '', fullName: '', street: '', postCodeCity: '', countryOfOrigin: '', phone: '', email: '', vatId: '', eori: '' }, defaultCurrency: 'EUR' },
+  profile: { setupCompletedAt: 1, artist: { companyName: '', fullName: '', street: '', street2: '', postCodeCity: '', countryOfOrigin: '', phone: '', email: '', vatId: '', eori: '' }, defaultCurrency: 'EUR' },
 };
 
 vi.mock('../session', () => ({

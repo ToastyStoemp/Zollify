@@ -27,6 +27,7 @@ export interface CustomsArtist {
   companyName: string;
   fullName: string;
   street: string;
+  street2: string;
   postCodeCity: string;
   countryOfOrigin: string;
   phone: string;
@@ -128,6 +129,7 @@ export function defaultCustomsArtist(): CustomsArtist {
     companyName: '',
     fullName: '',
     street: '',
+    street2: '',
     postCodeCity: '',
     countryOfOrigin: '',
     phone: '',

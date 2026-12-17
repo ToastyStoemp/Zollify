@@ -35,6 +35,8 @@ export interface ArtistInfo {
   companyName?: string;
   fullName?: string;
   street?: string;
+  /** Building, unit, apartment: the line after the street. */
+  street2?: string;
   postCodeCity?: string;
   countryOfOrigin?: string;
   phone?: string;
@@ -248,6 +250,7 @@ export function sellerLines(
   // Without a company name the full name is the business name, and always prints.
   if (artist.fullName && artist.fullName !== artist.companyName && (show.fullName || !artist.companyName)) out.push({ text: artist.fullName });
   if (artist.street) out.push({ text: artist.street });
+  if (artist.street2) out.push({ text: artist.street2 });
   const cityLine = [artist.postCodeCity, show.country ? artist.countryOfOrigin : ''].filter(Boolean).join(', ');
   if (cityLine) out.push({ text: cityLine });
   if (show.phone && artist.phone) out.push({ text: artist.phone });
@@ -423,6 +426,8 @@ export function withProfileFallback(artist: ArtistInfo): ArtistInfo {
   if (!profile) return artist;
   const out: ArtistInfo = { ...artist };
   for (const k of ['companyName', 'fullName', 'street', 'postCodeCity', 'countryOfOrigin', 'phone', 'email'] as const) out[k] = artist[k] || profile[k] || '';
+  // The second line belongs to whichever street is printed, never one from the other address.
+  out.street2 = artist.street ? artist.street2 || '' : artist.street2 || profile.street2 || '';
   out.vatNumber = artist.vatNumber || profile.vatId || '';
   // The business profile's VAT numbers per country (Settings → VAT) fill in any country this device lists none for.
   const own = artist.vatNumbers ?? [];

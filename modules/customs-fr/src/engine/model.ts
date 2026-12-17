@@ -60,6 +60,7 @@ export interface CustomsFrDeclarant {
   companyName: string;
   fullName: string;
   street: string;
+  street2: string;
   postCodeCity: string;
   countryOfOrigin: string;
   phone: string;
@@ -147,6 +148,7 @@ export function defaultCustomsFrDeclarant(): CustomsFrDeclarant {
     companyName: '',
     fullName: '',
     street: '',
+    street2: '',
     postCodeCity: '',
     countryOfOrigin: 'France',
     phone: '',

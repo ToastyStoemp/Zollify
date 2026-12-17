@@ -211,12 +211,12 @@ export async function invoicePdf(doc: PeppolDocument, seller: PeppolSettings, lo
     y -= height + 14;
   }
   text(seller.name, M, y - 4, { font: bold, size: 14 });
-  [seller.street, `${seller.postalCode} ${seller.city}`.trim(), seller.country !== doc.buyer.country ? seller.country : ''].filter(Boolean).forEach((l, i) => text(l, M, y - 20 - i * 12, { color: MUTED }));
+  [seller.street, seller.street2, `${seller.postalCode} ${seller.city}`.trim(), seller.country !== doc.buyer.country ? seller.country : ''].filter(Boolean).forEach((l, i) => text(l, M, y - 20 - i * 12, { color: MUTED }));
   y -= 80;
 
   // Buyer on the left, the invoice's own details on the right.
   const b = doc.buyer;
-  const buyerLines = [b.name, b.street, `${b.postalCode} ${b.city}`.trim(), b.country !== seller.country ? b.country : '', b.vatNumber ? `${t.vatId} ${b.vatNumber}` : ''].filter(Boolean);
+  const buyerLines = [b.name, b.street, b.street2, `${b.postalCode} ${b.city}`.trim(), b.country !== seller.country ? b.country : '', b.vatNumber ? `${t.vatId} ${b.vatNumber}` : ''].filter(Boolean);
   buyerLines.forEach((l, i) => text(l, M, y - i * 13, { font: i === 0 ? bold : regular, size: 10 }));
   const meta: [string, string][] = [
     [t.number, doc.number ?? t.draft],
@@ -297,7 +297,7 @@ export async function invoicePdf(doc: PeppolDocument, seller: PeppolSettings, lo
   }
 
   // Footer on every page: who issued it and how to reach them.
-  const foot = [seller.name, [seller.street, `${seller.postalCode} ${seller.city}`.trim()].filter(Boolean).join(', '), seller.vatNumber ? `${t.vatId} ${seller.vatNumber}` : '', seller.taxNumber ? `${t.taxNo} ${seller.taxNumber}` : '', seller.email, seller.phone]
+  const foot = [seller.name, [seller.street, seller.street2, `${seller.postalCode} ${seller.city}`.trim()].filter(Boolean).join(', '), seller.vatNumber ? `${t.vatId} ${seller.vatNumber}` : '', seller.taxNumber ? `${t.taxNo} ${seller.taxNumber}` : '', seller.email, seller.phone]
     .filter(Boolean)
     .join('  ·  ');
   pages.forEach((p, i) => {

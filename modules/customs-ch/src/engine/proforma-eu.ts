@@ -80,6 +80,7 @@ export function buildProformaEuHtml(state: CustomsState, now: Date = new Date())
     a.companyName || '',
     a.fullName || '',
     a.street || '',
+    a.street2 || '',
     a.postCodeCity || '',
     [a.countryOfOrigin || '', sellerCc ? `(${sellerCc})` : ''].filter(Boolean).join(' '),
     a.vatId ? `VAT/Tax ID: ${a.vatId}` : '',

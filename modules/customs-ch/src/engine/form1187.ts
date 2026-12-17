@@ -17,7 +17,7 @@ export function build1187Html(state: CustomsState, now: Date = new Date()): stri
 
   const artistCC = countryToCode(a.countryOfOrigin) || '';
   const artistCountryName = COUNTRY_BY_CODE[artistCC] || artistCC;
-  const senderBlock = [a.companyName, a.fullName, a.street, a.postCodeCity, artistCountryName].filter(Boolean).join('\n');
+  const senderBlock = [a.companyName, a.fullName, a.street, a.street2, a.postCodeCity, artistCountryName].filter(Boolean).join('\n');
 
   const transportMode = e.transportMode || '3';
   const vehicleCC = (e.transportationCountry || '').trim().toUpperCase();

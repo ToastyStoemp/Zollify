@@ -9,6 +9,7 @@ export interface DeclarantFormModel {
   companyName: string;
   fullName: string;
   street: string;
+  street2: string;
   postCodeCity: string;
   countryOfOrigin: string;
   phone: string;
@@ -50,7 +51,11 @@ defineEmits<{ save: [] }>();
       </label>
       <label>
         <span>Street</span>
-        <input v-model="model.street" :placeholder="profile.street" type="text" autocomplete="street-address" />
+        <input v-model="model.street" :placeholder="profile.street" type="text" autocomplete="address-line1" />
+      </label>
+      <label>
+        <span>Building, unit, apt</span>
+        <input v-model="model.street2" :placeholder="profile.street2" type="text" autocomplete="address-line2" />
       </label>
       <label>
         <span>Postcode and city</span>

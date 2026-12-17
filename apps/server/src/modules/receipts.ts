@@ -267,7 +267,7 @@ function seller(db: Database.Database, accountId: string, tx: Transaction): Publ
     // Phone, email and EORI stay off: a receipt needs who sold it and their
     // tax registration, not a way to reach them at home.
     name: artist.companyName.trim() || artist.fullName.trim() || row?.name || '',
-    address: [artist.street, artist.postCodeCity, artist.countryOfOrigin].map((s) => s.trim()).filter(Boolean),
+    address: [artist.street, artist.street2, artist.postCodeCity, artist.countryOfOrigin].map((s) => s.trim()).filter(Boolean),
     ...(vatId ? { vatId, vatLabel: vatIdLabel(tx.tax?.country || artist.countryOfOrigin) } : {}),
   };
 }

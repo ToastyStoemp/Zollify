@@ -73,7 +73,7 @@ async function print(c: Consignor, s: ConsignorStatement): Promise<void> {
   const html = statementHtml({
     store: {
       name: artist?.companyName || artist?.fullName || account?.accountName || 'Store',
-      address: [artist?.street ?? '', artist?.postCodeCity ?? '', artist?.countryOfOrigin ?? ''],
+      address: [artist?.street ?? '', artist?.street2 ?? '', artist?.postCodeCity ?? '', artist?.countryOfOrigin ?? ''],
       vatId: artist?.vatId ?? '',
     },
     artist: c,

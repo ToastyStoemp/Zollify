@@ -6,6 +6,12 @@ import type { CapacitorConfig } from '@capacitor/cli';
  * terminal, "compat" installs on Android 7 tablets without the SumUp SDK,
  * "full" carries SumUp and myPOS Glass. The web assets are identical; the
  * app asks for the server address on its first sign-in.
+ *
+ * The iOS shell (ios/, docs/ios.md) wraps the same assets. Of the Android
+ * project's own plugins it has Swift ports of SecureStore and DeviceLock only;
+ * payments, FileShare, backups and self-update stay off there. Its pages are served from Capacitor's
+ * default capacitor://localhost: like androidScheme below, that origin owns
+ * the device's data, so never set ios.scheme.
  */
 const config: CapacitorConfig = {
   appId: 'com.phuongninjin.zollify',

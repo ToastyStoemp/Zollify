@@ -84,3 +84,20 @@ describe('saving a download as it arrives', () => {
     expect(await openFileSink('export.zip', 'application/zip')).toBeNull();
   });
 });
+
+/** The iOS shell has no FileShare plugin, and WKWebView ignores <a download>: the file goes to the share sheet. */
+describe('saving a file in an app without the FileShare plugin', () => {
+  it('hands the file to the share sheet', async () => {
+    (globalThis as { Capacitor?: unknown }).Capacitor = { isNativePlatform: () => true, isPluginAvailable: () => false, Plugins: {} };
+    const shared: File[] = [];
+    const nav = globalThis.navigator as Navigator & { share?: unknown; canShare?: unknown };
+    const before = { share: nav.share, canShare: nav.canShare };
+    Object.assign(nav, { canShare: () => true, share: async (d: { files: File[] }) => void shared.push(...d.files) });
+    try {
+      await saveFile('report.csv', 'a,b', 'text/csv');
+    } finally {
+      Object.assign(nav, before);
+    }
+    expect(shared.map((f) => f.name)).toEqual(['report.csv']);
+  });
+});

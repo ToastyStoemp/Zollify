@@ -146,7 +146,27 @@ export async function saveFile(name: string, content: string | Blob, mimeType: s
     await share.saveToDevice(body);
     return;
   }
-  downloadBlob(filename, typeof content === 'string' ? new Blob([content], { type: mimeType }) : content);
+  const blob = typeof content === 'string' ? new Blob([content], { type: mimeType }) : content;
+  if (isNative() && (await webShare(filename, blob, mimeType))) return;
+  downloadBlob(filename, blob);
+}
+
+/**
+ * The browser's own share dialog with the file attached; false where there is
+ * none. In the app without the FileShare plugin (the iOS shell) this is the
+ * way out for a file: WKWebView ignores <a download> and cannot open a blob
+ * URL in a new tab, but its share sheet offers Save to Files, Mail and Print.
+ */
+async function webShare(name: string, blob: Blob, mimeType: string): Promise<boolean> {
+  const data = { files: [new File([blob], name, { type: mimeType })], title: name };
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || !navigator.canShare?.(data)) return false;
+  try {
+    await navigator.share(data);
+  } catch (err) {
+    // Closing the dialog is not a failure.
+    if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+  }
+  return true;
 }
 
 /** Somewhere a file is written to piece by piece, as it arrives. */
@@ -230,6 +250,7 @@ export async function openDocument(name: string, content: string, mimeType = 'te
     }
     return true;
   }
+  if (isNative() && (await webShare(filename, new Blob([content], { type: mimeType }), mimeType))) return true;
   const url = URL.createObjectURL(new Blob([content], { type: mimeType }));
   const win = window.open(url, '_blank');
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -253,6 +274,7 @@ export async function openFileBlob(name: string, blob: Blob, mimeType: string): 
     }
     return true;
   }
+  if (isNative() && (await webShare(filename, blob, mimeType))) return true;
   const url = URL.createObjectURL(blob);
   const win = window.open(url, '_blank');
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -270,15 +292,7 @@ export async function shareFile(name: string, blob: Blob, mimeType: string): Pro
     await share.shareFile({ filename: safeFileName(name), content: await toBase64(blob), mimeType, encoding: 'base64' });
     return true;
   }
-  const data = { files: [new File([blob], name, { type: mimeType })], title: name };
-  if (typeof navigator.share !== 'function' || !navigator.canShare?.(data)) return false;
-  try {
-    await navigator.share(data);
-  } catch (err) {
-    // Closing the dialog is not a failure.
-    if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
-  }
-  return true;
+  return webShare(name, blob, mimeType);
 }
 
 /**

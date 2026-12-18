@@ -46,6 +46,9 @@ function splitCommodityCode(tariffNo: string | undefined): [string, string] {
   return [hs6, cn2];
 }
 
+/** streetAndNumber in DEXPDF.xsd: an..70. */
+const STREET_MAX = 70;
+
 function address(tag: string, indent: string, street: string, postcode: string, city: string, country: string): string[] {
   const lines: string[] = [];
   lines.push(`${indent}<${tag}>`);
@@ -72,6 +75,14 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   const declarantAddr = parsePostCodeCity(d.postCodeCity);
   const declarantCC = countryToCode(d.countryOfOrigin) || 'DE';
   const destCC = countryToCode(m.destinationCountry) || 'CH';
+
+  // One streetAndNumber element holds both address lines; the schema caps it at 70 characters (an..70).
+  const declarantStreet = [d.street, d.street2].filter(Boolean).join(', ');
+  const tooLong = (who: string, street: string): void => {
+    if (street.length > STREET_MAX) warnings.push(`${who} street "${street}" is ${street.length} characters - streetAndNumber allows at most ${STREET_MAX}. Shorten the street or the building/unit line; the message will not validate as it is.`);
+  };
+  tooLong('Declarant (Anmelder/Versender)', declarantStreet);
+  if (m.consigneeName) tooLong('Consignee (Empfänger)', m.consigneeStreet || '');
 
   if (!m.eori) warnings.push('No EORI set - MessageSender/Declarant identificationNumber will be empty.');
   if (!m.messageSenderBin) warnings.push('No MessageSender authenticationNumber (BIN) - this is a required 25-digit field this module has no source for. Message will not validate without it.');
@@ -121,7 +132,7 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   push(`    <identificationNumber>${escapeXml(m.eori)}</identificationNumber>`);
   push(`    <subsidiaryNumber>0000</subsidiaryNumber>`);
   push(`    <name>${escapeXml(d.companyName || d.fullName)}</name>`);
-  L.push(...address('Address', '    ', [d.street, d.street2].filter(Boolean).join(', '), declarantAddr.postCode, declarantAddr.city, declarantCC));
+  L.push(...address('Address', '    ', declarantStreet, declarantAddr.postCode, declarantAddr.city, declarantCC));
   push(`    <ContactPerson>`);
   push(`      <name>${escapeXml(d.fullName || d.companyName)}</name>`);
   push(`      <phoneNumber>${escapeXml(d.phone)}</phoneNumber>`);
@@ -132,7 +143,7 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   push(`    <Consignment>`);
   push(`      <Consignor>`);
   push(`        <name>${escapeXml(d.companyName || d.fullName)}</name>`);
-  L.push(...address('Address', '        ', [d.street, d.street2].filter(Boolean).join(', '), declarantAddr.postCode, declarantAddr.city, declarantCC));
+  L.push(...address('Address', '        ', declarantStreet, declarantAddr.postCode, declarantAddr.city, declarantCC));
   push(`      </Consignor>`);
   if (m.consigneeName) {
     push(`      <Consignee>`);
@@ -143,7 +154,7 @@ export function buildDexpdfXml(state: CustomsDeState, now: Date = new Date()): D
   push(`      <LocationOfGoods>`);
   push(`        <typeOfLocation>D</typeOfLocation>`);
   push(`        <qualifierOfIdentification>Z</qualifierOfIdentification>`);
-  L.push(...address('Address', '        ', [d.street, d.street2].filter(Boolean).join(', '), declarantAddr.postCode, declarantAddr.city, declarantCC));
+  L.push(...address('Address', '        ', declarantStreet, declarantAddr.postCode, declarantAddr.city, declarantCC));
   push(`      </LocationOfGoods>`);
   push(`    </Consignment>`);
 

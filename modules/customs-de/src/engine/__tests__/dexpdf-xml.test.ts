@@ -152,4 +152,23 @@ describe('buildDexpdfXml', () => {
     const { warnings } = buildDexpdfXml(fullState());
     expect(warnings.some((w) => w.includes('Packaging'))).toBe(true);
   });
+  it('warns when street and second line together exceed the 70 characters streetAndNumber allows', () => {
+    const state = fullState();
+    state.declarant.street = 'Alte Landstrasse der Kunsthandwerker 128';
+    state.declarant.street2 = 'Gewerbehof Nord, Gebäude B, 3. Obergeschoss';
+    const joined = `${state.declarant.street}, ${state.declarant.street2}`;
+    expect(joined.length).toBeGreaterThan(70);
+    const { warnings } = buildDexpdfXml(state);
+    expect(warnings.some((w) => w.includes('Declarant') && w.includes(`${joined.length} characters`))).toBe(true);
+    // The consignee's street is under the same limit.
+    const long = fullState({ consigneeStreet: 'x'.repeat(71) });
+    expect(buildDexpdfXml(long).warnings.some((w) => w.includes('Consignee') && w.includes('71 characters'))).toBe(true);
+  });
+
+  it('does not warn about a street of exactly 70 characters or less', () => {
+    const state = fullState();
+    state.declarant.street = 'x'.repeat(60);
+    state.declarant.street2 = 'y'.repeat(8); // 60 + ", " + 8 = 70
+    expect(buildDexpdfXml(state).warnings.some((w) => w.includes('streetAndNumber'))).toBe(false);
+  });
 });

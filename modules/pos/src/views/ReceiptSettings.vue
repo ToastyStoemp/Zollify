@@ -202,7 +202,7 @@ const previewLines = computed<ReceiptLine[]>(() =>
           <label><span>Company / artist name</span><input v-model="artist.companyName" type="text" :placeholder="profile?.companyName" /></label>
           <div class="field"><span class="head">Full name <label class="print"><input v-model="fields.fullName" type="checkbox" /> print</label></span><input v-model="artist.fullName" type="text" :placeholder="profile?.fullName" aria-label="Full name" /></div>
           <label><span>Street</span><input v-model="artist.street" type="text" autocomplete="address-line1" :placeholder="profile?.street" /></label>
-          <label><span>Building, unit, apt</span><input v-model="artist.street2" type="text" autocomplete="address-line2" :placeholder="profile?.street2" /></label>
+          <label><span>Building, unit, apt</span><input v-model="artist.street2" type="text" autocomplete="address-line2" :placeholder="artist.street ? '' : profile?.street2" /></label>
           <label><span>Postcode + city</span><input v-model="artist.postCodeCity" type="text" :placeholder="profile?.postCodeCity" /></label>
           <div class="field"><span class="head">Country <label class="print"><input v-model="fields.country" type="checkbox" /> print</label></span><CountryPicker v-model="artist.countryOfOrigin" store="name" :placeholder="profile?.countryOfOrigin || undefined" /></div>
           <div class="field"><span class="head">Phone <label class="print"><input v-model="fields.phone" type="checkbox" /> print</label></span><input v-model="artist.phone" type="tel" :placeholder="profile?.phone" aria-label="Phone" /></div>

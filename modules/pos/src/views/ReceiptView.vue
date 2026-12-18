@@ -223,7 +223,10 @@ async function print(): Promise<void> {
 
     <div v-if="receiptUrl" class="online">
       <component :is="QrCode" :value="receiptUrl" :size="160" label="QR code for the online receipt" />
-      <p>Online receipt - the customer scans this to keep a copy. It opens once this sale has synced.</p>
+      <p>
+        Online receipt - the customer scans this to keep a copy. It opens once this sale has synced.
+        <a :href="receiptUrl" target="_blank" rel="noopener noreferrer">Open it as the customer sees it</a>
+      </p>
     </div>
     <div v-for="link in lineLinks" :key="link.url" class="online follow">
       <component :is="QrCode" :value="link.url" :size="160" :label="`QR code: ${link.label}`" />
@@ -284,6 +287,7 @@ h1 { font-size: 1.25rem; margin: 0; }
 
 .online { display: flex; align-items: center; gap: 1rem; max-width: 22rem; }
 .online p { margin: 0; font-size: .8rem; color: var(--zfy-muted, #5a6472); }
+.online a { display: block; margin-top: .35rem; }
 
 @media print {
   .bar, .empty, .result { display: none; }

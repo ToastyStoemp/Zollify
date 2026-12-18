@@ -68,12 +68,17 @@ export async function loadCustomsDeclarant(
 /**
  * Only filled-in fields, so defaults are not clobbered by blanks. The second
  * address line goes with its street: a layer that sets its own street keeps
- * its own (even blank) second line, never the one under another street.
+ * its own (even blank, or missing) second line, never the one under
+ * another street.
  */
 export function stripEmpty<T extends object>(obj: Partial<T> | undefined): Partial<T> {
   if (!obj) return {};
   const o = obj as Record<string, unknown>;
-  return Object.fromEntries(Object.entries(o).filter(([k, v]) => (v !== '' && v != null) || (k === 'street2' && !!o.street))) as Partial<T>;
+  const out = Object.fromEntries(Object.entries(o).filter(([k, v]) => (v !== '' && v != null) || (k === 'street2' && !!o.street)));
+  // A layer saved before the second line existed (an older event's override)
+  // has a street but no street2 key at all: it still must not inherit a unit.
+  if (o.street && out.street2 == null) out.street2 = '';
+  return out as Partial<T>;
 }
 
 function pick(from: Record<string, string>, keys: readonly string[]): Record<string, string> {

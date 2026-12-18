@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Transaction } from '@zollify/shared';
-import { RECEIPT_FIELD_DEFAULTS, buildReceiptLines, paymentLabel, receiptFields, resolveVatNumber, sellerLines } from '../receipt';
+import { RECEIPT_FIELD_DEFAULTS, artistOverrides, buildReceiptLines, paymentLabel, receiptFields, resolveVatNumber, sellerLines } from '../receipt';
 
 /**
  * A sale charged abroad keeps its lines in the booth's book currency and only
@@ -271,5 +271,22 @@ describe('payment label', () => {
     const lines = text(sale({ method: 'card', payments: [{ kind: 'card', amount: 45, provider: 'manual' }] }));
     expect(amountOn(lines, 'Card')).toBe('CHF 45.00');
     expect(lines.join('\n')).not.toContain('manual');
+  });
+});
+
+describe('artistOverrides', () => {
+  const profile = { companyName: 'Rose Co', fullName: '', street: 'Main 1', street2: 'Unit 4', postCodeCity: '9000 Gent', countryOfOrigin: 'Belgium', phone: '', email: '' };
+
+  it('blanks what equals the profile and keeps what differs', () => {
+    expect(artistOverrides({ ...profile, companyName: 'Rose Booth', phone: ' ' }, profile)).toEqual({ companyName: 'Rose Booth', fullName: '', street: '', street2: '', postCodeCity: '', countryOfOrigin: '', phone: '', email: '' });
+  });
+
+  it('keeps the second line of an own street, even when the profile has the same one', () => {
+    // Another street, same unit: blanking the unit would print "Other 9" with no unit at all.
+    expect(artistOverrides({ ...profile, street: 'Other 9' }, profile)).toMatchObject({ street: 'Other 9', street2: 'Unit 4' });
+    // Same street as the profile: both lines keep following it.
+    expect(artistOverrides(profile, profile)).toMatchObject({ street: '', street2: '' });
+    // Only the unit differs: it is kept, and prints under the profile's street.
+    expect(artistOverrides({ ...profile, street2: 'Unit 7' }, profile)).toMatchObject({ street: '', street2: 'Unit 7' });
   });
 });

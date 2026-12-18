@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { EMPTY_RECEIPT_SOCIALS, checkPickedFile, receiptFooterLinks, type ReceiptSocials, type Transaction } from '@zollify/shared';
 import { CountryPicker } from '@zollify/ui';
-import { LOGO_SIZES, asLogoSize, sizePrintLogo, type LogoSize, RECEIPT_FIELD_DEFAULTS, receiptFields, type ReceiptField, LOGO_MAX_PX, RECEIPT_KEYS, buildReceiptLines, processLogoFile, processLogoForScreen, withProfileFallback, type ArtistInfo, type ReceiptLine } from '../receipt';
+import { LOGO_SIZES, asLogoSize, sizePrintLogo, type LogoSize, RECEIPT_FIELD_DEFAULTS, receiptFields, type ReceiptField, LOGO_MAX_PX, RECEIPT_KEYS, ARTIST_FIELDS, artistOverrides, buildReceiptLines, processLogoFile, processLogoForScreen, withProfileFallback, type ArtistInfo, type ReceiptLine } from '../receipt';
 import { getSetting, setSetting } from '../lib/settings';
 import { NEEDS_SYNC_ACCOUNT, localOnly, sdk } from '../runtime';
 import { pushBranding, pushReceiptToggles, serverSocials } from '../lib/branding';
@@ -23,7 +23,6 @@ import ReceiptPreview from '../components/ReceiptPreview.vue';
 
 /** The business profile's identity, as the placeholder of each field and the fallback printed when one is left blank. */
 const profile = sdk().account()?.profile.artist;
-const ARTIST_FIELDS = ['companyName', 'fullName', 'street', 'street2', 'postCodeCity', 'countryOfOrigin', 'phone', 'email'] as const;
 
 const artist = reactive<Required<Pick<ArtistInfo, 'companyName' | 'fullName' | 'street' | 'street2' | 'postCodeCity' | 'countryOfOrigin' | 'phone' | 'email' | 'vatNumber'>> & { vatNumbers: { country: string; vatNumber: string }[] }>({
   companyName: '',
@@ -145,7 +144,7 @@ async function save(): Promise<void> {
   try {
     // Anything equal to the profile is dropped, so the receipt keeps following the profile.
     const same = (mine: string, theirs: string | undefined): string => (mine.trim() === (theirs ?? '').trim() ? '' : mine);
-    const differs = Object.fromEntries(ARTIST_FIELDS.map((k) => [k, same(artist[k], profile?.[k])])) as Pick<ArtistInfo, (typeof ARTIST_FIELDS)[number]>;
+    const differs = artistOverrides(artist, profile);
     const clean: ArtistInfo = { ...artist, ...differs, vatNumber: same(artist.vatNumber, profile?.vatId), vatNumbers: artist.vatNumbers.filter((v) => v.country.trim() && v.vatNumber.trim()) };
     await setSetting(RECEIPT_KEYS.artist, JSON.parse(JSON.stringify(clean)));
     await setSetting(RECEIPT_KEYS.footerText, footerText.value);

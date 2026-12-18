@@ -415,6 +415,27 @@ export async function printableReceipt(tx: Transaction, eventName: string, event
   );
 }
 
+/** The identity fields of the receipt header that may be typed over the business profile. */
+export const ARTIST_FIELDS = ['companyName', 'fullName', 'street', 'street2', 'postCodeCity', 'countryOfOrigin', 'phone', 'email'] as const;
+type ArtistField = (typeof ARTIST_FIELDS)[number];
+
+/**
+ * The header fields worth storing: those that differ from the profile.
+ * Anything equal to it is blanked, so the receipt keeps following the profile.
+ */
+export function artistOverrides(artist: Pick<ArtistInfo, ArtistField>, profile: Partial<Record<ArtistField, string>> | null | undefined): Record<ArtistField, string> {
+  const out = Object.fromEntries(
+    ARTIST_FIELDS.map((k) => {
+      const mine = artist[k] ?? '';
+      return [k, mine.trim() === (profile?.[k] ?? '').trim() ? '' : mine];
+    }),
+  ) as Record<ArtistField, string>;
+  // An own street keeps its own second line, even one the profile happens to
+  // share: printing never borrows the profile's (see withProfileFallback).
+  if (out.street) out.street2 = artist.street2 ?? '';
+  return out;
+}
+
 /**
  * A device that was never set up under Receipts still prints a branded
  * receipt: blank artist fields fall back to the business profile (as the

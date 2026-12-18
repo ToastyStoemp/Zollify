@@ -12,7 +12,7 @@ import { buildDexpdfXml } from '../engine/dexpdf-xml';
 import { defaultCustomsDeDeclarant, type CustomsDeDeclarant } from '../engine/model';
 import { loadDeclarant, type StoredDeclarant } from './declarant';
 import { sdk } from '../runtime';
-import { setEventLink, stripEmpty } from '@zollify/customs-core';
+import { ownOnly, setEventLink, stripEmpty } from '@zollify/customs-core';
 
 /**
  * One event's German-side paperwork. Everything typed here is saved into
@@ -52,6 +52,8 @@ const incoterms = ref('');
  */
 const combinedEventIds = ref<string[]>([]);
 const stock = ref<EventStock[]>([]);
+/** The account's (and venue's) value for each field an event only overrides: what a blank saved field resolves to. */
+let followed = { precheckOffice: '', eori: '', destinationCountry: '' };
 let loadedEventId: string | null = null;
 let loading = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,10 +75,11 @@ async function load(ev: SalesEvent): Promise<void> {
   // EORI and the precheck office belong to the company, not the event - the event can still override.
   // `||`, not `??`: an event that autosaved these blank (every save writes every field) must
   // still fall through to the settings/profile default, not get stuck on its own empty string.
-  precheckOffice.value = blob.meta?.precheckOffice || stored?.precheckOffice || '';
-  eori.value = blob.meta?.eori || stored?.eori || sdk().account()?.profile.artist.eori || '';
+  followed = { precheckOffice: stored?.precheckOffice || '', eori: stored?.eori || sdk().account()?.profile.artist.eori || '', destinationCountry: ev.venue?.country || '' };
+  precheckOffice.value = blob.meta?.precheckOffice || followed.precheckOffice;
+  eori.value = blob.meta?.eori || followed.eori;
   exportMrn.value = blob.meta?.exportMrn ?? '';
-  destinationCountry.value = blob.meta?.destinationCountry || ev.venue?.country || '';
+  destinationCountry.value = blob.meta?.destinationCountry || followed.destinationCountry;
   transportMode.value = blob.meta?.transportMode ?? '3 - Road';
   vehicleReg.value = blob.meta?.vehicleReg ?? '';
   totalPackages.value = blob.meta?.totalPackages ?? 1;
@@ -118,10 +121,10 @@ async function save(): Promise<void> {
         combinedEventIds: [...combinedEventIds.value],
         meta: {
           ...blob.meta,
-          precheckOffice: precheckOffice.value,
-          eori: eori.value,
+          precheckOffice: ownOnly(precheckOffice.value, followed.precheckOffice),
+          eori: ownOnly(eori.value, followed.eori),
           exportMrn: exportMrn.value,
-          destinationCountry: destinationCountry.value,
+          destinationCountry: ownOnly(destinationCountry.value, followed.destinationCountry),
           transportMode: transportMode.value,
           vehicleReg: vehicleReg.value,
           totalPackages: totalPackages.value,

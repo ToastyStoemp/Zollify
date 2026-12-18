@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CUSTOMS_DECLARANT_KEY, loadCustomsDeclarant, stripEmpty, type StoredCustomsDeclarant } from '../declarant';
+import { CUSTOMS_DECLARANT_KEY, loadCustomsDeclarant, ownOnly, stripEmpty, type StoredCustomsDeclarant } from '../declarant';
 
 function fakeSdk(settings: Record<string, unknown>, legacy?: Record<string, string>) {
   return {
@@ -45,5 +45,19 @@ describe('stripEmpty', () => {
     expect({ ...stripEmpty(profile), ...stripEmpty({ street: 'Other 9', street2: '', city: '' }) }).toEqual({ street: 'Other 9', street2: '', city: 'Gent' });
     // No own street: the profile's address stays whole.
     expect({ ...stripEmpty(profile), ...stripEmpty({ street: '', street2: '' }) }).toEqual(profile);
+  });
+});
+
+describe('ownOnly', () => {
+  it('stores nothing for a value that is just the account default', () => {
+    // Saved blank, the event keeps following the default when it later changes.
+    expect(ownOnly('DE123456789', 'DE123456789')).toBe('');
+    expect(ownOnly(' DE123456789 ', 'DE123456789')).toBe('');
+    expect(ownOnly('', undefined)).toBe('');
+  });
+
+  it("keeps the event's own value", () => {
+    expect(ownOnly('DE999', 'DE123456789')).toBe('DE999');
+    expect(ownOnly('DE999', undefined)).toBe('DE999');
   });
 });

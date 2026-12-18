@@ -3,8 +3,9 @@
  *
  * MAJOR and MINOR come from apps/web/package.json and are bumped by hand in
  * the change that earns it (see CLAUDE.md, Versioning). PATCH counts the
- * commits on master since that version line last changed, so it starts at 0
- * on each bump and goes up by one with every merge - nobody has to remember it.
+ * commits on master since that version line last changed, so it is 0 on the
+ * merge that bumps it and goes up by one with every merge after - nobody has
+ * to remember it.
  *
  * Shared by apps/web/vite.config.ts (__ZOLLIFY_VERSION__) and
  * scripts/publish-shell.mjs (the content bundle's version), which must agree.
@@ -39,8 +40,11 @@ function git(args) {
 export function patchNumber() {
   const fromEnv = process.env.ZOLLIFY_BUILD;
   if (fromEnv && /^\d+$/.test(fromEnv)) return Number(fromEnv);
-  // The last commit whose diff touched the top-level "version" line.
-  const since = git(`log -1 --format=%H -G'^  "version":' -- ${VERSION_FILE}`);
+  // The last commit on master's own line (first parents) whose diff touched
+  // the top-level "version" line: for a bump made in a PR, that is the merge,
+  // not the commit on the PR's branch. Counting from the branch commit also
+  // counted every merge that landed on master after the branch was cut.
+  const since = git(`log -1 --first-parent --format=%H -G'^  "version":' -- ${VERSION_FILE}`);
   if (!since) return 0;
   const count = git(`rev-list --count --first-parent ${since}..HEAD`);
   return /^\d+$/.test(count) ? Number(count) : 0;

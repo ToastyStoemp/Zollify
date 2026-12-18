@@ -348,7 +348,7 @@ const openDexpdfXml = () => dexpdf.value && openXml(dexpdf.value.xml, safeName('
           <label><span>Company name</span><input v-model="declarantOverride.companyName" type="text" :placeholder="declarantDefault.companyName" /></label>
           <label><span>Full name</span><input v-model="declarantOverride.fullName" type="text" :placeholder="declarantDefault.fullName" /></label>
           <label><span>Street &amp; house number</span><input v-model="declarantOverride.street" type="text" :placeholder="declarantDefault.street" /></label>
-          <label><span>Building, unit, apt</span><input v-model="declarantOverride.street2" type="text" :placeholder="declarantDefault.street2" /></label>
+          <label><span>Building, unit, apt</span><input v-model="declarantOverride.street2" type="text" :placeholder="declarantOverride.street ? '' : declarantDefault.street2" /></label>
           <label><span>Postcode &amp; city</span><input v-model="declarantOverride.postCodeCity" type="text" :placeholder="declarantDefault.postCodeCity || '10115 Berlin'" /></label>
           <label><span>Country</span><input v-model="declarantOverride.countryOfOrigin" type="text" :placeholder="declarantDefault.countryOfOrigin" /></label>
           <label><span>Phone</span><input v-model="declarantOverride.phone" type="tel" :placeholder="declarantDefault.phone" /></label>

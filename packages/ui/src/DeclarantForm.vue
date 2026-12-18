@@ -55,7 +55,7 @@ defineEmits<{ save: [] }>();
       </label>
       <label>
         <span>Building, unit, apt</span>
-        <input v-model="model.street2" :placeholder="profile.street2" type="text" autocomplete="address-line2" />
+        <input v-model="model.street2" :placeholder="model.street ? '' : profile.street2" type="text" autocomplete="address-line2" />
       </label>
       <label>
         <span>Postcode and city</span>

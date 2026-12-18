@@ -13,6 +13,7 @@ import {
   getSalesEvent,
   lineDetailOf,
   refreshLineDetails,
+  receiptUrlFor,
   recentTransactions,
   revertTransaction,
   testEvent,
@@ -40,6 +41,8 @@ const route = useRoute();
 const router = useRouter();
 const canRevert = computed(() => account.value?.role === 'owner' || account.value?.role === 'admin');
 const hasRoute = (name: string): boolean => router.hasRoute(name);
+/** The customer's online receipt of a sale: none for a cancelled sale, one made without a receipt code, or in phone-only mode. It opens once the sale has synced. */
+const onlineReceipt = (tx: Transaction): string => (tx.receiptToken && !tx.revertedAt ? receiptUrlFor(tx.receiptToken) : '');
 const error = ref<string | null>(null);
 
 // ── Scope ───────────────────────────────────────────────────────────────────
@@ -578,6 +581,7 @@ const money = (n: number, c: string) => fmtPrice(n, c);
           <span class="spacer"></span>
           <span class="muted time">{{ fmtTime(tx.timestamp) }}<template v-if="tx.soldBy?.email && showSeller"> · {{ tx.soldBy.email.split('@')[0] }}</template></span>
           <router-link v-if="hasRoute('pos:receipt')" :to="{ name: 'pos:receipt', params: { saleId: tx.id } }" class="quiet icon" title="Show, print or send the receipt"><Icon name="printer" :size="16" /><span>Receipt</span></router-link>
+          <a v-if="onlineReceipt(tx)" :href="onlineReceipt(tx)" target="_blank" rel="noopener noreferrer" class="quiet icon" title="Open the online receipt as the customer sees it"><Icon name="external-link" :size="16" /><span>Online</span></a>
           <button v-if="canRevert && !tx.revertedAt" type="button" class="quiet danger" @click="revertId = tx.id">Revert</button>
         </div>
         <ul class="lines">

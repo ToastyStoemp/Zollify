@@ -81,6 +81,15 @@ export function stripEmpty<T extends object>(obj: Partial<T> | undefined): Parti
   return out as Partial<T>;
 }
 
+/**
+ * What an event stores for a field that follows an account default (the EORI,
+ * a customs office): its own value only when it differs. Blank means "as the
+ * default", so a later change to the default still reaches the event.
+ */
+export function ownOnly(value: string, fallback: string | undefined): string {
+  return value.trim() === (fallback ?? '').trim() ? '' : value;
+}
+
 function pick(from: Record<string, string>, keys: readonly string[]): Record<string, string> {
   return Object.fromEntries(keys.map((k) => [k, from[k] ?? '']));
 }

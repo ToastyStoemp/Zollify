@@ -11,7 +11,7 @@ import { buildDtiSheetData, buildDtiSheetHtml } from '../engine/dti-sheet';
 import { defaultCustomsFrDeclarant, type CustomsFrDeclarant } from '../engine/model';
 import { loadDeclarant, type StoredDeclarant } from './declarant';
 import { sdk } from '../runtime';
-import { setEventLink, stripEmpty } from '@zollify/customs-core';
+import { ownOnly, setEventLink, stripEmpty } from '@zollify/customs-core';
 
 /**
  * One event's French-side paperwork. Everything typed here is saved into
@@ -62,6 +62,8 @@ const incoterms = ref('');
  */
 const combinedEventIds = ref<string[]>([]);
 const stock = ref<EventStock[]>([]);
+/** The account's (and venue's) value for each field an event only overrides: what a blank saved field resolves to. */
+let followed = { exportOffice: '', eori: '', deco: '', destinationCountry: '' };
 let loadedEventId: string | null = null;
 let loading = false;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -80,11 +82,12 @@ async function load(ev: SalesEvent): Promise<void> {
   // EORI and the export office belong to the company, not the event - the event can still override.
   // `||`, not `??`: an event that autosaved these blank (every save writes every field) must
   // still fall through to the settings/profile default, not get stuck on its own empty string.
-  exportOffice.value = blob.meta?.exportOffice || stored?.exportOffice || '';
-  eori.value = blob.meta?.eori || stored?.eori || sdk().account()?.profile.artist.eori || '';
-  deco.value = blob.meta?.deco || stored?.deco || '';
+  followed = { exportOffice: stored?.exportOffice || '', eori: stored?.eori || sdk().account()?.profile.artist.eori || '', deco: stored?.deco || '', destinationCountry: ev.venue?.country || '' };
+  exportOffice.value = blob.meta?.exportOffice || followed.exportOffice;
+  eori.value = blob.meta?.eori || followed.eori;
+  deco.value = blob.meta?.deco || followed.deco;
   exportMrn.value = blob.meta?.exportMrn ?? '';
-  destinationCountry.value = blob.meta?.destinationCountry || ev.venue?.country || '';
+  destinationCountry.value = blob.meta?.destinationCountry || followed.destinationCountry;
   transportMode.value = blob.meta?.transportMode ?? '3 - Road';
   vehicleReg.value = blob.meta?.vehicleReg ?? '';
   totalPackages.value = blob.meta?.totalPackages ?? 1;
@@ -125,11 +128,11 @@ async function save(): Promise<void> {
         combinedEventIds: [...combinedEventIds.value],
         meta: {
           ...blob.meta,
-          exportOffice: exportOffice.value,
-          eori: eori.value,
-          deco: deco.value,
+          exportOffice: ownOnly(exportOffice.value, followed.exportOffice),
+          eori: ownOnly(eori.value, followed.eori),
+          deco: ownOnly(deco.value, followed.deco),
           exportMrn: exportMrn.value,
-          destinationCountry: destinationCountry.value,
+          destinationCountry: ownOnly(destinationCountry.value, followed.destinationCountry),
           transportMode: transportMode.value,
           vehicleReg: vehicleReg.value,
           totalPackages: totalPackages.value,

@@ -46,4 +46,14 @@ describe('stripEmpty', () => {
     // No own street: the profile's address stays whole.
     expect({ ...stripEmpty(profile), ...stripEmpty({ street: '', street2: '' }) }).toEqual(profile);
   });
+
+  it('clears the profile unit when an older override has a street but no street2 key', () => {
+    const profile = { street: 'Main 1', street2: 'Unit 4', city: 'Gent' };
+    // Saved before the second address line existed: the key is absent, not blank.
+    const override: { street: string; street2?: string } = { street: 'Other 9' };
+    expect('street2' in override).toBe(false);
+    expect({ ...stripEmpty(profile), ...stripEmpty(override) }).toEqual({ street: 'Other 9', street2: '', city: 'Gent' });
+    // No street in the layer: nothing is added, the profile's line stays.
+    expect(stripEmpty({ city: 'Brugge' })).toEqual({ city: 'Brugge' });
+  });
 });
